@@ -1,0 +1,104 @@
+// Shared checks for every Telepathy function. Anyone on the internet can call a Convex project's public
+// functions, so each one starts by finding who is calling from their pass, and refuses everything else.
+import { ConvexError } from 'convex/values';
+import type { MutationCtx, QueryCtx } from './_generated/server';
+
+export const SKEW_MS = 60_000; // a signed request older or newer than this is refused
+export const PASS_MS = 12 * 3600_000; // a pass lasts 12 hours, then the laptop signs in again
+export const INVITE_MS = 7 * 24 * 3600_000;
+export const MAX_TEXT = 20_000;
+
+export const refuse = (code: string, message: string) => new ConvexError({ code, message });
+
+const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+/** Ed25519, checked in Convex's own runtime (no library). */
+export async function verifyEd(publicKey: string, text: string, sig: string): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey('spki', bytes(publicKey), { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, bytes(sig), new TextEncoder().encode(text));
+  } catch {
+    return false;
+  }
+}
+
+export async function sha256(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// The texts each proof covers. The laptop side (src/crypto.js) builds the same text, field for field.
+export const joinText = (invite: string, publicKey: string, time: number) =>
+  ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');
+export const signInText = (did: string, passHash: string, time: number, nonce: string) =>
+  ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');
+export const messageText = (m: {
+  mid: string;
+  fromDevice: string;
+  to: string;
+  kind: string;
+  text: string;
+  replyTo?: string | null;
+  sentAt: number;
+}) => JSON.stringify(['TP-MSG-1', m.mid, m.fromDevice, m.to, m.kind, m.text, m.replyTo ?? null, m.sentAt]);
+
+export const person = (ctx: QueryCtx, pid: string) =>
+  ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
+export const device = (ctx: QueryCtx, did: string) =>
+  ctx.db.query('devices').withIndex('by_did', q => q.eq('did', did)).unique();
+
+const WHY: Record<string, string> = {
+  'no-pass': 'This pass isn’t valid. Sign in again.',
+  'cut-off': 'This laptop has been cut off from the team.',
+  pending: 'This laptop is waiting for the owner’s approval.',
+};
+
+async function resolve(ctx: QueryCtx, s: { did: string; pid: string; expiresAt: number } | null) {
+  if (!s) return { error: 'no-pass' as const };
+  const d = await device(ctx, s.did);
+  if (!d || d.status === 'removed') return { error: 'cut-off' as const };
+  if (d.status !== 'active') return { error: 'pending' as const };
+  const p = await person(ctx, s.pid);
+  if (!p || p.removed) return { error: 'cut-off' as const };
+  return { session: s, device: d, person: p };
+}
+
+/** Who holds this pass, or why nobody does. Reads the pass, the laptop and the person, so a live view re-runs
+ * the moment any of them changes: cutting a laptop off ends its live line at once. */
+export async function callerByPass(ctx: QueryCtx, pass: string) {
+  const hash = await sha256(pass);
+  const s = await ctx.db.query('sessions').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+  return resolve(ctx, s);
+}
+
+/** For writes: the caller, with the pass's expiry checked too (writes may read the clock; live views may not). */
+export async function requireCaller(ctx: MutationCtx, pass: string) {
+  const c = await callerByPass(ctx, pass);
+  if ('error' in c) throw refuse(c.error, WHY[c.error]);
+  if (c.session.expiresAt < Date.now()) throw refuse('no-pass', 'This pass has expired. Sign in again.');
+  return c;
+}
+
+/** A one-time number may be used once. Writes run one after another, so two can't both get through. */
+export async function useNonce(ctx: MutationCtx, nonce: string) {
+  if (!/^[0-9a-f]{32}$/.test(nonce)) throw refuse('bad-request', 'A one-time number must be 32 hex characters');
+  const seen = await ctx.db.query('nonces').withIndex('by_nonce', q => q.eq('nonce', nonce)).unique();
+  if (seen) throw refuse('replay', 'This request was already sent once');
+  await ctx.db.insert('nonces', { nonce, at: Date.now() });
+}
+
+export const isAdmin = (p: { role: string }) => p.role === 'owner' || p.role === 'admin';
+
+export async function log(ctx: MutationCtx, actor: string | undefined, event: string, data: object = {}) {
+  await ctx.db.insert('log', { actor, event, data: JSON.stringify(data) });
+}
+
+export async function getSetting<T>(ctx: QueryCtx, key: string, fallback: T): Promise<T> {
+  const row = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', key)).unique();
+  return row ? (JSON.parse(row.value) as T) : fallback;
+}
+export async function setSetting(ctx: MutationCtx, key: string, value: unknown) {
+  const row = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', key)).unique();
+  if (row) await ctx.db.patch('settings', row._id, { value: JSON.stringify(value) });
+  else await ctx.db.insert('settings', { key, value: JSON.stringify(value) });
+}

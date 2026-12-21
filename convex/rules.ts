@@ -1,0 +1,55 @@
+// The team's rules, checked on every message. A laptop's own locks can only be stricter.
+//   messaging: who may send what to whom ("*", "same-group", "group:<name>", "role:<name>" or a person's id)
+//   limits:    hard caps
+//   Guidelines (sentences for every agent) and goals (they guide, never block: his pick, 22 Dec 2026) live
+//   beside the rules as their own settings.
+
+export const KINDS = ['note', 'question', 'task', 'result'] as const;
+export type Kind = (typeof KINDS)[number];
+export type Rule = { from: string; to: string; kinds?: Kind[] };
+export type Rules = { messaging: Rule[]; limits: { messages_per_hour?: number; retention_days?: number } };
+type P = { pid: string; name: string; role: string; group?: string };
+
+export const DEFAULT_RULES: Rules = {
+  messaging: [
+    { from: '*', to: '*', kinds: ['note', 'question', 'result'] },
+    // Tasks only between people in the same group, until the owner widens it.
+    { from: '*', to: 'same-group', kinds: ['task'] },
+  ],
+  limits: { messages_per_hour: 300, retention_days: 90 },
+};
+
+const matches = (who: string, p: P, other: P) => {
+  if (who === '*') return true;
+  if (who === 'same-group') return !!p.group && p.group === other.group;
+  if (who.startsWith('group:')) return p.group === who.slice(6);
+  if (who.startsWith('role:')) return p.role === who.slice(5);
+  return p.pid === who;
+};
+
+/** Why `from` may not send `kind` to `to`, or null when it may. */
+export function refusal(rules: Rules, from: P, to: P, kind: string): string | null {
+  if (!(KINDS as readonly string[]).includes(kind)) return `"${kind}" isn't a kind of message`;
+  if (from.role === 'guest') return 'Guests can read but never send';
+  const ok = rules.messaging.some(
+    r => matches(r.from, from, to) && matches(r.to, to, from) && (r.kinds ?? KINDS).includes(kind as Kind),
+  );
+  return ok ? null : `The team's rules don't let ${from.name} send a ${kind} to ${to.name}`;
+}
+
+/** Checks a rules document before it's saved, so a typo can't switch everything off by accident. */
+export function checkRules(r: unknown): string | null {
+  const rules = r as Rules;
+  if (!rules || typeof rules !== 'object') return 'Rules must be an object';
+  if (!Array.isArray(rules.messaging)) return '"messaging" must be a list';
+  for (const x of rules.messaging) {
+    if (typeof x?.from !== 'string' || typeof x?.to !== 'string') return 'Each messaging rule needs "from" and "to"';
+    if (x.kinds && (!Array.isArray(x.kinds) || x.kinds.some(k => !(KINDS as readonly string[]).includes(k))))
+      return `"kinds" can only hold ${KINDS.join(', ')}`;
+  }
+  for (const k of ['messages_per_hour', 'retention_days'] as const) {
+    const n = rules.limits?.[k];
+    if (n !== undefined && !(Number.isInteger(n) && n > 0)) return `"limits.${k}" must be a whole number above 0`;
+  }
+  return null;
+}

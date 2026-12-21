@@ -46,5 +46,8 @@ export function signRequest(identity, { method, path, body = '' }) {
 export const messageText = m =>
   JSON.stringify(['TP-MSG-1', m.id, m.from_device, m.to, m.kind, m.text, m.reply_to ?? null, m.sent_at]);
 
+/** Signing in: the laptop makes a random pass, sends only its hash, and signs that. */
+export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');
+
 /** A joining laptop proves it holds the private key for the public key it registers. */
 export const joinText = ({ invite, publicKey, time }) => ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');

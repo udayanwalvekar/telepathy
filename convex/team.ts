@@ -1,0 +1,189 @@
+// The team: who is on it, invites, laptops, rules, guidelines and goals.
+import { v } from 'convex/values';
+import { mutation, query } from './_generated/server';
+import { INVITE_MS, callerByPass, device, getSetting, isAdmin, log, person, refuse, requireCaller, setSetting } from './lib';
+import { DEFAULT_RULES, checkRules, type Rules } from './rules';
+
+const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
+const pub = (p: { pid: string; name: string; role: string; group?: string; agentOf?: string }) => ({
+  id: p.pid,
+  name: p.name,
+  role: p.role,
+  group: p.group ?? null,
+  agent_of: p.agentOf ?? null,
+});
+
+export const me = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error };
+    return { status: 'ok' as const, person: pub(c.person), device: { id: c.device.did, label: c.device.label } };
+  },
+});
+
+/** Everyone on the team and each laptop's public key, so every laptop can check every message itself. */
+export const people = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error, people: [], devices: [] };
+    const people = await ctx.db.query('people').take(1000);
+    const devices = (await ctx.db.query('devices').take(5000)).filter(d => d.status !== 'pending');
+    return {
+      status: 'ok' as const,
+      people: people.filter(p => !p.removed).map(pub),
+      devices: devices.map(d => ({ id: d.did, person_id: d.pid, public_key: d.publicKey, status: d.status })),
+    };
+  },
+});
+
+/** Makes an invite. The code is made on the inviter's laptop; only its hash comes here. */
+export const invite = mutation({
+  args: {
+    pass: v.string(),
+    hash: v.string(),
+    kind: v.union(v.literal('person'), v.literal('laptop'), v.literal('agent')),
+    name: v.optional(v.string()),
+    role: v.optional(role),
+    group: v.optional(v.string()),
+  },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireCaller(ctx, a.pass);
+    if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'An invite hash is 64 hex characters');
+    const expiresAt = Date.now() + INVITE_MS;
+    if (a.kind === 'laptop') {
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'laptop', forPid: me.pid, createdBy: me.pid, expiresAt });
+    } else if (a.kind === 'agent') {
+      // Your own agent: it joins as a member that belongs to you.
+      if (me.role === 'guest') throw refuse('forbidden', 'Guests can’t add agents');
+      if (!a.name) throw refuse('bad-request', 'Name the agent');
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name: a.name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, expiresAt });
+    } else {
+      if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can invite people');
+      if (a.role === 'admin' && me.role !== 'owner') throw refuse('forbidden', 'Only the owner can make admins');
+      if (!a.name) throw refuse('bad-request', 'Say who the invite is for');
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, createdBy: me.pid, expiresAt });
+    }
+    await log(ctx, me.pid, 'invite.created', { kind: a.kind, name: a.name, role: a.role, group: a.group });
+    return { expiresAt };
+  },
+});
+
+export const devices = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error, devices: [] };
+    const all = isAdmin(c.person)
+      ? await ctx.db.query('devices').take(5000)
+      : await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', c.person.pid)).take(100);
+    const out = [];
+    for (const d of all) out.push({ id: d.did, label: d.label, status: d.status, person: (await person(ctx, d.pid))?.name ?? '' });
+    return { status: 'ok' as const, devices: out };
+  },
+});
+
+export const approve = mutation({
+  args: { pass: v.string(), id: v.string() },
+  handler: async (ctx, { pass, id }) => {
+    const { person: me } = await requireCaller(ctx, pass);
+    if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can approve a laptop');
+    const d = await device(ctx, id);
+    if (!d || d.status !== 'pending') throw refuse('not-found', 'No laptop waiting with that id');
+    await ctx.db.patch('devices', d._id, { status: 'active', approvedBy: me.pid });
+    await log(ctx, me.pid, 'device.approved', { did: id });
+    return { ok: true };
+  },
+});
+
+async function endPasses(ctx: Parameters<typeof log>[0], did: string) {
+  for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', did)).take(1000))
+    await ctx.db.delete('sessions', s._id);
+}
+
+/** Cuts a laptop off at once: its passes end, so its live line hears it and stops. */
+export const removeDevice = mutation({
+  args: { pass: v.string(), id: v.string() },
+  handler: async (ctx, { pass, id }) => {
+    const { person: me } = await requireCaller(ctx, pass);
+    const d = await device(ctx, id);
+    if (!d || d.status === 'removed') throw refuse('not-found', 'No such laptop');
+    if (d.pid !== me.pid && !isAdmin(me)) throw refuse('forbidden', 'You can only cut off your own laptops');
+    await ctx.db.patch('devices', d._id, { status: 'removed' });
+    await endPasses(ctx, d.did);
+    await log(ctx, me.pid, 'device.removed', { did: id });
+    return { ok: true };
+  },
+});
+
+/** Removes a person: every laptop of theirs, and every agent that belongs to them, is cut off at once. */
+export const removePerson = mutation({
+  args: { pass: v.string(), id: v.string() },
+  handler: async (ctx, { pass, id }) => {
+    const { person: me } = await requireCaller(ctx, pass);
+    if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can remove people');
+    const p = await person(ctx, id);
+    if (!p || p.removed) throw refuse('not-found', 'Nobody on the team with that id');
+    if (p.role === 'owner') throw refuse('forbidden', 'The owner can’t be removed');
+    const agents = await ctx.db.query('people').withIndex('by_agentOf', q => q.eq('agentOf', p.pid)).take(100);
+    for (const who of [p, ...agents]) {
+      await ctx.db.patch('people', who._id, { removed: true });
+      for (const d of await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', who.pid)).take(100)) {
+        await ctx.db.patch('devices', d._id, { status: 'removed' });
+        await endPasses(ctx, d.did);
+      }
+    }
+    await log(ctx, me.pid, 'person.removed', { pid: id, agents: agents.map(x => x.pid) });
+    return { ok: true };
+  },
+});
+
+export const getSettings = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error };
+    return {
+      status: 'ok' as const,
+      rules: await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES),
+      guidelines: await getSetting<string>(ctx, 'guidelines', ''),
+      goals: await getSetting<string[]>(ctx, 'goals', []),
+    };
+  },
+});
+
+/** Rules, guidelines and goals: the owner or an admin changes them. */
+export const setSettings = mutation({
+  args: {
+    pass: v.string(),
+    rules: v.optional(v.string()),
+    guidelines: v.optional(v.string()),
+    goals: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireCaller(ctx, a.pass);
+    if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can change the team’s rules');
+    if (a.rules !== undefined) {
+      let rules: unknown;
+      try {
+        rules = JSON.parse(a.rules);
+      } catch {
+        throw refuse('bad-request', 'Rules must be valid JSON');
+      }
+      const why = checkRules(rules);
+      if (why) throw refuse('bad-request', why);
+      await setSetting(ctx, 'rules', rules);
+    }
+    if (a.guidelines !== undefined) {
+      if (a.guidelines.length > 8000) throw refuse('bad-request', 'Guidelines can be up to 8,000 characters');
+      await setSetting(ctx, 'guidelines', a.guidelines);
+    }
+    if (a.goals !== undefined) {
+      if (a.goals.length > 20 || a.goals.some(g => g.length > 300)) throw refuse('bad-request', 'Up to 20 goals, 300 characters each');
+      await setSetting(ctx, 'goals', a.goals);
+    }
+    await log(ctx, me.pid, 'settings.changed', { rules: a.rules !== undefined, guidelines: a.guidelines !== undefined, goals: a.goals !== undefined });
+    return { ok: true };
+  },
+});

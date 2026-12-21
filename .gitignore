@@ -2,3 +2,9 @@ node_modules/
 *.db
 *.db-*
 .telepathy-test/
+
+.env.local
+AGENTS.md
+CLAUDE.md
+.env.local
+.convex/
