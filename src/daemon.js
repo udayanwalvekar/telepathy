@@ -2,9 +2,9 @@
 // inbox and the answerer for every open chat on this laptop, where there used to be one helper per chat. Chats reach
 // it over a Unix socket in Telepathy's folder (src/relay.js), through a relay their add-on starts.
 //
-//   - One at a time: the helper holds daemon.lock (its pid) for its whole life. A lock whose holder is gone, or is no
-//     Telepathy helper any more (its pid reused), is taken over; a helper that finds its lock or its socket taken by
-//     another stops at once. Per-chat helpers from before this one (an older `telepathy line`) don't know the lock:
+//   - One at a time: the helper holds daemon.lock (its pid and when that process started) for its whole life. A lock
+//     whose holder is gone, or whose number now belongs to another program, is taken over; a helper that finds its
+//     lock or its socket taken by another stops at once, and never removes the socket that replaced its own. Per-chat helpers from before this one (an older `telepathy line`) don't know the lock:
 //     they run beside it safely, because every take, answer and queue entry is an exclusive file in the same folders.
 //     (The board's own once-per-question claim is per laptop, so it doesn't tell two programs on one laptop apart:
 //     the claim file in ~/.telepathy/answers does.)
@@ -13,7 +13,11 @@
 //     answers them, as before. If it crashes, the open chats' relays end, their add-ons start new ones, and the first
 //     of those starts a new helper; the rest reconnect to it.
 //   - It stops by itself, for the chats to reconnect to a fresh one, when this laptop joins a team (or joins again with
-//     a new key), and when Telepathy's own code changes on disk (an update), once no answer is running.
+//     a new key), and when Telepathy's own code changes on disk (an update), once no answer is running. Asked to stop
+//     (`daemon --stop`, SIGTERM), it lets a running answer finish for up to 30 s; any other stop, or one that waited
+//     that long, stops the answer: its Claude run killed, its folder removed, nothing sent, the question a card.
+//   - Its environment keeps nothing of the chat that started it (helperEnv in src/relay.js): no Claude Code session
+//     variables, no login token, no launcher settings. Answers get an even smaller one (runEnv in src/answerer.js).
 //
 // Which chat is which: a chat's first line is { op: 'hello', chat: <its Claude Code process id> }. The relay learns it
 // as its parent process (the add-on's relay prints it, the node relay sends it), as the old per-chat helper did. The
@@ -28,7 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from './client.js';
 import { LineHub, isAlive } from './line.js';
-import { sockPath, sockTooLong } from './relay.js';
+import { helperEnv, ping, sockPath, sockTooLong } from './relay.js';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.join(SRC, '..', 'package.json');
@@ -40,6 +44,7 @@ const VERSION = (() => {
   }
 })();
 export const IDLE_MS = 10 * 60_000; // how long the helper stays once the last chat closed
+export const STOP_WAIT_MS = 30_000; // how long a stop that was asked for (or SIGTERM) lets a running answer finish
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const lockPath = home => path.join(home, 'daemon.lock');
 const readJson = f => {
@@ -50,23 +55,45 @@ const readJson = f => {
   }
 };
 
-/** Whether `pid` is a running Telepathy helper (and not some other program that got its number later). */
-export function isHelper(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  if (pid === process.pid) return true;
-  if (!isAlive(pid)) return false;
-  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-  return /\bdaemon\b/.test(r.stdout ?? '') && /telepathy|cli\.js/.test(r.stdout ?? '');
+/**
+ * When a process started, as the system says: /proc on Linux, else `ps -o lstart=`; null when neither can tell. Kept in
+ * the lock, so a lock whose process number now belongs to another program is known to be stale.
+ */
+export function startTime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const t = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]; // field 22, counted after the name
+    if (t) return `proc:${t}`;
+  } catch {}
+  try {
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    const t = (r.stdout ?? '').trim();
+    if (r.status === 0 && t) return `ps:${t}`;
+  } catch {}
+  return null;
+}
+
+/**
+ * Whether the helper a lock names still runs: its process is alive and started when the lock says. Where the start
+ * can't be told, the helper itself is asked on the socket; a lock made moments ago is a helper still starting.
+ */
+export async function holderRuns(home, held, { startTimeOf = startTime } = {}) {
+  if (!held || !Number.isInteger(held.pid) || held.pid <= 1 || !isAlive(held.pid)) return false;
+  const now = startTimeOf(held.pid);
+  if (now && held.started) return now === held.started;
+  const p = await ping(home, 1500);
+  if (p) return p.pid === held.pid;
+  return Date.now() - (held.at ?? 0) < 10_000;
 }
 
 /**
  * Takes the helper's lock: a file made whole in one step (written aside, then linked into place, which fails if it's
- * there). A lock held by a live helper: null. A stale one is moved aside and checked to be the one that was read
+ * there). A lock held by a running helper: null. A stale one is moved aside and checked to be the one that was read
  * before it's replaced, so of several helpers starting at once, one wins.
  */
-export function takeLock(home, { isRunning = isHelper } = {}) {
+export async function takeLock(home, { startTimeOf = startTime } = {}) {
   const f = lockPath(home);
-  const mine = { pid: process.pid, at: Date.now(), nonce: crypto.randomBytes(8).toString('hex') };
+  const mine = { pid: process.pid, at: Date.now(), nonce: crypto.randomBytes(8).toString('hex'), started: startTimeOf(process.pid) };
   for (let tries = 0; tries < 5; tries++) {
     const tmp = `${f}.${process.pid}.${mine.nonce}`;
     fs.writeFileSync(tmp, JSON.stringify(mine), { mode: 0o600 });
@@ -79,18 +106,15 @@ export function takeLock(home, { isRunning = isHelper } = {}) {
       fs.rmSync(tmp, { force: true });
     }
     const held = readJson(f);
-    if (held && isRunning(held.pid)) return null;
+    if (held && (await holderRuns(home, held, { startTimeOf }))) return null;
     if (!held) {
       // Unreadable: being replaced this instant, or broken. Look again shortly; if it stays broken, it's stale.
-      const age = (() => {
-        try {
-          return Date.now() - fs.statSync(f).mtimeMs;
-        } catch {
-          return Infinity;
-        }
-      })();
+      let age = Infinity;
+      try {
+        age = Date.now() - fs.statSync(f).mtimeMs;
+      } catch {}
       if (age < 2000) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        await new Promise(r => setTimeout(r, 50));
         continue;
       }
     }
@@ -147,6 +171,7 @@ export async function runDaemon({
   exit = code => process.exit(code),
   watchCode = true,
   signals = true,
+  stopWaitMs = Number(process.env.TELEPATHY_HELPER_STOP_WAIT_MS) || STOP_WAIT_MS,
 } = {}) {
   process.umask(0o077);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -154,23 +179,34 @@ export async function runDaemon({
     log(`not started: the socket's path is too long (${sockPath(home)})`);
     return { ok: false, why: 'path-too-long' };
   }
-  const lock = takeLock(home);
+  const lock = await takeLock(home);
   if (!lock) return { ok: false, why: 'running' };
   const sock = sockPath(home);
-  fs.rmSync(sock, { force: true }); // a helper before this one that crashed left it
+  // The socket is made under a name of its own, made private, then moved into place in one step (over any socket a
+  // helper before this one left). Node removes a socket's path when its server closes: it must only ever remove that
+  // name of its own, which is gone by then, never line.sock, which may be the next helper's.
+  const fresh = path.join(home, `ln-${crypto.randomBytes(3).toString('hex')}`);
+  for (const f of fs.readdirSync(home)) // left by a helper that died between making its socket and moving it
+    if (/^ln-[0-9a-f]{6}$/.test(f))
+      try {
+        if (Date.now() - fs.statSync(path.join(home, f)).mtimeMs > 60_000) fs.rmSync(path.join(home, f), { force: true });
+      } catch {}
   const conns = new Set();
   const server = net.createServer(conn => onConnection(conn));
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(sock, resolve);
+      server.listen(fresh, resolve);
     });
+    fs.chmodSync(fresh, 0o600);
+    fs.renameSync(fresh, sock);
   } catch (e) {
+    server.close();
+    fs.rmSync(fresh, { force: true });
     if (ownsLock(home, lock)) fs.rmSync(lockPath(home), { force: true });
     log(`not started: ${e.message}`);
     return { ok: false, why: 'listen', error: e.message };
   }
-  fs.chmodSync(sock, 0o600);
   const ino = fs.statSync(sock).ino;
   const key = laptopKey(home);
   const code = watchCode ? codeStamp() : '';
@@ -181,27 +217,34 @@ export async function runDaemon({
   let idleSince = Date.now();
   let done;
   const finished = new Promise(r => (done = r));
-  const stop = (why, status = 0) => {
-    if (stopping) return;
+  /**
+   * Stops the helper. Its lock and socket go first, and its chats are let go, so they reconnect to the next helper at
+   * once. A stop that was asked for (`daemon --stop`, SIGTERM) lets an answer that's running, or a chat's command on
+   * its way, finish for up to stopWaitMs; then, and for every other stop, what still runs is stopped (its Claude run
+   * killed, its folder removed, nothing sent).
+   */
+  const stop = (why, { status = 0, waitMs = 0 } = {}) => {
+    if (stopping) return finished;
     stopping = true;
     log(`stopping: ${why}`);
     clearInterval(tick);
-    // Let go of the lock and socket first, so a chat that reconnects at once starts the next helper.
-    if (ownsLock(home, lock)) {
-      try {
-        if (fs.statSync(sock).ino === ino) fs.rmSync(sock, { force: true });
-      } catch {}
-      fs.rmSync(lockPath(home), { force: true });
-    }
+    if (ownsLock(home, lock)) fs.rmSync(lockPath(home), { force: true });
+    try {
+      if (fs.statSync(sock).ino === ino) fs.rmSync(sock, { force: true });
+    } catch {}
     server.close();
-    hub.close();
+    hub.quiesce();
     for (const c of conns) c.destroy();
-    Promise.resolve(hub.backend?.close?.())
-      .catch(() => {})
-      .finally(() => {
-        done({ ok: true, why });
-        setTimeout(() => exit(status), 20);
-      });
+    void (async () => {
+      const until = Date.now() + waitMs;
+      while (hub.busy && Date.now() < until) await new Promise(r => setTimeout(r, 100));
+      if (hub.busy) log('stopping what still runs');
+      await hub.close();
+      await Promise.resolve(hub.backend?.close?.()).catch(() => {});
+      done({ ok: true, why });
+      setTimeout(() => exit(status), 20);
+    })();
+    return finished;
   };
   const tick = setInterval(() => {
     if (!ownsLock(home, lock)) return stop('another helper took over');
@@ -251,14 +294,15 @@ export async function runDaemon({
         m = null;
       }
       if (m?.op === 'ping') {
-        send({ type: 'pong', pid: process.pid, chats: hub.chats.size, version: VERSION, joined: hub.joined });
+        const pids = [...hub.chats].map(c => c.pid).sort((a, b) => a - b);
+        send({ type: 'pong', pid: process.pid, chats: hub.chats.size, pids, version: VERSION, joined: hub.joined, busy: hub.busy });
         conn.end();
         return false;
       }
       if (m?.op === 'stop') {
         send({ type: 'result', req: m.req, ok: true });
         conn.end();
-        stop('asked to');
+        stop('asked to', { waitMs: stopWaitMs });
         return false;
       }
       const refuse = error => {
@@ -284,6 +328,6 @@ export async function runDaemon({
     }
   }
 
-  if (signals) for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, () => stop(sig));
+  if (signals) for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, () => stop(sig, { waitMs: stopWaitMs }));
   return { ok: true, pid: process.pid, hub, stop, finished, sock };
 }

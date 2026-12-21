@@ -10,6 +10,10 @@
 //   - an older per-chat helper and the new helper side by side: each note taken once, each question answered once
 //   - the helper stays a while after the last chat, then stops; it stops for a laptop that joins; the line's states
 //     reach every chat; the socket is this user's alone
+//   - review 1 of the PR: a helper that takes over keeps its socket; a stop lets a running answer finish (for a while)
+//     and otherwise kills it cleanly; a draft left half-sent can be sent; older add-ons' relays come back after the
+//     helper restarts; a lock is held only by the helper that made it; the relay finds the socket the installed
+//     command uses; nothing of the starting chat's session reaches an answer
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -18,8 +22,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '../src/client.js';
 import { newId } from '../src/crypto.js';
-import { takeLock } from '../src/daemon.js';
-import { HELPER_STOPPED } from '../src/line.js';
+import { Answerer } from '../src/answerer.js';
+import { startTime, takeLock } from '../src/daemon.js';
+import { HELPER_STOPPED, LineHub } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { ask, ping, sockPath, stopDaemon } from '../src/relay.js';
@@ -90,10 +95,10 @@ const boardConnections = pid =>
     .filter(l => l && !l.startsWith('COMMAND')).length;
 
 /** One open chat with the add-on: a real process, its relay, and what the helper tells it. */
-function chat(home, { mode = 'addon', cli = CLI, env = {} } = {}) {
+function chat(home, { mode = 'addon', cli = CLI, env = {}, baseEnv } = {}) {
   homes.add(home);
   const child = spawn(CLAUDE, ['--no-warnings', FAKE, mode, cli], {
-    env: { ...process.env, TELEPATHY_HOME: home, ...env },
+    env: baseEnv ?? { ...process.env, TELEPATHY_HOME: home, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const events = [];
@@ -152,18 +157,32 @@ function chat(home, { mode = 'addon', cli = CLI, env = {} } = {}) {
 function shimClaude(dir, { delay = 300, answer = 'Launch is on Monday.' } = {}) {
   const f = path.join(dir, 'claude-shim.mjs');
   const log = path.join(dir, 'runs.log');
+  const envLog = path.join(dir, 'env.json');
   fs.writeFileSync(
     f,
     `import fs from 'node:fs';
 fs.appendFileSync(${JSON.stringify(log)}, 'start ' + process.pid + '\\n');
+fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify(process.env));
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
 say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], memory_paths: {}, permissionMode: 'dontAsk', apiKeySource: 'none' });
 setTimeout(() => { say({ type: 'result', is_error: false, result: ${JSON.stringify(answer)} }); process.exit(0); }, ${delay});
 `,
   );
-  const runs = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(l => l.startsWith('start')).length : 0);
-  return { env: { TELEPATHY_CLAUDE: `${process.execPath} ${f}` }, runs };
+  const starts = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(l => l.startsWith('start')) : []);
+  const runs = () => starts().length;
+  const pids = () => starts().map(l => Number(l.split(' ')[1]));
+  const env = () => JSON.parse(fs.readFileSync(envLog, 'utf8'));
+  return { env: { TELEPATHY_CLAUDE: `${process.execPath} ${f}` }, runs, pids, seenEnv: env };
 }
+
+/** The folder the answerer made for its Claude run on a question (from its log). */
+const runOf = (home, qid) =>
+  fs
+    .readFileSync(path.join(home, 'answerer', 'log.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map(l => JSON.parse(l))
+    .find(e => e.event === 'started' && e.qid === qid)?.run;
 
 /** A teammate's live line, to see what reaches them. */
 function listen(client) {
@@ -259,6 +278,9 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     assert.equal((await a.ask({ op: 'take', id: m.id, how: 'reply' })).ok, true);
     await waitFor(() => !b.view().some(n => n.id === m.id));
 
+    // Held under chat a's own Claude Code process, as the old per-chat helper held it.
+    const taken = JSON.parse(fs.readFileSync(path.join(home, 'inbox', `${m.id}.taken`), 'utf8'));
+    assert.deepEqual([taken.session, taken.pid], [`chat-${a.pid}`, a.pid]);
     // A reload: chat a's relay ends and a new one starts; the note stays a's.
     const first = a.relays().length;
     a.restart();
@@ -279,6 +301,8 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     const a = chat(home);
     const b = chat(home);
     await waitFor(() => a.state() === 'live' && b.state() === 'live', 15000);
+    // The helper knows each chat by its own Claude Code process (not by its relay, a shell or a terminal above it).
+    assert.deepEqual((await ping(home)).pids, [a.pid, b.pid].sort((x, y) => x - y));
     assert.equal((await a.ask({ op: 'grant-text' })).ok, true);
     assert.ok(fs.existsSync(path.join(home, 'grants', `${a.pid}.json`)), 'the grant is for chat a’s Claude Code');
     assert.equal(fs.existsSync(path.join(home, 'grants', `${b.pid}.json`)), false);
@@ -324,6 +348,80 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     const m2 = await anmol.send('Udayan', 'After the crash.');
     await waitFor(() => three.every(c => c.view().some(n => n.id === m2.id)), 10000);
     for (const c of three) await c.close();
+    writeLocks(home, { ...DEFAULT_LOCKS });
+  });
+
+  it('a stop lets a running answer finish; a stop that can’t wait kills it, leaves nothing behind, and the question comes back as a card', async () => {
+    writeLocks(home, { ...DEFAULT_LOCKS, folders: [tmp()] });
+    const a = listen(anmol);
+    await waitFor(a.ready);
+    // `daemon --stop` while an answer runs (3 s): it's finished and sent, then the helper ends.
+    let shim = shimClaude(tmp(), { delay: 3000 });
+    await stopHelper(home);
+    let c = chat(home, { env: shim.env });
+    await waitFor(() => c.state() === 'live', 15000);
+    const first = (await ping(home)).pid;
+    const q1 = await anmol.send('Udayan', 'Finish this one?', { kind: 'question' });
+    await waitFor(() => shim.runs() === 1, 15000);
+    assert.equal(await stopDaemon({ home }), true);
+    assert.ok(a.got.some(r => r.reply_to === q1.id), 'sent before the helper ended');
+    assert.equal(alive(first), false);
+    await c.close();
+
+    // A stop that may wait only 300 ms, with an answer that takes a minute: the run is killed, not left running.
+    shim = shimClaude(tmp(), { delay: 60_000 });
+    await stopHelper(home);
+    c = chat(home, { env: { ...shim.env, TELEPATHY_HELPER_STOP_WAIT_MS: '300' } });
+    await waitFor(() => c.state() === 'live', 15000);
+    const q2 = await anmol.send('Udayan', 'A long one?', { kind: 'question' });
+    await waitFor(() => shim.runs() === 1 && !!runOf(home, q2.id), 15000);
+    const run = path.join(os.tmpdir(), runOf(home, q2.id));
+    assert.ok(fs.existsSync(run));
+    assert.equal(await stopDaemon({ home }), true);
+    await waitFor(() => !alive(shim.pids()[0]), 3000);
+    assert.equal(fs.existsSync(run), false, 'its run folder is gone');
+    // The chat is back on a new helper, where the question shows as a card that says why; nothing was sent.
+    await waitFor(() => c.view().some(n => n.id === q2.id && n.answer_error === HELPER_STOPPED), 15000);
+    assert.equal(a.got.some(r => r.reply_to === q2.id), false);
+    assert.equal(shim.runs(), 1, 'never answered twice');
+    await c.close();
+    a.stop();
+    writeLocks(home, { ...DEFAULT_LOCKS });
+  });
+
+  it('a chat whose add-on predates the shared helper (it starts `telepathy line` once, never again) comes back after the helper restarts', async () => {
+    await stopHelper(home);
+    const old = chat(home, { mode: 'old', cli: CLI });
+    await waitFor(() => old.state() === 'live', 15000);
+    const first = (await ping(home)).pid;
+    process.kill(first, 'SIGKILL');
+    await waitFor(async () => {
+      const p = await ping(home);
+      return !!p && p.pid !== first && p.pids.includes(old.pid);
+    }, 20000);
+    assert.equal(old.relays().length, 1, 'the same relay, never started again');
+    await waitFor(() => old.state() === 'live', 10000);
+    const m = await anmol.send('Udayan', 'Still there?');
+    await waitFor(() => old.view().some(n => n.id === m.id), 10000);
+    await old.close();
+  });
+
+  it('nothing of the chat that started the helper reaches an answer: its session, its login, its launcher settings', async () => {
+    const shim = shimClaude(tmp(), { delay: 200 });
+    writeLocks(home, { ...DEFAULT_LOCKS, folders: [tmp()] });
+    await stopHelper(home);
+    const secret = { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-SENTINEL', CCD_SKIP: 'SENTINEL', CLAUDE_CODE_SESSION_ID: 'SENTINEL', CLAUDECODE: '1', CLAUDE_PID: '424242' };
+    const c = chat(home, { env: { ...shim.env, ...secret } });
+    await waitFor(() => c.state() === 'live', 15000);
+    const helper = (await ping(home)).pid;
+    const q = await anmol.send('Udayan', 'Which login do you use?', { kind: 'question' });
+    await waitFor(() => c.view().some(n => n.question_id === q.id), 15000);
+    const seen = shim.seenEnv();
+    for (const k of Object.keys(secret)) assert.equal(seen[k], undefined, k);
+    const own = spawnSync('ps', ['-E', '-o', 'command=', '-p', String(helper)], { encoding: 'utf8' }).stdout;
+    assert.ok(own.includes('TELEPATHY_HOME='), 'ps shows the helper’s environment here');
+    assert.ok(!own.includes('SENTINEL'), 'nor in the helper’s own environment');
+    await c.close();
     writeLocks(home, { ...DEFAULT_LOCKS });
   });
 
@@ -432,23 +530,120 @@ describe('the shared helper: its life, its line, its door', () => {
     const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
     assert.match((await ask(home, { op: 'hello', chat: Number(gone) })).error, /isn’t running/);
     assert.match((await ask(home, { op: 'hello', chat: 1 })).error, /names its Claude Code process/);
+    const root = spawnSync('ps', ['-U', 'root', '-o', 'pid='], { encoding: 'utf8' }).stdout.split('\n').map(Number).find(n => n > 1);
+    assert.match((await ask(home, { op: 'hello', chat: root })).error, /isn’t yours/);
     assert.equal((await ask(home, { op: 'hello', chat: a.pid, req: 'h' })).ok, true);
     await a.close();
   });
 
-  it('a lock left by a helper that died, or whose number a different program now has, is taken over', async () => {
+  it('a helper that takes over keeps its socket: the one it replaced doesn’t remove it on its way out', async () => {
+    const home = tmpHome();
+    const start = () => spawn(process.execPath, ['--no-warnings', CLI, 'daemon'], { env: { ...process.env, TELEPATHY_HOME: home }, stdio: 'ignore' });
+    const a = start();
+    let b;
+    try {
+      await waitFor(async () => (await ping(home))?.pid === a.pid, 10000);
+      fs.rmSync(path.join(home, 'daemon.lock')); // as when another helper takes over
+      b = start();
+      await waitFor(async () => (await ping(home))?.pid === b.pid, 10000);
+      await waitFor(() => !alive(a.pid), 6000); // the first saw it lost its lock, and ended
+      await sleep(5000);
+      assert.equal((await ping(home))?.pid, b.pid, 'the new helper still answers on line.sock');
+    } finally {
+      a.kill('SIGKILL');
+      b?.kill('SIGKILL');
+    }
+  });
+
+  it('the relay finds the socket the installed command uses, even when the chat’s environment names no Telepathy folder', async () => {
+    const custom = tmpHome();
+    const bin = tmp('tp-lb-');
+    fs.writeFileSync(
+      path.join(bin, 'telepathy'),
+      `#!/bin/sh\nTELEPATHY_HOME="\${TELEPATHY_HOME:-${custom}}"\nexport TELEPATHY_HOME\nexec "${process.execPath}" --no-warnings "${CLI}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, HOME: tmp('tp-hm-'), PATH: `${bin}:${process.env.PATH}` };
+    delete env.TELEPATHY_HOME;
+    const c = chat(custom, { cli: '', baseEnv: env });
+    await waitFor(async () => (await ping(custom))?.pids?.includes(c.pid), 15000);
+    assert.equal(c.relays().length, 1, 'its first relay reached the helper');
+    assert.equal(path.basename(comm(c.relays()[0])), 'nc');
+    await waitFor(() => c.state() === 'not-joined');
+    await c.close();
+  });
+
+  it('a draft left half-sent by a helper that stopped can be sent; one being sent right now can’t be sent twice', async () => {
+    const home = tmpHome();
+    const sent = [];
+    const backend = { me: 'Udayan', send: async (to, text, o) => (sent.push({ to, text, ...o }), { id: newId('m_') }) };
+    const a = new Answerer({ home, backend });
+    const draft = qid => a.save({ qid, from: 'p_anmol', from_name: 'Anmol', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
+    const gone = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+    const q1 = newId('m_');
+    draft(q1);
+    fs.writeFileSync(path.join(home, 'answers', `${q1}.sending`), String(gone), { mode: 0o600 });
+    assert.equal((await a.sendDraft(q1)).status, 'sent');
+    assert.deepEqual([sent.length, sent[0].replyTo], [1, q1]);
+    const q2 = newId('m_');
+    draft(q2);
+    fs.writeFileSync(path.join(home, 'answers', `${q2}.sending`), String(process.pid), { mode: 0o600 });
+    await assert.rejects(a.sendDraft(q2), /already being sent/);
+    assert.equal(sent.length, 1);
+  });
+
+  it('a chat’s command on its way (a reply being sent) keeps the helper busy until it’s done', async () => {
+    const home = tmpHome();
+    let release;
+    const gate = new Promise(r => (release = r));
+    const backend = {
+      joined: true,
+      me: 'Udayan',
+      connect: () => () => {},
+      people: async () => ({ people: [{ id: 'p_anmol', name: 'Anmol' }], devices: [] }),
+      send: async () => (await gate, { id: newId('m_') }),
+    };
+    const hub = new LineHub({ home, backend, answerer: new Answerer({ home, backend }) }).start();
+    const events = [];
+    const c = hub.attach({ session: 'chat-t', pid: process.pid, emit: e => events.push(e) });
+    const id = newId('m_');
+    hub.inbox.add({ id, from: 'p_anmol', from_name: 'Anmol', kind: 'note', text: 'hi', reply_to: null, sent_at: Date.now(), verified: true });
+    assert.equal(hub.busy, false);
+    const replying = c.onLine(JSON.stringify({ req: 1, op: 'reply', id, text: 'Hello' }));
+    await sleep(50);
+    assert.equal(hub.busy, true, 'busy while the reply is on its way');
+    release();
+    await replying;
+    assert.equal(hub.busy, false);
+    assert.ok(events.some(e => e.type === 'result' && e.req === 1 && e.ok === true));
+    await hub.close();
+  });
+
+  it('the lock is held only by the helper that made it: not by a dead one, nor by another program with its number', async () => {
     const home = tmpHome();
     const lock = path.join(home, 'daemon.lock');
-    const sleeper = spawn('sleep', ['30']);
+    // A program that isn't a helper but looks like one on its command line, holding a lock's number.
+    const lookalike = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', '/x/telepathy/src/cli.js', 'daemon']);
+    const realHome = tmpHome();
+    const real = spawn(process.execPath, ['--no-warnings', CLI, 'daemon'], { env: { ...process.env, TELEPATHY_HOME: realHome }, stdio: 'ignore' });
     try {
-      fs.writeFileSync(lock, JSON.stringify({ pid: sleeper.pid, at: Date.now() - 60_000, nonce: 'old' }), { mode: 0o600 });
-      assert.ok(takeLock(home), 'a live process that isn’t a helper doesn’t hold it');
-      fs.rmSync(lock);
-      fs.writeFileSync(lock, JSON.stringify({ pid: 999_999, at: 0, nonce: 'dead' }), { mode: 0o600 });
-      assert.ok(takeLock(home), 'a dead helper doesn’t hold it');
-      assert.equal(takeLock(home), null, 'a live helper (this one) does');
+      await waitFor(() => !!startTime(lookalike.pid));
+      const stale = { pid: lookalike.pid, at: Date.now() - 60_000, nonce: 'old', started: 'ps:Mon Dec 21 03:00:00 2026' };
+      fs.writeFileSync(lock, JSON.stringify(stale), { mode: 0o600 });
+      assert.ok(await takeLock(home), 'its number now belongs to another program');
+      fs.writeFileSync(lock, JSON.stringify({ pid: 999_999, at: 0, nonce: 'dead', started: 'x' }), { mode: 0o600 });
+      assert.ok(await takeLock(home), 'a dead helper doesn’t hold it');
+      // Where the start time can't be told, the helper is asked on the socket: no answer and an old lock is stale.
+      fs.writeFileSync(lock, JSON.stringify(stale), { mode: 0o600 });
+      assert.ok(await takeLock(home, { startTimeOf: () => null }), 'nobody answers for it');
+      // A helper that runs holds it, by its start time, or by answering on its socket when that can't be told.
+      await waitFor(async () => !!(await ping(realHome)), 10000);
+      assert.equal(await takeLock(realHome), null, 'a running helper holds its lock');
+      assert.equal(await takeLock(realHome, { startTimeOf: () => null }), null, 'and answers for it on its socket');
+      assert.equal((await ping(realHome)).pid, real.pid);
     } finally {
-      sleeper.kill();
+      lookalike.kill();
+      real.kill('SIGKILL');
     }
   });
 

@@ -24,4 +24,9 @@ export function kindWord(note: { kind?: string; reply_to?: string | null }): str
 export const RELAY_SCRIPT: string
 export function relayArgv(cli?: string, opts?: { node?: boolean }): string[]
 export function helloFor(raw: string): string | null
-export function relayRetry(prev: { wait: number; quick: number } | undefined, lastedMs: number): { wait: number; quick: number; node: boolean }
+export const RELAY_GIVE_UP: number
+export function relayRetry(
+  prev: { wait: number; quick: number; failures: number } | undefined,
+  lastedMs: number,
+  how?: { attached?: boolean; code?: number | null },
+): { wait: number; quick: number; node: boolean; failures: number; giveUp: boolean }

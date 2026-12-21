@@ -29,14 +29,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { Answerer } from './answerer.js';
+import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
 import { homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error'];
-export const HELPER_STOPPED = 'Telepathy’s helper stopped before it finished.';
+export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -71,6 +71,7 @@ export class LineHub {
   constructor({ home = homeDir(), backend = openBackend(home), answerer, tickMs = 10_000, isChatAlive = isAlive } = {}) {
     Object.assign(this, { home, backend, answerer, tickMs, isChatAlive });
     this.chats = new Set();
+    this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
     this.names = {};
     this.lineEvent = backend.joined ? { type: 'line', state: 'connecting', me: backend.me } : { type: 'line', state: 'not-joined' };
     this.closed = false;
@@ -80,10 +81,10 @@ export class LineHub {
     return !!this.backend.joined;
   }
 
-  /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer running. */
+  /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer running, or a chat's command
+   * (a reply, a draft being sent) not finished yet. */
   get busy() {
-    const a = this.answerer;
-    return !!a && (a.running.size > 0 || a.busy.size > 0 || !!a.pumping);
+    return this.inflight > 0 || !!this.answerer?.working;
   }
 
   start() {
@@ -248,14 +249,19 @@ export class LineHub {
       }
       if (!cmd || typeof cmd !== 'object') return;
       let out;
+      this.inflight++;
       try {
         out = !this.joined
           ? { ok: false, error: 'This laptop hasn’t joined a team' }
-          : commands[cmd.op]
-            ? await commands[cmd.op](cmd)
-            : { ok: false, error: `Unknown command ${cmd.op}` };
+          : this.quiet
+            ? { ok: false, error: 'Telepathy is reconnecting; try again in a moment' }
+            : commands[cmd.op]
+              ? await commands[cmd.op](cmd)
+              : { ok: false, error: `Unknown command ${cmd.op}` };
       } catch (e) {
         out = { ok: false, error: e.message };
+      } finally {
+        this.inflight--;
       }
       if (c.detached) return;
       emit({ type: 'result', req: cmd.req, ...out });
@@ -305,15 +311,24 @@ export class LineHub {
     };
   }
 
-  close() {
-    if (this.closed) return;
-    this.closed = true;
+  /** No more notes and no more chats (they reconnect to the next helper); answers already running go on. */
+  quiesce() {
+    if (this.quiet) return;
+    this.quiet = true;
     this.stop?.();
     this.watcher?.close();
     clearInterval(this.tick);
     clearTimeout(this.soon);
-    clearTimeout(this.answerer?.retry);
     for (const c of [...this.chats]) c.end();
+  }
+
+  /** Stops everything, answers still running included (see Answerer.close). Resolves once they've stopped. */
+  close() {
+    if (this.closed) return this.closing;
+    this.closed = true;
+    this.quiesce();
+    this.closing = this.answerer ? this.answerer.close() : Promise.resolve();
+    return this.closing;
   }
 }
 

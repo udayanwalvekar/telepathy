@@ -119,7 +119,8 @@ async function handle($: $, raw: string) {
 /**
  * Keeps this chat attached to the laptop's helper: starts its relay and reads what it says until it ends, then starts
  * it again (the helper stopped, crashed or was updated: the first relay back starts a new one). Ends when a relay can't
- * be started at all (the add-on was unloaded, or there's no shell).
+ * be started at all (the add-on was unloaded, or there's no shell), and after five relays in a row that never reached
+ * a helper (it can't start): the chat then says so, and tries again only when it's opened again.
  */
 async function startLine($: $) {
   const root = $.plugin.root
@@ -130,9 +131,11 @@ async function startLine($: $) {
   let retry = relayRetry(undefined, Infinity)
   for (;;) {
     const began = await $.clock.now()
-    if ((await runRelay($, relayArgv(cli, { node: retry.node }))) === 'gone') return
-    retry = relayRetry(retry, (await $.clock.now()) - began)
+    const ran = await runRelay($, relayArgv(cli, { node: retry.node }))
+    if (ran === 'gone') return
+    retry = relayRetry(retry, (await $.clock.now()) - began, ran)
     try {
+      if (retry.giveUp) return void (await update($, line, (): LineInfo => ({ state: 'no-helper' })))
       await update($, line, (): LineInfo => ({ state: 'connecting' }))
       await $.clock.sleep(retry.wait)
     } catch {
@@ -141,8 +144,9 @@ async function startLine($: $) {
   }
 }
 
-/** One relay, from its start to its end. 'gone' when it couldn't start. */
-async function runRelay($: $, argv: string[]): Promise<'ended' | 'gone'> {
+/** One relay, from its start to its end: whether it reached the helper, and how it exited. 'gone' when it couldn't
+ * start. */
+async function runRelay($: $, argv: string[]): Promise<{ attached: boolean; code: number | null } | 'gone'> {
   let token
   try {
     ;({ token } = await $.process.open({ argv }))
@@ -151,10 +155,15 @@ async function runRelay($: $, argv: string[]): Promise<'ended' | 'gone'> {
     return 'gone'
   }
   let buf = ''
+  let attached = false
+  let code: number | null = null
   try {
     for (;;) {
       const piece = await $.process.read({ token })
-      if ('exit' in piece) break
+      if ('exit' in piece) {
+        code = piece.exit.code
+        break
+      }
       if (piece.stream !== 'stdout' || !('text' in piece)) continue
       buf += piece.text
       for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
@@ -164,7 +173,10 @@ async function runRelay($: $, argv: string[]): Promise<'ended' | 'gone'> {
         const hello = helloFor(one)
         if (hello) await $.process.send({ token, text: hello })
         child = token
-        if (!hello) await handle($, one)
+        if (!hello) {
+          attached = true
+          await handle($, one)
+        }
       }
     }
   } catch {}
@@ -177,7 +189,7 @@ async function runRelay($: $, argv: string[]): Promise<'ended' | 'gone'> {
     }
     await update($, line, () => ({ state: 'stopped' })).catch(() => {})
   }
-  return 'ended'
+  return { attached, code }
 }
 
 // ---- What the buttons do ----------------------------------------------------------------------------------
@@ -367,7 +379,8 @@ export const register: Register = on => {
     const replyId = await read($, replying)
     const editId = await read($, editing)
     const locked = held.on || held.entering.length > 0
-    if (!list.length && !locked && status.state !== 'cut-off' && status.why !== 'clock') return next(e)
+    if (!list.length && !locked && status.state !== 'cut-off' && status.state !== 'no-helper' && status.why !== 'clock')
+      return next(e)
 
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
@@ -547,6 +560,11 @@ export const register: Register = on => {
         {status.state === 'cut-off' && (
           <Text color="warning" wrap="truncate-end">
             {'▌ ⚠ Telepathy: this laptop was cut off from the team. Notes no longer arrive here.'}
+          </Text>
+        )}
+        {status.state === 'no-helper' && (
+          <Text color="warning" wrap="truncate-end">
+            {'▌ ⚠ Telepathy: its helper couldn’t start, so notes can’t arrive in this chat (see ~/.telepathy/helper.log). It tries again in a chat you open next.'}
           </Text>
         )}
         {status.state === 'offline' && status.why === 'clock' && (

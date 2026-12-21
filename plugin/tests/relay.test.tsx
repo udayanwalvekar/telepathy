@@ -51,3 +51,38 @@ test('hello first, the relay started again when it ends, the node relay after th
   // Started again after each end; from the third quick end on, the node relay.
   expect(opens.map(a => a[5])).toEqual(['', '', '', 'node', 'node'])
 })
+
+test('a helper that can’t start: after five relays in a row that never reached it, the chat says so and stops trying', async ($, on) => {
+  const opens: string[][] = []
+  const queue: unknown[] = []
+  let now = Date.UTC(2026, 11, 22, 4, 0)
+  on('clock.now', () => ({ value: (now += 50) }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('fs.exists', () => ({ value: false }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('process.open', ($, e) => {
+    opens.push([...e.argv])
+    // The second relay reaches a helper (which then stops); every other one ends at once: the helper can't start.
+    if (opens.length === 2) queue.push({ stream: 'stdout', text: '{"type":"line","state":"live"}\n' })
+    queue.push({ exit: { code: opens.length === 2 ? 0 : 3, signal: null } })
+    return { value: { token: `relay-${opens.length}` } } as never
+  })
+  on('process.read', () => ({ value: queue.shift() }) as never)
+  on('process.send', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const wait = (ms: number) => new Promise(r => (globalThis as unknown as { setTimeout: (f: () => void, ms: number) => void }).setTimeout(() => r(undefined), ms))
+  for (let i = 0; i < 500 && opens.length < 7; i++) await wait(2)
+  await wait(50)
+  // One failure, one that reached the helper (the count starts over), then five failures: seven relays, no eighth.
+  expect(opens.length).toBe(7)
+  const ui = await $.ui.mount({
+    plugin: 'telepathy',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isFocused: true, isWorking: false, maxRows: 20, bodyColumns: 160, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  })
+  expect((await ui.find({ type: 'Text', text: /its helper couldn’t start/ }))?.text).toMatch(/helper\.log/)
+  await ui.unmount()
+})
