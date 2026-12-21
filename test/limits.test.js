@@ -27,6 +27,8 @@ after(async () => {
 });
 
 const code = e => e?.data?.code ?? e?.code;
+/** A throwaway laptop folder, deleted with the team's at the end. */
+const home = () => (team.homes.push(tmpHome()), team.homes.at(-1));
 const settle = p =>
   p.then(
     () => 'ok',
@@ -76,7 +78,7 @@ describe('rate limits on the doors without a pass', () => {
       joinTry(c, 'tp_' + randomBytes(16).toString('hex')),
       e => code(e) === 'slow-down' && /Try again in \d+ seconds/.test(e.data.message),
     );
-    const m = new Client(tmpHome());
+    const m = new Client(home());
     clients.push(m);
     const out = await m.join(team.url, await owner.invite({ name: 'Meera' }));
     assert.equal(out.status, 'pending');
@@ -87,7 +89,7 @@ describe('rate limits on the doors without a pass', () => {
     const invite = await owner.invite({ name: 'Gita' });
     for (let i = 0; i < 5; i++)
       await assert.rejects(joinTry(c, invite, { badProof: true }), e => code(e) === 'bad-proof');
-    const g = new Client(tmpHome());
+    const g = new Client(home());
     clients.push(g);
     await assert.rejects(g.join(team.url, invite), e => e.code === 'slow-down');
     await admin().mutation(anyApi.devtools.clearLimits, {});
@@ -179,12 +181,12 @@ describe('a join whose answer never arrived', () => {
   it('is finished on the retry: the laptop takes the place its kept key already has', async () => {
     await admin().mutation(anyApi.devtools.clearLimits, {});
     const invite = await owner.invite({ name: 'Ravi' });
-    const home = tmpHome();
-    const first = new Client(home);
+    const dir = home();
+    const first = new Client(dir);
     const out = await first.join(team.url, invite);
     // As if the answer had been lost: the laptop has its kept key, but no identity.
     fs.writeFileSync(
-      path.join(home, 'joining.json'),
+      path.join(dir, 'joining.json'),
       JSON.stringify({
         url: team.url,
         publicKey: first.identity.publicKey,
@@ -194,15 +196,15 @@ describe('a join whose answer never arrived', () => {
       }),
       { mode: 0o600 },
     );
-    fs.rmSync(path.join(home, 'identity.json'));
+    fs.rmSync(path.join(dir, 'identity.json'));
     await first.close();
-    const retry = new Client(home);
+    const retry = new Client(dir);
     clients.push(retry);
     const again = await retry.join(team.url, invite); // the invite is used: the server says so, and the kept key wins
     assert.equal(again.status, 'pending');
     assert.equal(again.pairCode, out.pairCode);
     assert.equal(retry.identity.did, first.identity.did);
-    assert.ok(!fs.existsSync(path.join(home, 'joining.json')));
+    assert.ok(!fs.existsSync(path.join(dir, 'joining.json')));
     await owner.approve(out.pairCode);
     await retry.signIn();
   });
