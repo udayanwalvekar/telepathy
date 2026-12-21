@@ -24,6 +24,10 @@ export default defineSchema({
     kind: v.union(v.literal('laptop'), v.literal('browser')),
     status: v.union(v.literal('active'), v.literal('pending'), v.literal('removed')),
     approvedBy: v.optional(v.string()),
+    // A laptop's key is Ed25519. A browser's is Ed25519 where the browser has it, else ECDSA P-256.
+    alg: v.optional(v.union(v.literal('ed25519'), v.literal('p256'))),
+    // A browser waiting for approval gives up at this time: an old code can't be approved later by mistake.
+    until: v.optional(v.number()),
   })
     .index('by_did', ['did'])
     .index('by_pid', ['pid'])
@@ -65,11 +69,60 @@ export default defineSchema({
     sentAt: v.number(),
     sig: v.string(),
     deliveredAt: v.optional(v.number()),
+    // For the board: which conversation, its place in it (1, 2, 3...), and its number among the messages to `to`
+    // in it, so the board reads only what's new. A question or task stays `open` until `to` replies to it.
+    thread: v.optional(v.string()),
+    seq: v.optional(v.number()),
+    nth: v.optional(v.number()),
+    open: v.optional(v.boolean()),
+    answeredAt: v.optional(v.number()),
+    answeredBy: v.optional(v.string()),
   })
     .index('by_mid', ['mid'])
+    .index('by_thread_seq', ['thread', 'seq'])
+    .index('by_to_open', ['to', 'open'])
     .index('by_to_delivered', ['to', 'deliveredAt'])
     .index('by_from_sentAt', ['from', 'sentAt'])
     .index('by_pair', ['from', 'to', 'sentAt']),
+
+  // One row per conversation (two people), kept up to date by every message, so the board lists conversations
+  // without reading their messages. a and b are the two people's ids in sorted order; key is "a|b".
+  //   nA, nB:       how many messages went to a, to b      seenA, seenB: how many of those a, b has seen on the board
+  //   openA, openB: questions and tasks to a, to b with no reply yet
+  threads: defineTable({
+    key: v.string(),
+    a: v.string(),
+    b: v.string(),
+    lastAt: v.number(),
+    lastSeq: v.number(),
+    lastMid: v.string(),
+    lastFrom: v.string(),
+    lastKind: v.string(),
+    preview: v.string(),
+    nA: v.number(),
+    nB: v.number(),
+    seenA: v.number(),
+    seenB: v.number(),
+    openA: v.number(),
+    openB: v.number(),
+  })
+    .index('by_key', ['key'])
+    .index('by_a', ['a', 'lastAt'])
+    .index('by_b', ['b', 'lastAt'])
+    .index('by_lastAt', ['lastAt']),
+
+  // One-time links that open the board in a browser. Only the token's hash is kept; the token lives in the link's
+  // fragment, so it never reaches a server log.
+  boardLinks: defineTable({
+    hash: v.string(),
+    pid: v.string(),
+    madeBy: v.string(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+    browser: v.optional(v.string()),
+  })
+    .index('by_hash', ['hash'])
+    .index('by_expiresAt', ['expiresAt']),
 
   nonces: defineTable({ nonce: v.string(), at: v.number() }).index('by_nonce', ['nonce']).index('by_at', ['at']),
 

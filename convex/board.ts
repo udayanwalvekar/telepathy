@@ -1,0 +1,336 @@
+// The board in a browser: the one-time link that opens it, its sign-in with a pairing code, and what it reads.
+//
+// Signing in keeps the laptop's safety. The person's laptop makes a one-time link (five minutes; the token sits in the
+// link's fragment, so no server log ever holds it). The browser makes its own key, redeems the token, and shows a
+// six-digit pairing code. Nothing is readable until the person approves that code from their laptop. Then the
+// browser signs in like a laptop (a pass of an hour, renewed while the page is open) and can be cut off like one.
+//
+// Reading is lean, because Convex's free plan allows 1 GB of reads a month for the whole team:
+//   threads / history   one page at a time, read once
+//   changes / tail      the live parts: only conversations changed since the page loaded, and only messages
+//                       after the last one on screen, so a new note costs a handful of reads, never the history
+//   waiting             questions and tasks to you with no answer yet (live)
+import { v } from 'convex/values';
+import type { Doc } from './_generated/dataModel';
+import { mutation, query, type QueryCtx } from './_generated/server';
+import {
+  LINK_MS,
+  PAIR_MS,
+  SKEW_MS,
+  boardText,
+  callerByPass,
+  canRead,
+  device,
+  endPasses,
+  getSetting,
+  log,
+  pairCode,
+  person,
+  refuse,
+  requireCaller,
+  requireLaptop,
+  sha256,
+  threadPeople,
+  verifySig,
+  waitText,
+} from './lib';
+
+const alg = v.union(v.literal('ed25519'), v.literal('p256'));
+const scope = v.union(v.literal('mine'), v.literal('team'));
+const PAGE = 40; // conversations a page
+const MSG_PAGE = 30; // messages a page
+const LIVE_MAX = 50; // conversations the live list holds before the page moves its window on
+const TAIL_MAX = 100; // messages the live tail holds before the page moves its window on
+
+// ---------- Signing in ----------
+
+/** Makes a one-time link that opens this person's board in a browser. The token is made on the laptop; only its
+ * hash comes here. Only a laptop can make one: a browser can't hand itself a second browser. */
+export const makeLink = mutation({
+  args: { pass: v.string(), hash: v.string() },
+  handler: async (ctx, a) => {
+    const { person: me, device: d } = await requireLaptop(ctx, a.pass);
+    if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'A link’s hash is 64 hex characters');
+    if (await ctx.db.query('boardLinks').withIndex('by_hash', q => q.eq('hash', a.hash)).unique())
+      throw refuse('exists', 'That link was already made');
+    const expiresAt = Date.now() + LINK_MS;
+    await ctx.db.insert('boardLinks', { hash: a.hash, pid: me.pid, madeBy: d.did, expiresAt });
+    await log(ctx, me.pid, 'board.link', { did: d.did });
+    return { expiresAt, site: process.env.CONVEX_SITE_URL ?? null };
+  },
+});
+
+/** The browser redeems its link with its own new key. It joins as a browser of the link's person, waiting for that
+ * person to approve its pairing code from their laptop. A link works once, for five minutes. */
+export const redeem = mutation({
+  args: {
+    token: v.string(),
+    publicKey: v.string(),
+    alg,
+    did: v.string(),
+    label: v.optional(v.string()),
+    time: v.number(),
+    proof: v.string(),
+  },
+  handler: async (ctx, a) => {
+    if (a.token.length > 200 || a.publicKey.length > 400) throw refuse('bad-request', 'That doesn’t look like a board link');
+    if (!/^d_[0-9a-f]{24}$/.test(a.did)) throw refuse('bad-request', 'Bad id');
+    if (Math.abs(Date.now() - a.time) > SKEW_MS) throw refuse('stale', 'This browser’s clock is off, or the request is old');
+    if (!(await verifySig(a.alg, a.publicKey, boardText(a.token, a.publicKey, a.alg, a.time), a.proof)))
+      throw refuse('bad-proof', 'The proof doesn’t match the key');
+    const hash = await sha256(a.token);
+    const link = await ctx.db.query('boardLinks').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+    if (!link || link.usedAt || link.expiresAt < Date.now())
+      throw refuse('bad-link', 'This link has been used or has expired');
+    const p = await person(ctx, link.pid);
+    if (!p || p.removed) throw refuse('bad-link', 'This link is for someone no longer on the team');
+    if ((await device(ctx, a.did)) || (await ctx.db.query('devices').withIndex('by_publicKey', q => q.eq('publicKey', a.publicKey)).unique()))
+      throw refuse('exists', 'This browser is already on the team');
+    await ctx.db.insert('devices', {
+      did: a.did,
+      pid: link.pid,
+      publicKey: a.publicKey,
+      label: (a.label ?? 'Browser').slice(0, 80),
+      kind: 'browser',
+      status: 'pending',
+      alg: a.alg,
+      until: Date.now() + PAIR_MS,
+    });
+    await ctx.db.patch('boardLinks', link._id, { usedAt: Date.now(), browser: a.did });
+    await log(ctx, link.pid, 'board.redeemed', { did: a.did });
+    return { did: a.did, pairCode: await pairCode(a.publicKey), name: p.name, until: Date.now() + PAIR_MS };
+  },
+});
+
+/** A waiting browser asks whether it has been approved. It proves it holds the browser's key, and learns nothing
+ * but its own status. Live: it hears the approval the moment it happens. */
+export const pairing = query({
+  args: { did: v.string(), sig: v.string() },
+  handler: async (ctx, a) => {
+    const d = await device(ctx, a.did);
+    if (!d || d.kind !== 'browser' || !(await verifySig(d.alg, d.publicKey, waitText(a.did), a.sig)))
+      return { status: 'unknown' as const };
+    if (d.status === 'active') return { status: 'active' as const };
+    if (d.status === 'removed') return { status: d.approvedBy ? ('cut-off' as const) : ('not-approved' as const) };
+    return { status: 'pending' as const, pairCode: await pairCode(d.publicKey), until: d.until ?? 0 };
+  },
+});
+
+/** Signs this browser out: it's cut off like a lost laptop, and its key is no use again. */
+export const signOut = mutation({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const { device: d, person: me } = await requireCaller(ctx, pass);
+    if (d.kind !== 'browser') throw refuse('forbidden', 'Signing out is for the board in a browser');
+    await ctx.db.patch('devices', d._id, { status: 'removed' });
+    await endPasses(ctx, d.did);
+    await log(ctx, me.pid, 'device.removed', { did: d.did, by: 'itself' });
+    return { ok: true };
+  },
+});
+
+// ---------- Reading ----------
+
+type Thread = Doc<'threads'>;
+type Message = Doc<'messages'>;
+
+/** A conversation as the board shows it. `unseen` and `waiting` are about the reader, so they're 0 on a
+ * conversation the owner reads without being in it. */
+const threadView = (t: Thread, me: string) => {
+  const side = t.a === me ? 'A' : t.b === me ? 'B' : null;
+  return {
+    key: t.key,
+    a: t.a,
+    b: t.b,
+    last_at: t.lastAt,
+    last_seq: t.lastSeq,
+    last_id: t.lastMid,
+    last_from: t.lastFrom,
+    last_kind: t.lastKind,
+    preview: t.preview,
+    received: side === 'A' ? t.nA : side === 'B' ? t.nB : 0,
+    unseen: side === 'A' ? Math.max(0, t.nA - t.seenA) : side === 'B' ? Math.max(0, t.nB - t.seenB) : 0,
+    waiting: side === 'A' ? t.openA : side === 'B' ? t.openB : 0,
+  };
+};
+
+const messageView = (m: Message) => ({
+  id: m.mid,
+  thread: m.thread ?? null,
+  seq: m.seq ?? 0,
+  nth: m.nth ?? 0,
+  from: m.from,
+  to: m.to,
+  kind: m.kind,
+  text: m.text,
+  reply_to: m.replyTo ?? null,
+  sent_at: m.sentAt,
+  delivered_at: m.deliveredAt ?? null,
+  open: m.open === true,
+  answered_at: m.answeredAt ?? null,
+  answered_by: m.answeredBy ?? null,
+});
+
+/** My conversations (or, for the owner, everyone's), newest first, within a window of lastAt. */
+async function listThreads(
+  ctx: QueryCtx,
+  me: { pid: string; role: string },
+  which: 'mine' | 'team',
+  range: { before?: number; since?: number },
+  n: number,
+): Promise<Thread[] | null> {
+  const { before, since } = range;
+  if (which === 'team') {
+    if (me.role !== 'owner') return null;
+    return ctx.db
+      .query('threads')
+      .withIndex('by_lastAt', q => (since !== undefined ? q.gte('lastAt', since) : before !== undefined ? q.lt('lastAt', before) : q))
+      .order('desc')
+      .take(n);
+  }
+  const asA = await ctx.db
+    .query('threads')
+    .withIndex('by_a', q => {
+      const r = q.eq('a', me.pid);
+      return since !== undefined ? r.gte('lastAt', since) : before !== undefined ? r.lt('lastAt', before) : r;
+    })
+    .order('desc')
+    .take(n);
+  const asB = await ctx.db
+    .query('threads')
+    .withIndex('by_b', q => {
+      const r = q.eq('b', me.pid);
+      return since !== undefined ? r.gte('lastAt', since) : before !== undefined ? r.lt('lastAt', before) : r;
+    })
+    .order('desc')
+    .take(n);
+  const seen = new Set<string>();
+  return [...asA, ...asB]
+    .filter(t => (seen.has(t.key) ? false : (seen.add(t.key), true)))
+    .sort((x, y) => y.lastAt - x.lastAt)
+    .slice(0, n);
+}
+
+/** Who I am, who's on the team (names for the list), and the team's name. */
+export const start = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error };
+    const people = await ctx.db.query('people').take(1000);
+    return {
+      status: 'ok' as const,
+      me: { id: c.person.pid, name: c.person.name, role: c.person.role, agent_of: c.person.agentOf ?? null },
+      device: { id: c.device.did, kind: c.device.kind, label: c.device.label },
+      people: people.map(p => ({ id: p.pid, name: p.name, role: p.role, group: p.group ?? null, agent_of: p.agentOf ?? null, left: !!p.removed })),
+      team: await getSetting<string | null>(ctx, 'team_name', null),
+    };
+  },
+});
+
+/** One page of conversations, newest first. `team` is the owner's view of everyone's. */
+export const threads = query({
+  args: { pass: v.string(), scope, before: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, threads: [], more: false };
+    const rows = await listThreads(ctx, c.person, a.scope, { before: a.before }, PAGE + 1);
+    if (!rows) return { status: 'forbidden' as const, threads: [], more: false };
+    return { status: 'ok' as const, threads: rows.slice(0, PAGE).map(t => threadView(t, c.person.pid)), more: rows.length > PAGE };
+  },
+});
+
+/** Live: conversations that changed since `since`. The page loads a page once, then listens only for what changes
+ * after it, so a new note re-reads one conversation's row, not the list. */
+export const changes = query({
+  args: { pass: v.string(), scope, since: v.number() },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, threads: [], full: false };
+    const rows = await listThreads(ctx, c.person, a.scope, { since: a.since }, LIVE_MAX);
+    if (!rows) return { status: 'forbidden' as const, threads: [], full: false };
+    return { status: 'ok' as const, threads: rows.map(t => threadView(t, c.person.pid)), full: rows.length >= LIVE_MAX };
+  },
+});
+
+/** Live: questions and tasks to me that I haven't answered, oldest first. */
+export const waiting = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error, items: [], more: false };
+    const rows = await ctx.db
+      .query('messages')
+      .withIndex('by_to_open', q => q.eq('to', c.person.pid).eq('open', true))
+      .take(21);
+    return {
+      status: 'ok' as const,
+      items: rows.slice(0, 20).map(m => ({ id: m.mid, thread: m.thread ?? null, seq: m.seq ?? 0, from: m.from, kind: m.kind, text: m.text.slice(0, 300), sent_at: m.sentAt })),
+      more: rows.length > 20,
+    };
+  },
+});
+
+/** One page of a conversation, older than `before` (a place in it), oldest first. */
+export const history = query({
+  args: { pass: v.string(), thread: v.string(), before: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, messages: [], more: false };
+    if (!canRead(c.person, a.thread)) return { status: 'forbidden' as const, messages: [], more: false };
+    const rows = await ctx.db
+      .query('messages')
+      .withIndex('by_thread_seq', q => (a.before !== undefined ? q.eq('thread', a.thread).lt('seq', a.before) : q.eq('thread', a.thread)))
+      .order('desc')
+      .take(MSG_PAGE + 1);
+    return { status: 'ok' as const, messages: rows.slice(0, MSG_PAGE).reverse().map(messageView), more: rows.length > MSG_PAGE };
+  },
+});
+
+/** Live: a conversation's messages from place `from` on. The page asks from just after the last message it has
+ * (or from the oldest one still on its way to a laptop, so that one's state changes live too). */
+export const tail = query({
+  args: { pass: v.string(), thread: v.string(), from: v.number() },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, messages: [], cut: false };
+    if (!canRead(c.person, a.thread)) return { status: 'forbidden' as const, messages: [], cut: false };
+    const rows = await ctx.db
+      .query('messages')
+      .withIndex('by_thread_seq', q => q.eq('thread', a.thread).gte('seq', a.from))
+      .take(TAIL_MAX + 1);
+    return { status: 'ok' as const, messages: rows.slice(0, TAIL_MAX).map(messageView), cut: rows.length > TAIL_MAX };
+  },
+});
+
+/** One message by its id: the one a reply answers, when it's older than what's on screen. */
+export const one = query({
+  args: { pass: v.string(), id: v.string() },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, message: null };
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.id)).unique();
+    // Someone else's message and a message that doesn't exist look the same.
+    if (!m || !m.thread || !canRead(c.person, m.thread)) return { status: 'not-found' as const, message: null };
+    return { status: 'ok' as const, message: messageView(m) };
+  },
+});
+
+/** Marks the messages to me in a conversation as seen, up to the `upTo`th. Only my own conversations; the owner
+ * reading someone else's marks nothing. This is the board's only write. */
+export const markSeen = mutation({
+  args: { pass: v.string(), thread: v.string(), upTo: v.number() },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireCaller(ctx, a.pass);
+    const two = threadPeople(a.thread);
+    if (!two || !two.includes(me.pid)) throw refuse('forbidden', 'You can only mark your own conversations as seen');
+    const t = await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', a.thread)).unique();
+    if (!t) return { ok: false, seen: 0 };
+    const isA = t.a === me.pid;
+    const n = isA ? t.nA : t.nB;
+    const was = isA ? t.seenA : t.seenB;
+    const next = Math.min(n, Math.max(was, Math.floor(a.upTo)));
+    if (next !== was) await ctx.db.patch('threads', t._id, isA ? { seenA: next } : { seenB: next });
+    return { ok: true, seen: next };
+  },
+});

@@ -37,6 +37,15 @@ const wrap = e => {
   return new TelepathyError('error', e?.message ?? String(e));
 };
 
+/** Where a team's board page is served, if the team's project didn't say: Convex's cloud projects serve pages from
+ * .convex.site; a local one from the port after its own. */
+export function siteFor(url) {
+  const u = new URL(url);
+  if (u.hostname.endsWith('.convex.cloud')) return url.replace('.convex.cloud', '.convex.site');
+  if (u.port) u.port = String(Number(u.port) + 1);
+  return u.origin;
+}
+
 /** A one-use invite code, made here: only its hash goes to the team. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
 
@@ -245,6 +254,14 @@ export class Client {
   }
   devices() {
     return this.call('query', api.team.devices);
+  }
+  /** A one-time link that opens this person's board in a browser: five minutes, one use. The token is made here and
+   * goes in the link's fragment (#t=...), which browsers never send to a server; only its hash goes to the team. */
+  async boardLink() {
+    const token = randomBytes(24).toString('base64url');
+    const { expiresAt, site } = await this.call('mutation', api.board.makeLink, { hash: sha256(token) });
+    const base = (site || siteFor(this.identity.url)).replace(/\/+$/, '');
+    return { url: `${base}/board#t=${token}`, expiresAt };
   }
   approve(id) {
     return this.call('mutation', api.team.approve, { id });

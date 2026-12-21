@@ -1,7 +1,7 @@
 // The team: who is on it, invites, laptops, rules, guidelines and goals.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import { INVITE_MS, callerByPass, device, getSetting, isAdmin, log, pairCode, person, refuse, requireCaller, setSetting } from './lib';
+import { INVITE_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, setSetting } from './lib';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -29,7 +29,8 @@ export const people = query({
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error, people: [], devices: [] };
     const people = await ctx.db.query('people').take(1000);
-    const devices = (await ctx.db.query('devices').take(5000)).filter(d => d.status !== 'pending');
+    // Browsers only read, so laptops never need their keys to check a message.
+    const devices = (await ctx.db.query('devices').take(5000)).filter(d => d.status !== 'pending' && d.kind !== 'browser');
     return {
       status: 'ok' as const,
       people: people.filter(p => !p.removed).map(pub),
@@ -49,7 +50,7 @@ export const invite = mutation({
     group: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
-    const { person: me } = await requireCaller(ctx, a.pass);
+    const { person: me } = await requireLaptop(ctx, a.pass);
     if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'An invite hash is 64 hex characters');
     const expiresAt = Date.now() + INVITE_MS;
     if (a.kind === 'laptop') {
@@ -88,7 +89,7 @@ export const devices = query({
     const out = [];
     for (const d of all) {
       const p = await person(ctx, d.pid);
-      out.push({ id: d.did, label: d.label, status: d.status, person: p?.name ?? '', agent: !!p?.agentOf, pairCode: await pairCode(d.publicKey) });
+      out.push({ id: d.did, kind: d.kind, label: d.label, status: d.status, person: p?.name ?? '', agent: !!p?.agentOf, pairCode: await pairCode(d.publicKey) });
     }
     return { status: 'ok' as const, devices: out };
   },
@@ -99,7 +100,7 @@ export const devices = query({
 export const approve = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
-    const { person: me } = await requireCaller(ctx, pass);
+    const { person: me } = await requireLaptop(ctx, pass);
     if (me.agentOf) throw refuse('forbidden', 'An agent can’t approve laptops');
     let d = await device(ctx, id);
     if (!d && /^\d{3}-\d{3}$/.test(id)) {
@@ -109,28 +110,29 @@ export const approve = mutation({
       if (hits.length > 1) throw refuse('ambiguous', 'Two laptops show that code: approve by id');
       d = hits[0] ?? null;
     }
+    // A browser that waited too long gives up: an old code can't be approved later by mistake.
+    if (d && d.kind === 'browser' && (d.until ?? 0) < Date.now()) d = null;
     if (!d || d.status !== 'pending') throw refuse('not-found', 'No laptop waiting with that id or code');
     const owner = await person(ctx, d.pid);
+    // A board in a browser is approved only by its own person (or the person whose agent it is), from a laptop:
+    // nobody else sees the code on that browser's screen.
+    if (d.kind === 'browser' && d.pid !== me.pid && owner?.agentOf !== me.pid)
+      throw refuse('forbidden', `Only ${owner?.name ?? 'its person'} can approve their own browser`);
     const mine = d.pid === me.pid || owner?.agentOf === me.pid;
     const isNewPerson = !(await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', d!.pid)).take(100)).some(x => x.status !== 'pending');
     if (!isAdmin(me) && !(mine && (!isNewPerson || owner?.agentOf === me.pid)))
       throw refuse('forbidden', 'Only the owner or an admin can approve someone new');
     await ctx.db.patch('devices', d._id, { status: 'active', approvedBy: me.pid });
-    await log(ctx, me.pid, 'device.approved', { did: d.did });
-    return { ok: true, person: owner?.name ?? '' };
+    await log(ctx, me.pid, 'device.approved', { did: d.did, kind: d.kind });
+    return { ok: true, person: owner?.name ?? '', kind: d.kind };
   },
 });
-
-async function endPasses(ctx: Parameters<typeof log>[0], did: string) {
-  for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', did)).take(1000))
-    await ctx.db.delete('sessions', s._id);
-}
 
 /** Cuts a laptop off at once: its passes end, so its live line hears it and stops. */
 export const removeDevice = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
-    const { person: me } = await requireCaller(ctx, pass);
+    const { person: me } = await requireLaptop(ctx, pass);
     const d = await device(ctx, id);
     if (!d || d.status === 'removed') throw refuse('not-found', 'No such laptop');
     if (d.pid !== me.pid && !isAdmin(me)) throw refuse('forbidden', 'You can only cut off your own laptops');
@@ -145,7 +147,7 @@ export const removeDevice = mutation({
 export const removePerson = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
-    const { person: me } = await requireCaller(ctx, pass);
+    const { person: me } = await requireLaptop(ctx, pass);
     if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can remove people');
     const p = await person(ctx, id);
     if (!p || p.removed) throw refuse('not-found', 'Nobody on the team with that id');
@@ -186,7 +188,7 @@ export const setSettings = mutation({
     goals: v.optional(v.array(v.string())),
   },
   handler: async (ctx, a) => {
-    const { person: me } = await requireCaller(ctx, a.pass);
+    const { person: me } = await requireLaptop(ctx, a.pass);
     if (!isAdmin(me) || me.agentOf) throw refuse('forbidden', 'Only the owner or an admin can change the team’s rules');
     if (a.rules !== undefined) {
       let rules: unknown;

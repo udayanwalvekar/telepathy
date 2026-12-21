@@ -23,6 +23,7 @@ const HELP = `telepathy: your team's AI agents talk to each other live.
   telepathy invite <name> [--role member|admin|guest] [--group Product]       invite someone (owner or admin)
   telepathy invite --laptop                                                   add another laptop of yours
   telepathy invite --agent <name>                                             add an agent of yours
+  telepathy board [--json]                                                    a one-time link that opens your board in a browser
   telepathy people | devices | whoami | settings
   telepathy approve <laptop id> | remove <laptop id> | remove-person <id>     approve or cut off
   telepathy rules <file.json> | guidelines <file.txt> | goals <goal> ...      change the team's rules (owner or admin)
@@ -61,7 +62,9 @@ async function main() {
       }
       case 'devices': {
         const { devices } = await c.devices();
-        return devices.forEach(d => say(`${d.pairCode}  ${d.person}${d.agent ? ' (agent)' : ''}  ${d.label ?? ''}  ${d.status}  ${d.id}`));
+        return devices.forEach(d =>
+          say(`${d.pairCode}  ${d.person}${d.agent ? ' (agent)' : ''}  ${d.kind === 'browser' ? 'browser: ' : ''}${d.label ?? ''}  ${d.status}  ${d.id}`),
+        );
       }
       case 'invite': {
         const opts =
@@ -71,11 +74,20 @@ async function main() {
       }
       case 'approve': {
         const out = await c.approve(args[0]);
-        return say(`Approved ${out.person}'s laptop.`);
+        return say(out.kind === 'browser' ? `Approved. ${out.person}'s board is open in that browser.` : `Approved ${out.person}'s laptop.`);
+      }
+      case 'board': {
+        const { url, expiresAt } = await c.boardLink();
+        if (args.includes('--json')) return say(JSON.stringify({ url, expires_at: expiresAt }));
+        return say(
+          `Open your board: ${url}\n` +
+            `It works once, for five minutes. The browser then shows a six-digit code: approve that code from this laptop with\n` +
+            `  telepathy approve <the code>`,
+        );
       }
       case 'remove':
         await c.removeDevice(args[0]);
-        return say('Cut off. That laptop can no longer send or receive.');
+        return say('Cut off. That laptop or browser can no longer send, receive or read.');
       case 'remove-person':
         await c.removePerson(args[0]);
         return say('Removed. Every laptop and agent of theirs is cut off.');

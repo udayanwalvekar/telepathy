@@ -2,7 +2,7 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { internalMutation, mutation } from './_generated/server';
-import { INVITE_MS, SKEW_MS, device, joinText, log, pairCode, passMs, refuse, sha256, signInText, useNonce, verifyEd } from './lib';
+import { INVITE_MS, SKEW_MS, device, joinText, log, pairCode, passMsFor, refuse, sha256, signInText, useNonce, verifyEd, verifySig } from './lib';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
 const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
@@ -59,6 +59,7 @@ export const join = mutation({
       label: (a.label ?? '').slice(0, 80),
       kind: 'laptop',
       status,
+      alg: 'ed25519',
     });
     await ctx.db.patch('invites', inv._id, { usedAt: Date.now() });
     await log(ctx, pid, 'device.joined', { did: a.did, status });
@@ -67,20 +68,21 @@ export const join = mutation({
   },
 });
 
-/** Signs in: the laptop makes a random pass, sends only its hash, and signs that. The pass lasts 12 hours. */
+/** Signs in: the laptop (or browser) makes a random pass, sends only its hash, and signs that. A laptop's pass lasts
+ * 12 hours, a browser's an hour. */
 export const signIn = mutation({
   args: { did: v.string(), passHash: v.string(), time: v.number(), nonce: v.string(), sig: v.string() },
   handler: async (ctx, a) => {
     if (!hex(64).test(a.passHash)) throw refuse('bad-request', 'A pass hash is 64 hex characters');
     const d = await device(ctx, a.did);
     if (!d) throw refuse('no-device', 'This laptop isn’t on the team');
-    if (!(await verifyEd(d.publicKey, signInText(a.did, a.passHash, a.time, a.nonce), a.sig)))
+    if (!(await verifySig(d.alg, d.publicKey, signInText(a.did, a.passHash, a.time, a.nonce), a.sig)))
       throw refuse('bad-proof', 'The proof doesn’t match this laptop');
     if (!fresh(a.time)) throw refuse('stale', 'This sign-in is too old, or the laptop’s clock is off');
     if (d.status === 'removed') throw refuse('cut-off', 'This laptop has been cut off from the team');
     if (d.status !== 'active') throw refuse('pending', 'This laptop is waiting for the owner’s approval');
     await useNonce(ctx, a.nonce);
-    const expiresAt = Date.now() + passMs();
+    const expiresAt = Date.now() + passMsFor(d.kind);
     await ctx.db.insert('sessions', { hash: a.passHash, did: d.did, pid: d.pid, expiresAt });
     // The pass ends exactly on time: its row goes, so a live line using it hears at once and the laptop renews.
     await ctx.scheduler.runAt(expiresAt, internal.auth.expire, { hash: a.passHash });

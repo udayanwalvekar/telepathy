@@ -10,12 +10,16 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --no-warnings --test --test-concurrency=1 --test-force-exit test/*.test.js"
+    "test": "node --no-warnings --test --test-concurrency=1 --test-force-exit test/*.test.js",
+    "build:board": "node scripts/build-board.js"
   },
   "license": "MIT",
   "author": "Udayan Walvekar",
   "dependencies": {
     "convex": "^1.52.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.0"
   }
 }

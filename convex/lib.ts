@@ -5,9 +5,17 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 
 export const SKEW_MS = 60_000; // a signed request older or newer than this is refused
 export const PASS_MS = 12 * 3600_000; // a pass lasts 12 hours, then the laptop signs in again
-/** Test boards (TELEPATHY_ALLOW_RESET=1) may shorten passes to prove they end and renew. */
-export const passMs = () =>
-  process.env.TELEPATHY_ALLOW_RESET === '1' && process.env.TELEPATHY_PASS_MS ? Number(process.env.TELEPATHY_PASS_MS) : PASS_MS;
+export const BROWSER_PASS_MS = 60 * 60_000; // a browser's pass lasts an hour; the open board renews it
+/** How long a pass lasts for this kind of device. Test boards (TELEPATHY_ALLOW_RESET=1) may shorten both, to
+ * prove they end and renew. */
+export const passMsFor = (kind: 'laptop' | 'browser') =>
+  process.env.TELEPATHY_ALLOW_RESET === '1' && process.env.TELEPATHY_PASS_MS
+    ? Number(process.env.TELEPATHY_PASS_MS)
+    : kind === 'browser'
+      ? BROWSER_PASS_MS
+      : PASS_MS;
+export const LINK_MS = 5 * 60_000; // a link that opens the board works once, for five minutes
+export const PAIR_MS = 15 * 60_000; // a browser waiting for approval gives up after fifteen minutes
 export const INVITE_MS = 7 * 24 * 3600_000;
 export const MAX_TEXT = 20_000;
 
@@ -20,6 +28,19 @@ export async function verifyEd(publicKey: string, text: string, sig: string): Pr
   try {
     const key = await crypto.subtle.importKey('spki', bytes(publicKey), { name: 'Ed25519' }, false, ['verify']);
     return await crypto.subtle.verify({ name: 'Ed25519' }, key, bytes(sig), new TextEncoder().encode(text));
+  } catch {
+    return false;
+  }
+}
+
+export type Alg = 'ed25519' | 'p256';
+
+/** A device's proof, by the kind of key it has: Ed25519 (laptops, most browsers) or ECDSA P-256 (older browsers). */
+export async function verifySig(alg: Alg | undefined, publicKey: string, text: string, sig: string): Promise<boolean> {
+  if (!alg || alg === 'ed25519') return verifyEd(publicKey, text, sig);
+  try {
+    const key = await crypto.subtle.importKey('spki', bytes(publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes(sig), new TextEncoder().encode(text));
   } catch {
     return false;
   }
@@ -44,6 +65,9 @@ export const joinText = (invite: string, publicKey: string, time: number) =>
   ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');
 export const signInText = (did: string, passHash: string, time: number, nonce: string) =>
   ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');
+export const boardText = (token: string, publicKey: string, alg: string, time: number) =>
+  ['TP-BOARD-1', token, publicKey, alg, String(time)].join('\n');
+export const waitText = (did: string) => ['TP-WAIT-1', did].join('\n');
 export const messageText = (m: {
   mid: string;
   fromDevice: string;
@@ -64,6 +88,29 @@ const WHY: Record<string, string> = {
   'cut-off': 'This laptop has been cut off from the team.',
   pending: 'This laptop is waiting for the owner’s approval.',
 };
+
+/** For writes a browser may not make: the board in a browser only reads (and marks what its person has seen). */
+export async function requireLaptop(ctx: MutationCtx, pass: string) {
+  const c = await requireCaller(ctx, pass);
+  if (c.device.kind === 'browser') throw refuse('read-only', 'The board in a browser only reads. Do this from your laptop.');
+  return c;
+}
+
+/** A conversation between two people is "a|b", their ids in sorted order. */
+export const threadKey = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
+const PID = 'p_[0-9a-f]{24}';
+const KEY = new RegExp(`^(${PID})\\|(${PID})$`);
+/** The two people in a conversation, or null when the key isn't one. */
+export function threadPeople(key: string): [string, string] | null {
+  const m = KEY.exec(key);
+  return m && m[1] <= m[2] ? [m[1], m[2]] : null;
+}
+/** Who may read a conversation: the two people in it, and the team's owner (his pick: the owner reads everything). */
+export function canRead(me: { pid: string; role: string }, key: string): boolean {
+  const two = threadPeople(key);
+  if (!two) return false;
+  return two.includes(me.pid) || me.role === 'owner';
+}
 
 async function resolve(ctx: QueryCtx, s: { did: string; pid: string; expiresAt: number } | null) {
   if (!s) return { error: 'no-pass' as const };
@@ -86,7 +133,7 @@ export async function callerByPass(ctx: QueryCtx, pass: string) {
 /** For writes: the caller, with the pass's expiry checked too (writes may read the clock; live views may not). */
 export async function requireCaller(ctx: MutationCtx, pass: string) {
   const c = await callerByPass(ctx, pass);
-  if ('error' in c) throw refuse(c.error, WHY[c.error]);
+  if ('error' in c) throw refuse(c.error ?? 'no-pass', WHY[c.error ?? 'no-pass']);
   if (c.session.expiresAt < Date.now()) throw refuse('no-pass', 'This pass has expired. Sign in again.');
   return c;
 }
@@ -97,6 +144,12 @@ export async function useNonce(ctx: MutationCtx, nonce: string) {
   const seen = await ctx.db.query('nonces').withIndex('by_nonce', q => q.eq('nonce', nonce)).unique();
   if (seen) throw refuse('replay', 'This request was already sent once');
   await ctx.db.insert('nonces', { nonce, at: Date.now() });
+}
+
+/** Ends every pass a device holds: any live view using one hears it at once. */
+export async function endPasses(ctx: MutationCtx, did: string) {
+  for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', did)).take(1000))
+    await ctx.db.delete('sessions', s._id);
 }
 
 export const isAdmin = (p: { role: string }) => p.role === 'owner' || p.role === 'admin';

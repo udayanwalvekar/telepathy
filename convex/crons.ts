@@ -1,5 +1,6 @@
-// Housekeeping: expired passes end (so a live line on one hears it), old one-time numbers go, and messages
-// older than the team's retention are trimmed (keeps a small team inside Convex's free plan).
+// Housekeeping: expired passes end (so a live line on one hears it), old one-time numbers and board links go,
+// browsers that waited too long for approval give up, and messages older than the team's retention are trimmed
+// (keeps a small team inside Convex's free plan).
 import { cronJobs } from 'convex/server';
 import { internal } from './_generated/api';
 import { internalMutation } from './_generated/server';
@@ -14,6 +15,10 @@ export const sweep = internalMutation({
       await ctx.db.delete('sessions', s._id);
     for (const n of await ctx.db.query('nonces').withIndex('by_at', q => q.lt('at', now - 5 * 60_000)).take(1000))
       await ctx.db.delete('nonces', n._id);
+    for (const l of await ctx.db.query('boardLinks').withIndex('by_expiresAt', q => q.lt('expiresAt', now - 3600_000)).take(500))
+      await ctx.db.delete('boardLinks', l._id);
+    for (const d of await ctx.db.query('devices').withIndex('by_status', q => q.eq('status', 'pending')).take(500))
+      if (d.kind === 'browser' && (d.until ?? 0) < now) await ctx.db.patch('devices', d._id, { status: 'removed' });
     const days = (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.retention_days ?? 90;
     const old = await ctx.db
       .query('messages')
