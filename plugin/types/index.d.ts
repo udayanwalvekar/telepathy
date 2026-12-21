@@ -13,6 +13,14 @@ export type CardNote = {
   verified: boolean
   /** This chat holds it (the person pressed something on it here). */
   mine: boolean
+  /** Answer cards ('answered': sent for you; 'draft': waits for Send): the teammate's question and its id. */
+  question?: string
+  question_id?: string
+  /** The files the answerer read (from the reader's log), and what it was refused. */
+  files?: string[]
+  refused?: { tool: string; path: string; why: string; pattern?: string }[]
+  /** A question the answerer tried and couldn't answer: why. */
+  answer_error?: string
 }
 
 export type LineInfo = {
@@ -36,6 +44,7 @@ declare module 'claude-code' {
       lock: Shaped<Lock>
       replying: string | null
       reading: string | null
+      editing: string | null
     }
   }
 }
