@@ -6,5 +6,5 @@ node_modules/
 .env.local
 AGENTS.md
 CLAUDE.md
-.env.local
 .convex/
+plugin/.claude-plugin/types/

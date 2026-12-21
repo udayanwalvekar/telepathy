@@ -1,0 +1,18 @@
+import type { CardNote, Lock } from '../types'
+
+export function clean(input: unknown): { text: string; removed: number }
+export function cleanName(name: unknown): string
+export function noteMarker(id: string): string
+export function frameNote(note: Pick<CardNote, 'id' | 'from_name' | 'kind' | 'text' | 'reply_to' | 'sent_at' | 'verified'>): string
+export const LOCK0: Lock
+export const DENIED: string
+export function lockAsk(s: Lock, id: string, opts?: { busy?: boolean }): Lock
+export function lockEntered(s: Lock, id: string): Lock
+export function lockFailed(s: Lock, id: string): Lock
+export function lockPersonPrompt(s: Lock, text: string): Lock
+export function lockTurnStart(s: Lock, e: { text?: string; agentId?: string }): Lock
+export function lockClear(): Lock
+export function lockDenies(s: Lock, call: { agentId?: string }): string | null
+export function firstLine(text: string, max?: number): string
+export function ago(then: number, now: number): string
+export function kindWord(note: { kind?: string; reply_to?: string | null }): string
