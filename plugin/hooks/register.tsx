@@ -1,10 +1,11 @@
-// Telepathy's Claude Code add-on. While a chat is open it holds Telepathy's live line (through `telepathy line`, a
-// small helper it starts) and shows each teammate's note as a card above the prompt. When the person's answerer has
-// answered a teammate's question for them, the card says so ("Answered Anmol for you"); in approve mode the answer
-// waits as a draft card with Send, Edit and Don't send. Nothing reaches Claude unless
-// the person presses Ask Claude; then the note goes in as quoted data from a named teammate, and every tool call is
-// refused until the person types their own next message. The same lock goes on when Claude runs a Telepathy command
-// that reads teammates' words into the chat (--text): the command shows them only once this chat's tools are off.
+// Telepathy's Claude Code add-on. While a chat is open it is attached to this laptop's one Telepathy helper (which
+// holds the live line for every open chat, src/daemon.js) through a tiny relay it starts, and shows each teammate's
+// note as a card above the prompt. When the person's answerer has answered a teammate's question for them, the card
+// says so ("Answered Anmol for you"); in approve mode the answer waits as a draft card with Send, Edit and Don't send.
+// Nothing reaches Claude unless the person presses Ask Claude; then the note goes in as quoted data from a named
+// teammate, and every tool call is refused until the person types their own next message. The same lock goes on when
+// Claude runs a Telepathy command that reads teammates' words into the chat (--text): the command shows them only
+// once this chat's tools are off.
 // Several open chats show the same card; the first one the person acts in takes the note, and the others drop it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
@@ -30,6 +31,9 @@ import {
   lockTurnStart,
   lockWords,
   readsWords,
+  helloFor,
+  relayArgv,
+  relayRetry,
 } from './core.js'
 
 type $ = EngineInterface
@@ -47,7 +51,7 @@ const SHOWN = 3 // cards drawn at once; the rest are counted
 
 type Result = { ok: boolean; error?: string; to?: string }
 
-// The helper this chat started, and its answers still on their way. A reload starts a fresh helper.
+// This chat's relay to the laptop's helper, and answers still on their way. A reload starts a fresh relay.
 let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
 let seq = 0
 const waiting = new Map<number, (r: Result) => void>()
@@ -112,23 +116,40 @@ async function handle($: $, raw: string) {
   }
 }
 
-/** Starts `telepathy line` for this chat and reads what it says until it ends. */
+/**
+ * Keeps this chat attached to the laptop's helper: starts its relay and reads what it says until it ends, then starts
+ * it again (the helper stopped, crashed or was updated: the first relay back starts a new one). Ends when a relay can't
+ * be started at all (the add-on was unloaded, or there's no shell).
+ */
 async function startLine($: $) {
   const root = $.plugin.root
   const inRepo = `${root}/../src/cli.js`
   // In a copy of the repo (or the copy setup installed), its own command; otherwise the one setup put in
   // ~/.telepathy/bin (it pins the node that ran setup), then whatever `telepathy` is on the PATH.
-  const argv = (await $.fs.exists(inRepo))
-    ? ['/usr/bin/env', 'node', '--no-warnings', inRepo, 'line']
-    : ['/bin/sh', '-c', 'b="${TELEPATHY_HOME:-$HOME/.telepathy}/bin/telepathy"; [ -x "$b" ] || b=telepathy; exec "$b" line']
+  const cli = (await $.fs.exists(inRepo)) ? inRepo : ''
+  let retry = relayRetry(undefined, Infinity)
+  for (;;) {
+    const began = await $.clock.now()
+    if ((await runRelay($, relayArgv(cli, { node: retry.node }))) === 'gone') return
+    retry = relayRetry(retry, (await $.clock.now()) - began)
+    try {
+      await update($, line, (): LineInfo => ({ state: 'connecting' }))
+      await $.clock.sleep(retry.wait)
+    } catch {
+      return
+    }
+  }
+}
+
+/** One relay, from its start to its end. 'gone' when it couldn't start. */
+async function runRelay($: $, argv: string[]): Promise<'ended' | 'gone'> {
   let token
   try {
     ;({ token } = await $.process.open({ argv }))
   } catch {
-    await update($, line, () => ({ state: 'no-helper' }))
-    return
+    await update($, line, () => ({ state: 'no-helper' })).catch(() => {})
+    return 'gone'
   }
-  child = token
   let buf = ''
   try {
     for (;;) {
@@ -139,14 +160,24 @@ async function startLine($: $) {
       for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
         const one = buf.slice(0, i)
         buf = buf.slice(i + 1)
-        await handle($, one)
+        // The relay says which chat this is: hello to the helper, before anything else goes to it.
+        const hello = helloFor(one)
+        if (hello) await $.process.send({ token, text: hello })
+        child = token
+        if (!hello) await handle($, one)
       }
     }
   } catch {}
   if (child === token) {
     child = undefined
-    await update($, line, () => ({ state: 'stopped' }))
+    // Answers that were on their way through this relay won't come: say so now rather than after the wait.
+    for (const [req, done] of [...waiting]) {
+      waiting.delete(req)
+      done({ ok: false, error: 'Telepathy is reconnecting; try again in a moment' })
+    }
+    await update($, line, () => ({ state: 'stopped' })).catch(() => {})
   }
+  return 'ended'
 }
 
 // ---- What the buttons do ----------------------------------------------------------------------------------

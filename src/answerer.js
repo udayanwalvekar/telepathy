@@ -369,8 +369,8 @@ export class Answerer {
             continue;
           }
           if (rec?.status === 'running') {
-            if (alive(rec.pid)) continue; // another chat on this laptop is answering it
-            Object.assign(rec, { status: 'failed', error: 'The chat answering it closed before it finished.' });
+            if (alive(rec.pid)) continue; // another helper on this laptop is answering it
+            Object.assign(rec, { status: 'failed', error: 'Telepathy’s helper stopped before it finished.' });
             this.save(rec);
             this.unqueue(q.id);
             this.onResult?.({ handled: true, record: rec }, q);

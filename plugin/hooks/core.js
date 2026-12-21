@@ -1,6 +1,6 @@
 // The add-on's rules that need no chat to check: cleaning a note's text, framing it for Claude, the tool lock,
 // and the small words on a card. Plain JavaScript with no imports, so the Claude Code add-on
-// (hooks/register.tsx), its helper (helper/line.js) and the repo's tests (test/step2.test.js) run the same code.
+// (hooks/register.tsx), its helper (src/line.js, src/daemon.js) and the repo's tests run the same code.
 
 // ---------------------------------------------------------------------------------------------------------------
 // Hidden characters. Characters that draw nothing, or turn text around, can hide words from the person while Claude
@@ -206,3 +206,48 @@ export function ago(then, now) {
 }
 
 export const kindWord = note => (note.reply_to ? 'reply' : cleanName(note.kind ?? 'note'));
+
+// ---------------------------------------------------------------------------------------------------------------
+// The relay. One Telepathy helper runs per laptop (src/daemon.js) for every open chat; each chat reaches it through a
+// relay its add-on starts. The relay is the Mac's own `nc` on Telepathy's Unix socket (about 3 MB, against about 60
+// MB for a helper of its own per chat), after starting the helper if nothing answers there. It first prints which
+// chat it is (its parent, the chat's Claude Code process), and the add-on says hello for it. Where nc can't reach a
+// Unix socket (some Linux builds), or the add-on asks for it ($2 = "node"), it's `telepathy line` instead: a small
+// node relay that says hello itself. $1 is the copy's own cli.js, or empty for the installed command.
+
+export const RELAY_SCRIPT = [
+  'm="$2"',
+  'if [ -n "$1" ]; then set -- /usr/bin/env node --no-warnings "$1"',
+  'else b="${TELEPATHY_HOME:-$HOME/.telepathy}/bin/telepathy"; [ -x "$b" ] || b=telepathy; set -- "$b"; fi',
+  's="${TELEPATHY_HOME:-$HOME/.telepathy}/line.sock"',
+  'if [ "$m" != node ] && nc -h 2>&1 | grep -q -e "-U"; then',
+  '  nc -w 2 -U "$s" </dev/null >/dev/null 2>&1 || "$@" daemon --ensure >/dev/null 2>&1 || exit 3',
+  '  printf \'{"type":"chat","pid":%s}\\n\' "$PPID"',
+  '  exec nc -U "$s"',
+  'fi',
+  'exec "$@" line',
+].join('\n');
+
+/** What the add-on starts for one chat: the relay, from this copy's cli.js (or the installed command), nc or node. */
+export const relayArgv = (cli = '', { node = false } = {}) => ['/bin/sh', '-c', RELAY_SCRIPT, 'telepathy-relay', cli ?? '', node ? 'node' : ''];
+
+/** The hello the add-on sends when its relay says which chat it is; null for any other line. */
+export function helloFor(raw) {
+  let ev;
+  try {
+    ev = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const pid = ev?.type === 'chat' ? Number(ev.pid) : NaN;
+  return Number.isInteger(pid) && pid > 1 ? JSON.stringify({ op: 'hello', chat: pid }) + '\n' : null;
+}
+
+/** How long the add-on waits before starting a chat's relay again: 1 s, doubling to 30 s; back to 1 s after a relay
+ * that held for half a minute. From the third relay in a row that ended sooner, the node relay (nc may not reach the
+ * socket on this computer); one that holds sends the chat back to nc next time. */
+export function relayRetry(prev = { wait: 0, quick: 0 }, lastedMs = 0) {
+  const quick = lastedMs >= 30_000 ? 0 : (prev?.quick ?? 0) + 1;
+  const wait = quick <= 1 ? 1000 : Math.min(30_000, 1000 * 2 ** (quick - 1));
+  return { wait, quick, node: quick >= 3 };
+}
