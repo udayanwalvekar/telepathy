@@ -641,6 +641,22 @@ describe('step 6, 4: teammates’ words from the command', () => {
     assert.equal((await cli(owner.dir, ['inbox', '--text', '--json'])).json.code, 'text-locked');
   });
 
+  it('the chat’s helper grants that chat one read when the add-on asks (its “grant-text”)', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let out = '';
+    output.on('data', d => (out += d));
+    const line = runLine({ home: owner.dir, session: 'chat-g', pid: process.pid, input, output, onExit: () => {}, signals: false, backend: openBackend(owner.dir, new Client(owner.dir)) });
+    input.write(JSON.stringify({ req: 1, op: 'grant-text' }) + '\n');
+    await waitFor(() => out.includes('"req":1'));
+    assert.match(out, /"req":1,"ok":true/);
+    const r = await cli(owner.dir, ['read', 'Anmol', '--text', '--json']);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.messages[0].verified, true);
+    line.close();
+    input.end();
+  });
+
   it('a message changed on the server is held back, with why', async () => {
     const { messages } = await owner.history([owner.identity.pid, anmol.identity.pid].sort().join('|'));
     await admin().mutation(anyApi.devtools.tamper, { mid: messages[1].id, text: 'Changed on the way' });

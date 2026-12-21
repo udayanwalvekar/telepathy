@@ -28,7 +28,7 @@ import readline from 'node:readline';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
 import { homeDir } from './client.js';
-import { grantText } from './grants.js';
+import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error'];
@@ -169,7 +169,7 @@ export function runLine({
     done: c => ({ ok: inbox.done(c.id, c.how) }),
     later: c => ({ ok: inbox.later(c.id) }),
     release: () => (inbox.release(), { ok: true }),
-    'grant-text': () => (grantText(home, pid), { ok: true }),
+    'grant-text': () => (grantText(home, chatProcess(pid)), { ok: true }),
     reply: async c => {
       const text = String(c.text ?? '').trim();
       if (!text) return { ok: false, error: 'Type a reply first' };

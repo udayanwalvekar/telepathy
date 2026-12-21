@@ -18,17 +18,35 @@ export function grantText(home, pid, ms = GRANT_MS) {
   fs.writeFileSync(grantFile(home, pid), JSON.stringify({ pid: Number(pid), until: Date.now() + ms }), { mode: 0o600 });
 }
 
+function processes() {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 5000 });
+  const parent = new Map();
+  const comm = new Map();
+  for (const line of (r.stdout ?? '').split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) {
+      parent.set(Number(m[1]), Number(m[2]));
+      comm.set(Number(m[1]), m[3]);
+    }
+  }
+  return { parent, comm };
+}
+
 /** This process's parents, nearest first (from one `ps`). */
 export function ancestors(pid = process.pid) {
-  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
-  const parent = new Map();
-  for (const line of (r.stdout ?? '').split('\n')) {
-    const [a, b] = line.trim().split(/\s+/).map(Number);
-    if (a) parent.set(a, b);
-  }
+  const { parent } = processes();
   const out = [];
   for (let p = parent.get(pid); p && p > 1 && out.length < 40; p = parent.get(p)) out.push(p);
   return out;
+}
+
+/** The chat's own Claude Code process, for its helper (whose parent it normally is): the nearest of `pid` and its
+ * parents that is Claude Code, else `pid`. A grant goes to that one process, never to a shell or terminal above it,
+ * which other programs share. */
+export function chatProcess(pid = process.ppid) {
+  const { parent, comm } = processes();
+  for (let p = pid, n = 0; p && p > 1 && n < 6; p = parent.get(p), n++) if (/claude/i.test(comm.get(p) ?? '')) return p;
+  return pid;
 }
 
 /** Uses up a grant made for one of this process's parents. True when there was one, still good. */
