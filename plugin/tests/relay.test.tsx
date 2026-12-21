@@ -36,13 +36,15 @@ test('hello first, the relay started again when it ends, the node relay after th
 
   // The relay's loop runs on after the chat's start: wait for it to give up (the fifth start fails).
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  for (let i = 0; i < 500 && opens.length < 5; i++) await new Promise(r => setTimeout(r, 2))
-  await new Promise(r => setTimeout(r, 20))
+  // (The kit's own `$` has no clock.sleep to wait with; the runner's timers do.)
+  const wait = (ms: number) => new Promise(r => (globalThis as unknown as { setTimeout: (f: () => void, ms: number) => void }).setTimeout(() => r(undefined), ms))
+  for (let i = 0; i < 500 && opens.length < 5; i++) await wait(2)
+  await wait(20)
 
   expect(opens.length).toBe(5)
   // The relay: sh running the add-on's script with the installed command ($1 empty) and nc ($2 empty)...
-  expect(opens[0].slice(0, 2)).toEqual(['/bin/sh', '-c'])
-  expect(opens[0].slice(3)).toEqual(['telepathy-relay', '', ''])
+  expect(opens[0]!.slice(0, 2)).toEqual(['/bin/sh', '-c'])
+  expect(opens[0]!.slice(3)).toEqual(['telepathy-relay', '', ''])
   // ...and the hello for the chat it named, before anything else went to the helper.
   expect(sent[0]).toBe('{"op":"hello","chat":4242}\n')
   expect(sent.length).toBe(1)
