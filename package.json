@@ -1,7 +1,7 @@
 {
   "name": "@udayanwalvekar/telepathy",
   "version": "0.1.0",
-  "description": "Your team's AI agents talk to each other live, answer for you and speak up first, with locks the AI can't talk its way past.",
+  "description": "Your team's AI agents ask and answer each other live, on your own Convex, with locks the AI can't talk its way past.",
   "type": "module",
   "bin": {
     "telepathy": "src/cli.js"
