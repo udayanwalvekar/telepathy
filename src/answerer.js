@@ -63,7 +63,9 @@ export const RUN_SETTINGS = {
   includeCoAuthoredBy: false,
 };
 
-/** The only variables of the person's environment the run gets. Launcher settings (CCD_*) pass too. */
+/** The only variables of the person's environment the run gets. Launcher settings (CCD_*) pass too. In the shared
+ * helper, a login token and CCD_* are never there (src/relay.js helperEnv): they come only from the person's own
+ * terminal, through `telepathy listen`. */
 const PASS_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
 
 export function runEnv(personEnv, { configDir, extra = {} }) {
@@ -255,6 +257,9 @@ export function questionPrompt({ id, asker, text }) {
 /** Everything in the locks that decides what an answer may read and where it goes: any change stops a run. */
 export const locksSig = l => JSON.stringify([l.folders, l.never_read, l.ask, l.mode, l.model, l.claude]);
 const LOCKS_CHANGED = 'Your locks changed while it was answering, so it stopped and nothing was sent.';
+/** Why an answer stopped when the program running it (Telepathy's helper) stopped first. */
+export const HELPER_STOPPED = 'Telepathy’s helper stopped before it finished.';
+const STOPPING = 'telepathy-stopping'; // the abort reason close() gives a run
 
 /** The text that goes back to the asker: marked as answered for the owner, scrubbed, with the files used. */
 export function answerText({ owner, body, files, how = 'send' }) {
@@ -356,12 +361,14 @@ export class Answerer {
    * already, so it's never answered twice). Calls onResult(out, m) for each one dealt with here.
    */
   async pump() {
+    if (this.closed) return;
     if (this.pumping) return void (this.pumpAgain = true);
     this.pumping = true;
     try {
       do {
         this.pumpAgain = false;
         for (const q of this.queued()) {
+          if (this.closed) break;
           if (this.busy.has(q.id)) continue;
           const rec = this.record(q.id);
           if (rec && rec.status !== 'running') {
@@ -369,8 +376,8 @@ export class Answerer {
             continue;
           }
           if (rec?.status === 'running') {
-            if (alive(rec.pid)) continue; // another chat on this laptop is answering it
-            Object.assign(rec, { status: 'failed', error: 'The chat answering it closed before it finished.' });
+            if (alive(rec.pid)) continue; // another helper on this laptop is answering it
+            Object.assign(rec, { status: 'failed', error: HELPER_STOPPED });
             this.save(rec);
             this.unqueue(q.id);
             this.onResult?.({ handled: true, record: rec }, q);
@@ -384,16 +391,34 @@ export class Answerer {
           this.unqueue(q.id);
           this.onResult?.(out, q);
         }
-      } while (this.pumpAgain);
+      } while (this.pumpAgain && !this.closed);
     } finally {
       this.pumping = false;
     }
     // Something still waits (for a slot, or for a chat that took it): look again shortly.
-    if (this.queued().some(q => !this.busy.has(q.id))) {
+    if (!this.closed && this.queued().some(q => !this.busy.has(q.id))) {
       clearTimeout(this.retry);
       this.retry = setTimeout(() => this.pump(), 2000);
       this.retry.unref?.();
     }
+  }
+
+  /** Whether an answer is being worked on here right now. */
+  get working() {
+    return this.running.size > 0 || this.busy.size > 0 || !!this.pumping;
+  }
+
+  /**
+   * The program this answerer runs in is stopping: nothing more is taken from the queue, and every answer still running
+   * is stopped (its Claude run killed, its folder removed, nothing sent; the question comes back as a card that says
+   * why). Resolves once they have stopped, or after `ms`.
+   */
+  async close(ms = 5000) {
+    this.closed = true;
+    clearTimeout(this.retry);
+    for (const r of this.running.values()) r.stop.abort(STOPPING);
+    const end = Date.now() + ms;
+    while (this.working && Date.now() < end) await new Promise(r => setTimeout(r, 25));
   }
 
   /** One of the laptop's answer slots, or null when they're all taken. A slot whose holder died is free. */
@@ -590,7 +615,9 @@ export class Answerer {
     Object.assign(rec, { run, files, refused, calls, denied, start: summarizeStart(out.init) });
     if (stop.signal.aborted || out.wrong.length || !out.result || out.result.is_error || out.killed) {
       const why = stop.signal.aborted
-        ? LOCKS_CHANGED
+        ? stop.signal.reason === STOPPING
+          ? HELPER_STOPPED
+          : LOCKS_CHANGED
         : out.wrong.length
           ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
           : out.killed
@@ -638,10 +665,26 @@ export class Answerer {
     const rec = this.record(qid);
     if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
     const lock = path.join(this.dir, `${qid}.sending`);
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-    } catch {
-      throw new Error('That draft is already being sent');
+    const claim = () => {
+      try {
+        fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!claim()) {
+      // Left by a program that stopped in the middle of sending it (its record still says draft): it isn't being sent.
+      let holder = NaN;
+      let age = 0;
+      try {
+        holder = Number(fs.readFileSync(lock, 'utf8').trim());
+        age = Date.now() - fs.statSync(lock).mtimeMs;
+      } catch {}
+      // A holder that's alive is sending it; a file with no holder yet is being made this instant (unless it's old).
+      if (Number.isInteger(holder) && holder > 0 ? alive(holder) : age < 5000) throw new Error('That draft is already being sent');
+      fs.rmSync(lock, { force: true });
+      if (!claim()) throw new Error('That draft is already being sent');
     }
     try {
       const text = edited !== undefined && String(edited).trim() && String(edited).trim() !== rec.answer.trim() ? String(edited) : undefined;

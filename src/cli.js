@@ -20,7 +20,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] === '--help' || argv[0] === '-h' ? 'help' : argv[0];
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
-const BOOL = new Set(['json', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text']);
+const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text']);
 function parse(words) {
   const pos = [];
   const flags = {};
@@ -131,10 +131,48 @@ async function main() {
   if (cmd === 'version') return out({ version: PKG_VERSION }, `telepathy ${PKG_VERSION}`);
   if (!cmd || cmd === 'help' || flags.help) return say(HELP);
   if (cmd === 'line') {
-    // A lost board or a bad note never ends a chat's line: it reconnects by itself.
-    process.on('unhandledRejection', e => console.error(e?.message ?? e));
-    const { runLine } = await import('./line.js');
-    runLine();
+    // One chat's relay to this laptop's helper (the add-on's fallback where nc can't reach a Unix socket, and what
+    // add-ons older than the shared helper start). It starts the helper when none runs.
+    const { runRelay } = await import('./relay.js');
+    await runRelay();
+    return;
+  }
+  if (cmd === 'daemon') {
+    // This laptop's one helper for every open chat (src/daemon.js). Started by the chats themselves; the flags are for
+    // the add-on's relay (--ensure), tests and a new install (--stop), and a look (--status).
+    const relay = await import('./relay.js');
+    if (flags.ensure) {
+      // The add-on's relay connects to the socket this prints: the one of the Telepathy folder this command uses (the
+      // installed command knows it even when the chat's environment doesn't).
+      const r = await relay.ensureDaemon();
+      if (!r.ok) {
+        if (JSON_OUT) console.log(JSON.stringify({ status: 'error', code: 'no-helper', message: r.error }));
+        else console.error(r.error);
+        process.exit(3);
+      }
+      return out(r, r.sock);
+    }
+    if (flags.stop) return (await relay.stopDaemon()) ? out({ ok: true }, 'Telepathy’s helper stopped.') : fail('Telepathy’s helper didn’t stop.', 'still-running');
+    if (flags.status) {
+      const p = await relay.ping();
+      return out(p ?? { running: false }, p ? `Telepathy’s helper runs (pid ${p.pid}, ${p.chats} chat${p.chats === 1 ? '' : 's'}, version ${p.version}).` : 'Telepathy’s helper isn’t running.');
+    }
+    // A lost board or a bad note never ends the helper: its line reconnects by itself. Anything else that breaks it
+    // ends it, and the open chats start a fresh one.
+    const { runDaemon } = await import('./daemon.js');
+    let helper;
+    process.on('unhandledRejection', e => console.error(e?.stack ?? e));
+    process.on('uncaughtException', e => {
+      console.error(`crashed: ${e?.stack ?? e}`);
+      helper?.stop ? helper.stop('it crashed', { status: 1 }) : process.exit(1);
+    });
+    // Whichever chat started it, the helper serves them all: nothing of that one chat's session stays in its
+    // environment (see helperEnv), whoever started it.
+    const { helperEnv } = await import('./relay.js');
+    const keep = helperEnv(process.env);
+    for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
+    helper = await runDaemon();
+    if (!helper.ok) process.exitCode = helper.why === 'running' ? 0 : 1;
     return;
   }
   if (cmd === 'setup') {

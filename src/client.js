@@ -388,9 +388,10 @@ export class Client {
   /**
    * Opens the live line. Messages are taken one at a time, oldest first (see receive): checked, kept by onMessage, then
    * acknowledged, so this laptop's place only moves past a message once it's safe. A pass that ends is renewed. When
-   * signing in fails, it tries again after 2 seconds, then 4, 8 ... up to a minute (or as long as the team's project
-   * says to wait). It stops for good when the laptop is cut off (onClose(4003)) or its clock is off or its key no
-   * longer matches (onClose('clock' | 'bad-key')): trying again wouldn't help. Returns stop().
+   * signing in fails (or the laptop still waits for its approval), it tries again after 2 seconds, then 4, 8 ... up to
+   * a minute (or as long as the team's project says to wait). It stops for good when the laptop is cut off
+   * (onClose(4003)) or its clock is off or its key no longer matches (onClose('clock' | 'bad-key')): trying again
+   * wouldn't help. Returns stop().
    */
   connect(onMessage, { onReady, onClose, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
@@ -444,10 +445,12 @@ export class Client {
           signedInAt = Date.now();
         }
       } catch (e) {
-        if (['cut-off', 'pending', 'no-device'].includes(e.code)) {
+        if (['cut-off', 'no-device'].includes(e.code)) {
           stopped = true;
           return onClose?.(4003);
         }
+        // A laptop that joined and waits for its approval: the line opens once it's approved (it isn't cut off).
+        if (e.code === 'pending') return later(backoff(5000));
         if (e.code === 'stale' || e.code === 'bad-proof') {
           stopped = true;
           return onClose?.(e.code === 'stale' ? 'clock' : 'bad-key');

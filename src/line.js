@@ -1,6 +1,7 @@
-// `telepathy line`: what the Claude Code add-on starts in each open chat. It holds Telepathy's live line, keeps this
-// laptop's shared inbox, and speaks JSON lines with the add-on: commands come in on stdin, events go out on stdout.
-// It never hands anything to Claude; that is the add-on's, and only when the person presses Ask Claude.
+// The laptop's live line, shared by every open chat. One LineHub per laptop (run by the helper, src/daemon.js) holds
+// Telepathy's live line, keeps this laptop's shared inbox and runs the answerer; each open Claude Code chat is attached
+// to it through a tiny relay the add-on starts, and speaks JSON lines with it: commands in, events out. It never hands
+// anything to Claude; that is the add-on's, and only when the person presses Ask Claude.
 //
 // A question a teammate asks goes to the answerer (src/answerer.js), which answers it for the person with a separate,
 // locked Claude run when their locks allow; the person then gets a card "Answered Anmol for you" (or, in approve
@@ -20,18 +21,22 @@
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
 //
+// Each chat is named by its Claude Code process: notes it takes stay held through a reload of the add-on (a new
+// relay, same chat) and are let go when that process ends.
+//
 // A question is kept on disk (the answerer's queue) before the line acknowledges it, and a note is in the inbox before
-// then too, so a chat that closes halfway loses nothing: the board sends it again, or another chat picks it up.
+// then too, so a helper that stops halfway loses nothing: the board sends it again, or the next helper picks it up.
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { Answerer } from './answerer.js';
+import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
 import { homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error'];
+export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -48,102 +53,114 @@ export function answerCard(rec, m) {
   if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at };
   return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
 }
-export function runLine({
-  home = homeDir(),
-  // One chat is one Claude Code process, the helper's parent: its notes stay held through a reload of the add-on
-  // (a new helper, same chat) and are let go when that process ends.
-  session = process.env.TELEPATHY_CHAT || `chat-${process.ppid}`,
-  pid = process.ppid,
-  input = process.stdin,
-  output = process.stdout,
-  onExit = () => process.exit(0),
-  signals = true,
-  backend = openBackend(home),
-  answerer,
-} = {}) {
-  const emit = ev => output.write(JSON.stringify(ev) + '\n');
-  const rl = readline.createInterface({ input });
-  if (!backend.joined) {
-    emit({ type: 'line', state: 'not-joined' });
-    rl.on('close', onExit);
-    return { close: () => rl.close() };
+
+export function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/**
+ * One laptop's live line, inbox and answerer, shared by every chat attached to it. start() opens the line; attach()
+ * adds a chat (a session name, its Claude Code process, and how to talk to it) and returns { onLine, detach }.
+ */
+export class LineHub {
+  constructor({ home = homeDir(), backend = openBackend(home), answerer, tickMs = 10_000, isChatAlive = isAlive } = {}) {
+    Object.assign(this, { home, backend, answerer, tickMs, isChatAlive });
+    this.chats = new Set();
+    this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
+    this.names = {};
+    this.lineEvent = backend.joined ? { type: 'line', state: 'connecting', me: backend.me } : { type: 'line', state: 'not-joined' };
+    this.closed = false;
   }
 
-  const inbox = new Inbox(path.join(home, 'inbox'), { session, pid });
-  inbox.prune();
-  answerer ??= new Answerer({ home, backend });
-  // A question from the queue that this chat dealt with: an answer card, or the question as a card when it wasn't
-  // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
-  answerer.onResult = (out, m) => {
-    if (out.record) inbox.add(answerCard(out.record, m));
-    else if (!out.handled) inbox.add(asCard(m));
-    show();
-  };
-  // An answer that was running in a chat that closed: the question comes back as a card.
-  for (const rec of answerer.list())
-    if (rec.status === 'running' && !isAlive(rec.pid)) {
-      Object.assign(rec, { status: 'failed', error: 'The chat answering it closed before it finished.' });
-      answerer.save(rec);
-      inbox.add(answerCard(rec));
-    }
-  let names = {};
-  const loadNames = async () => {
-    try {
-      const { people } = await backend.people();
-      names = displayNames(people);
-    } catch {}
-  };
+  get joined() {
+    return !!this.backend.joined;
+  }
 
-  let last = '';
-  const show = () => {
-    const notes = inbox.view().map(n => ({
-      id: n.id,
-      from: n.from,
-      from_name: names[n.from] ?? n.from_name ?? 'someone',
-      kind: n.kind,
-      text: n.text,
-      reply_to: n.reply_to ?? null,
-      sent_at: n.sent_at,
-      verified: n.verified === true,
-      mine: n.mine,
-      ...Object.fromEntries(EXTRA.filter(k => n[k] !== undefined).map(k => [k, n[k]])),
-    }));
-    const s = JSON.stringify(notes);
-    if (s !== last) {
-      last = s;
-      emit({ type: 'view', notes });
-    }
-  };
+  /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer running, or a chat's command
+   * (a reply, a draft being sent) not finished yet. */
+  get busy() {
+    return this.inflight > 0 || !!this.answerer?.working;
+  }
 
-  emit({ type: 'line', state: 'connecting', me: backend.me });
-  const stop = backend.connect(
-    async m => {
-      if (!names[m.from]) await loadNames();
-      // Kept on disk before this returns; only then is it acknowledged. If keeping it throws (a full disk), it isn't,
-      // and the board sends it again.
-      if (m.kind === 'question') {
-        answerer.enqueue({ ...m, from_name: names[m.from] ?? 'someone' });
-        // Answering takes a while: the line goes on, and the card comes when the answer is done.
-        void answerer.pump();
-        return;
+  start() {
+    if (!this.joined || this.started) return this;
+    this.started = true;
+    const { home, backend } = this;
+    // The hub's own door to the inbox: adding a note doesn't depend on which chat it is.
+    this.inbox = new Inbox(path.join(home, 'inbox'), { session: 'helper' });
+    this.inbox.prune();
+    const answerer = (this.answerer ??= new Answerer({ home, backend }));
+    // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
+    // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
+    answerer.onResult = (out, m) => {
+      if (out.record) this.inbox.add(answerCard(out.record, m));
+      else if (!out.handled) this.inbox.add(this.asCard(m));
+      this.showAll();
+    };
+    // An answer that was running in a helper (or an older chat's helper) that stopped: the question comes back as a card.
+    for (const rec of answerer.list())
+      if (rec.status === 'running' && !isAlive(rec.pid)) {
+        Object.assign(rec, { status: 'failed', error: HELPER_STOPPED });
+        answerer.save(rec);
+        this.inbox.add(answerCard(rec));
       }
-      inbox.add(asCard(m));
-      show();
-    },
-    {
-      onReady: () => {
-        emit({ type: 'line', state: 'live', me: backend.me });
-        // Questions kept earlier and not yet dealt with (a chat closed halfway): picked up now.
-        void answerer.pump();
+
+    this.setLine({ type: 'line', state: 'connecting', me: backend.me });
+    this.stop = backend.connect(
+      async m => {
+        if (!this.names[m.from]) await this.loadNames();
+        // Kept on disk before this returns; only then is it acknowledged. If keeping it throws (a full disk), it isn't,
+        // and the board sends it again.
+        if (m.kind === 'question') {
+          answerer.enqueue({ ...m, from_name: this.names[m.from] ?? 'someone' });
+          // Answering takes a while: the line goes on, and the card comes when the answer is done.
+          void answerer.pump();
+          return;
+        }
+        this.inbox.add(this.asCard(m));
+        this.showAll();
       },
-      onClose: ({ cutOff, why } = {}) => emit({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
-    },
-  );
-  function asCard(m) {
+      {
+        onReady: () => {
+          this.setLine({ type: 'line', state: 'live', me: backend.me });
+          // Questions kept earlier and not yet dealt with (a helper stopped halfway): picked up now.
+          void answerer.pump();
+        },
+        onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
+      },
+    );
+
+    // Other programs on this laptop change the same folder (an older chat's helper, `telepathy listen`): a note they
+    // took, put off or answered drops out of every chat here.
+    this.watcher = fs.watch(this.inbox.dir, () => this.showSoon());
+    // Notes put off come back, a chat that closed without letting go stops holding its notes, and a chat whose
+    // Claude Code ended is let go.
+    this.tick = setInterval(() => {
+      this.reap();
+      this.showAll();
+    }, this.tickMs);
+    this.tick.unref?.();
+    this.loadNames().then(() => this.showAll());
+    return this;
+  }
+
+  async loadNames() {
+    try {
+      const { people } = await this.backend.people();
+      this.names = displayNames(people);
+    } catch {}
+  }
+
+  asCard(m) {
     return {
       id: m.id,
       from: m.from,
-      from_name: names[m.from] ?? m.from_name ?? 'someone',
+      from_name: this.names[m.from] ?? m.from_name ?? 'someone',
       kind: m.kind,
       text: m.text,
       reply_to: m.reply_to ?? null,
@@ -153,82 +170,196 @@ export function runLine({
     };
   }
 
-  // Other chats on this laptop change the same folder: a note they took, put off or answered drops out here.
-  let soon;
-  const watcher = fs.watch(inbox.dir, () => {
-    clearTimeout(soon);
-    soon = setTimeout(show, 30);
-  });
-  // Notes put off come back, and a chat that closed without letting go stops holding its notes.
-  const tick = setInterval(show, 10_000);
-  tick.unref?.();
-  loadNames().then(show);
+  setLine(ev) {
+    this.lineEvent = ev;
+    for (const c of this.chats) c.emit(ev);
+  }
 
-  const commands = {
-    take: c => ({ ok: inbox.take(c.id, c.how) }),
-    done: c => ({ ok: inbox.done(c.id, c.how) }),
-    later: c => ({ ok: inbox.later(c.id) }),
-    release: () => (inbox.release(), { ok: true }),
-    'grant-text': () => (grantText(home, chatProcess(pid)), { ok: true }),
-    reply: async c => {
-      const text = String(c.text ?? '').trim();
-      if (!text) return { ok: false, error: 'Type a reply first' };
-      const n = inbox.note(c.id);
-      if (!n) return { ok: false, error: 'That note isn’t here any more' };
-      if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
-      if (!inbox.take(c.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
-      // A reply on an answer card answers the teammate's question itself.
-      await backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id });
-      inbox.done(c.id, 'replied');
-      return { ok: true, to: names[n.from] ?? n.from_name };
-    },
-    'send-draft': async c => {
-      const n = inbox.note(c.id);
-      if (n?.kind !== 'draft' || inbox.isDone(c.id)) return { ok: false, error: 'That draft isn’t here any more' };
-      if (!inbox.take(c.id, 'send')) return { ok: false, error: 'Another chat already has this draft' };
-      await answerer.sendDraft(n.question_id, c.text);
-      inbox.done(c.id, 'sent');
-      return { ok: true, to: names[n.from] ?? n.from_name };
-    },
-    'drop-draft': async c => {
-      const n = inbox.note(c.id);
-      if (n?.kind !== 'draft' || inbox.isDone(c.id)) return { ok: false, error: 'That draft isn’t here any more' };
-      if (!inbox.take(c.id, 'drop')) return { ok: false, error: 'Another chat already has this draft' };
-      answerer.dropDraft(n.question_id);
-      inbox.done(c.id, 'dropped');
-      return { ok: true, to: names[n.from] ?? n.from_name };
-    },
-  };
-  rl.on('line', async raw => {
-    let c;
-    try {
-      c = JSON.parse(raw);
-    } catch {
-      return;
+  show(c) {
+    if (!c.inbox) return;
+    const notes = c.inbox.view().map(n => ({
+      id: n.id,
+      from: n.from,
+      from_name: this.names[n.from] ?? n.from_name ?? 'someone',
+      kind: n.kind,
+      text: n.text,
+      reply_to: n.reply_to ?? null,
+      sent_at: n.sent_at,
+      verified: n.verified === true,
+      mine: n.mine,
+      ...Object.fromEntries(EXTRA.filter(k => n[k] !== undefined).map(k => [k, n[k]])),
+    }));
+    const s = JSON.stringify(notes);
+    if (s !== c.last) {
+      c.last = s;
+      c.emit({ type: 'view', notes });
     }
-    let out;
-    try {
-      out = commands[c.op] ? await commands[c.op](c) : { ok: false, error: `Unknown command ${c.op}` };
-    } catch (e) {
-      out = { ok: false, error: e.message };
-    }
-    emit({ type: 'result', req: c.req, ...out });
-    show();
-  });
+  }
 
+  showAll() {
+    for (const c of this.chats) {
+      try {
+        this.show(c);
+      } catch {}
+    }
+  }
+
+  showSoon(ms = 30) {
+    clearTimeout(this.soon);
+    this.soon = setTimeout(() => this.showAll(), ms);
+    this.soon.unref?.();
+  }
+
+  /** Chats whose Claude Code process ended: let go (their relay may linger a moment after). */
+  reap() {
+    for (const c of [...this.chats]) if (c.pid && !this.isChatAlive(c.pid)) c.end();
+  }
+
+  /**
+   * A chat joins: `session` names it (its notes are held under that name), `pid` is its Claude Code process, `emit`
+   * sends it an event, `end` closes its connection. Returns { onLine(raw), detach() }.
+   */
+  attach({ session, pid, emit, end = () => {} }) {
+    const c = { session, pid, emit, last: '', inbox: null, detached: false };
+    c.end = () => {
+      try {
+        end();
+      } catch {}
+      detach();
+    };
+    const detach = () => {
+      if (c.detached) return;
+      c.detached = true;
+      this.chats.delete(c);
+      // Notes it held stay held while its Claude Code process lives (a reload); once that ends, the others show them.
+      this.showSoon(300);
+    };
+    if (this.joined) c.inbox = new Inbox(path.join(this.home, 'inbox'), { session, pid });
+    this.chats.add(c);
+    emit(this.lineEvent);
+    this.show(c);
+
+    const commands = this.joined ? this.commands(c) : {};
+    const onLine = async raw => {
+      let cmd;
+      try {
+        cmd = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!cmd || typeof cmd !== 'object') return;
+      let out;
+      this.inflight++;
+      try {
+        out = !this.joined
+          ? { ok: false, error: 'This laptop hasn’t joined a team' }
+          : this.quiet
+            ? { ok: false, error: 'Telepathy is reconnecting; try again in a moment' }
+            : commands[cmd.op]
+              ? await commands[cmd.op](cmd)
+              : { ok: false, error: `Unknown command ${cmd.op}` };
+      } catch (e) {
+        out = { ok: false, error: e.message };
+      } finally {
+        this.inflight--;
+      }
+      if (c.detached) return;
+      emit({ type: 'result', req: cmd.req, ...out });
+      this.showAll();
+    };
+    return { onLine, detach, chat: c };
+  }
+
+  commands(c) {
+    const { inbox } = c;
+    const name = n => this.names[n.from] ?? n.from_name;
+    return {
+      take: x => ({ ok: inbox.take(x.id, x.how) }),
+      done: x => ({ ok: inbox.done(x.id, x.how) }),
+      later: x => ({ ok: inbox.later(x.id) }),
+      release: () => (inbox.release(), { ok: true }),
+      // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
+      'grant-text': () => (grantText(this.home, chatProcess(c.pid)), { ok: true }),
+      reply: async x => {
+        const text = String(x.text ?? '').trim();
+        if (!text) return { ok: false, error: 'Type a reply first' };
+        const n = inbox.note(x.id);
+        if (!n) return { ok: false, error: 'That note isn’t here any more' };
+        if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
+        if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
+        // A reply on an answer card answers the teammate's question itself.
+        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id });
+        inbox.done(x.id, 'replied');
+        return { ok: true, to: name(n) };
+      },
+      'send-draft': async x => {
+        const n = inbox.note(x.id);
+        if (n?.kind !== 'draft' || inbox.isDone(x.id)) return { ok: false, error: 'That draft isn’t here any more' };
+        if (!inbox.take(x.id, 'send')) return { ok: false, error: 'Another chat already has this draft' };
+        await this.answerer.sendDraft(n.question_id, x.text);
+        inbox.done(x.id, 'sent');
+        return { ok: true, to: name(n) };
+      },
+      'drop-draft': async x => {
+        const n = inbox.note(x.id);
+        if (n?.kind !== 'draft' || inbox.isDone(x.id)) return { ok: false, error: 'That draft isn’t here any more' };
+        if (!inbox.take(x.id, 'drop')) return { ok: false, error: 'Another chat already has this draft' };
+        this.answerer.dropDraft(n.question_id);
+        inbox.done(x.id, 'dropped');
+        return { ok: true, to: name(n) };
+      },
+    };
+  }
+
+  /** No more notes and no more chats (they reconnect to the next helper); answers already running go on. */
+  quiesce() {
+    if (this.quiet) return;
+    this.quiet = true;
+    this.stop?.();
+    this.watcher?.close();
+    clearInterval(this.tick);
+    clearTimeout(this.soon);
+    for (const c of [...this.chats]) c.end();
+  }
+
+  /** Stops everything, answers still running included (see Answerer.close). Resolves once they've stopped. */
+  close() {
+    if (this.closed) return this.closing;
+    this.closed = true;
+    this.quiesce();
+    this.closing = this.answerer ? this.answerer.close() : Promise.resolve();
+    return this.closing;
+  }
+}
+
+/**
+ * One chat on its own line, over a pair of streams: what a test (or anything in one process) uses. The add-on itself
+ * goes through the laptop's one helper (src/daemon.js), which runs the same LineHub for every chat at once.
+ */
+export function runLine({
+  home = homeDir(),
+  session = process.env.TELEPATHY_CHAT || `chat-${process.ppid}`,
+  pid = process.ppid,
+  input = process.stdin,
+  output = process.stdout,
+  onExit = () => process.exit(0),
+  signals = true,
+  backend = openBackend(home),
+  answerer,
+} = {}) {
+  const hub = new LineHub({ home, backend, answerer }).start();
+  const rl = readline.createInterface({ input });
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
-    stop();
-    watcher.close();
-    clearInterval(tick);
-    clearTimeout(soon);
+    hub.close();
     rl.close();
   };
-  // The chat closed or the add-on reloaded. Notes it held stay held while the chat's process lives (a reload); once
-  // it ends, the other chats show them again.
+  const chat = hub.attach({ session, pid, emit: ev => output.write(JSON.stringify(ev) + '\n'), end: () => rl.close() });
+  rl.on('line', chat.onLine);
   rl.on('close', () => {
+    chat.detach();
     close();
     onExit();
   });
@@ -238,14 +369,5 @@ export function runLine({
         close();
         onExit();
       });
-  return { close, inbox, answerer };
-}
-
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === 'EPERM';
-  }
+  return { close, inbox: chat.chat.inbox, answerer: hub.answerer, hub };
 }

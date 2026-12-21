@@ -21,3 +21,12 @@ export function lockDenies(s: Lock, call: { agentId?: string }): string | null
 export function firstLine(text: string, max?: number): string
 export function ago(then: number, now: number): string
 export function kindWord(note: { kind?: string; reply_to?: string | null }): string
+export const RELAY_SCRIPT: string
+export function relayArgv(cli?: string, opts?: { node?: boolean }): string[]
+export function helloFor(raw: string): string | null
+export const RELAY_GIVE_UP: number
+export function relayRetry(
+  prev: { wait: number; quick: number; failures: number } | undefined,
+  lastedMs: number,
+  how?: { attached?: boolean; code?: number | null },
+): { wait: number; quick: number; node: boolean; failures: number; giveUp: boolean }

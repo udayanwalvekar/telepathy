@@ -1,6 +1,6 @@
 // The add-on's rules that need no chat to check: cleaning a note's text, framing it for Claude, the tool lock,
 // and the small words on a card. Plain JavaScript with no imports, so the Claude Code add-on
-// (hooks/register.tsx), its helper (helper/line.js) and the repo's tests (test/step2.test.js) run the same code.
+// (hooks/register.tsx), its helper (src/line.js, src/daemon.js) and the repo's tests run the same code.
 
 // ---------------------------------------------------------------------------------------------------------------
 // Hidden characters. Characters that draw nothing, or turn text around, can hide words from the person while Claude
@@ -206,3 +206,59 @@ export function ago(then, now) {
 }
 
 export const kindWord = note => (note.reply_to ? 'reply' : cleanName(note.kind ?? 'note'));
+
+// ---------------------------------------------------------------------------------------------------------------
+// The relay. One Telepathy helper runs per laptop (src/daemon.js) for every open chat; each chat reaches it through a
+// relay its add-on starts. The relay asks the Telepathy command to make sure the helper runs and where its socket is
+// (`daemon --ensure` prints it: the installed command knows Telepathy's folder even when the chat's environment
+// doesn't), then becomes the computer's own `nc` on that Unix socket (about 3 MB, against about 60 MB for a helper of
+// its own per chat). It first prints which chat it is (its parent, the chat's Claude Code process), and the add-on
+// says hello for it. Where nc can't reach a Unix socket (some Linux builds), or the add-on asks for it ($2 = "node"),
+// it's `telepathy line` instead: a node relay that says hello itself. $1 is the copy's own cli.js, or empty for the
+// installed command. It exits 3 when the helper can't be started.
+
+export const RELAY_SCRIPT = [
+  'm="$2"',
+  'if [ -n "$1" ]; then set -- /usr/bin/env node --no-warnings "$1"',
+  'else b="${TELEPATHY_HOME:-$HOME/.telepathy}/bin/telepathy"; [ -x "$b" ] || b=telepathy; set -- "$b"; fi',
+  'if [ "$m" != node ] && nc -h 2>&1 | grep -q -e "-U"; then',
+  '  s=$("$@" daemon --ensure 2>/dev/null) && [ -S "$s" ] || exit 3',
+  '  printf \'{"type":"chat","pid":%s}\\n\' "$PPID"',
+  '  exec nc -U "$s"',
+  'fi',
+  'exec "$@" line',
+].join('\n');
+
+/** What the add-on starts for one chat: the relay, from this copy's cli.js (or the installed command), nc or node. */
+export const relayArgv = (cli = '', { node = false } = {}) => ['/bin/sh', '-c', RELAY_SCRIPT, 'telepathy-relay', cli ?? '', node ? 'node' : ''];
+
+/** The hello the add-on sends when its relay says which chat it is; null for any other line. */
+export function helloFor(raw) {
+  let ev;
+  try {
+    ev = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const pid = ev?.type === 'chat' ? Number(ev.pid) : NaN;
+  return Number.isInteger(pid) && pid > 1 ? JSON.stringify({ op: 'hello', chat: pid }) + '\n' : null;
+}
+
+/** Relays in a row that ended without reaching a helper, after which a chat stops trying until it's opened again. */
+export const RELAY_GIVE_UP = 5;
+
+/**
+ * What the add-on does after a chat's relay ended. `lastedMs`: how long it ran; `attached`: whether it reached the
+ * helper (anything came back from it); `code`: its exit code (3: the helper couldn't be started).
+ *   wait   before starting it again: 1 s, doubling to 30 s; back to 1 s after a relay that held for half a minute
+ *   node   the node relay: from the third relay in a row that ended sooner (nc may not reach the socket on this
+ *          computer); one that holds sends the chat back to nc next time
+ *   giveUp five relays in a row never reached a helper (it can't start: a broken install, a crash as it starts):
+ *          the chat says so and stops trying until it's opened again, rather than every chat retrying forever
+ */
+export function relayRetry(prev = { wait: 0, quick: 0, failures: 0 }, lastedMs = 0, { attached = true, code = 0 } = {}) {
+  const quick = lastedMs >= 30_000 ? 0 : (prev?.quick ?? 0) + 1;
+  const wait = quick <= 1 ? 1000 : Math.min(30_000, 1000 * 2 ** (quick - 1));
+  const failures = attached && code !== 3 ? 0 : (prev?.failures ?? 0) + 1;
+  return { wait, quick, node: quick >= 3, failures, giveUp: failures >= RELAY_GIVE_UP };
+}
