@@ -41,7 +41,11 @@ async function main() {
     const [url, invite] = args;
     if (!url || !invite) fail('Usage: telepathy join <board address> <invite> [--name "Your name"]');
     const out = await c.join(url, invite, { name: flag('name') });
-    say(out.status === 'active' ? `Joined as ${out.person.name}. This laptop's key is in ${homeDir()}.` : `This laptop waits for the owner's approval. Its id: ${c.identity.did}`);
+    say(
+      out.status === 'active'
+        ? `Joined as ${out.person.name}. This laptop's key is in ${homeDir()}.`
+        : `Joined as ${out.person.name}. This laptop waits for approval.\nPairing code: ${out.pairCode}\nThe person approving checks it shows the same code, then runs: telepathy approve ${out.pairCode}`,
+    );
     return c.close();
   }
   if (!c.joined) fail('This laptop hasn’t joined a team. Run: telepathy join <board address> <invite>');
@@ -57,7 +61,7 @@ async function main() {
       }
       case 'devices': {
         const { devices } = await c.devices();
-        return devices.forEach(d => say(`${d.id}  ${d.person}  ${d.label ?? ''}  ${d.status}`));
+        return devices.forEach(d => say(`${d.pairCode}  ${d.person}${d.agent ? ' (agent)' : ''}  ${d.label ?? ''}  ${d.status}  ${d.id}`));
       }
       case 'invite': {
         const opts =
@@ -65,9 +69,10 @@ async function main() {
         const code = await c.invite(opts);
         return say(`Invite (one use, 7 days): ${code}\nThey run: telepathy join ${c.identity.url} ${code}`);
       }
-      case 'approve':
-        await c.approve(args[0]);
-        return say('Approved.');
+      case 'approve': {
+        const out = await c.approve(args[0]);
+        return say(`Approved ${out.person}'s laptop.`);
+      }
       case 'remove':
         await c.removeDevice(args[0]);
         return say('Cut off. That laptop can no longer send or receive.');

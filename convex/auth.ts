@@ -1,13 +1,15 @@
 // Joining the team and signing in. A laptop proves it holds its key; the private key never comes here.
 import { v } from 'convex/values';
+import { internal } from './_generated/api';
 import { internalMutation, mutation } from './_generated/server';
-import { INVITE_MS, PASS_MS, SKEW_MS, device, joinText, log, refuse, sha256, signInText, useNonce, verifyEd } from './lib';
+import { INVITE_MS, SKEW_MS, device, joinText, log, pairCode, passMs, refuse, sha256, signInText, useNonce, verifyEd } from './lib';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
 const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
 
-/** Joins with an invite. A new person's first laptop is active at once (whoever invited them approved them);
- * another laptop of someone already on the team waits for the owner or an admin. */
+/** Joins with an invite. Every new laptop waits for approval: the person approving checks the pairing code
+ * matches what this laptop shows, so an invite that was forwarded or copied gets nobody in. Only the owner's
+ * very first laptop, joining with the invite made by whoever deployed the project, is active at once. */
 export const join = mutation({
   args: {
     invite: v.string(),
@@ -32,12 +34,11 @@ export const join = mutation({
     if (await device(ctx, a.did)) throw refuse('exists', 'That laptop id is taken');
 
     let pid: string;
-    let status: 'active' | 'pending';
+    let status: 'active' | 'pending' = 'pending';
     if (inv.kind === 'laptop') {
       const owner = inv.forPid ? await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', inv.forPid!)).unique() : null;
       if (!owner || owner.removed) throw refuse('bad-invite', 'This invite is for someone no longer on the team');
       pid = owner.pid;
-      status = 'pending';
     } else {
       const name = (inv.name ?? a.name ?? '').trim();
       if (!name) throw refuse('bad-request', 'Say your name when you join');
@@ -49,8 +50,8 @@ export const join = mutation({
         group: inv.group,
         agentOf: inv.kind === 'agent' ? inv.forPid : undefined,
       });
-      status = 'active';
     }
+    status = inv.role === 'owner' && !inv.createdBy ? 'active' : 'pending';
     await ctx.db.insert('devices', {
       did: a.did,
       pid,
@@ -62,7 +63,7 @@ export const join = mutation({
     await ctx.db.patch('invites', inv._id, { usedAt: Date.now() });
     await log(ctx, pid, 'device.joined', { did: a.did, status });
     const p = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
-    return { pid, did: a.did, status, name: p!.name, role: p!.role };
+    return { pid, did: a.did, status, name: p!.name, role: p!.role, pairCode: await pairCode(a.publicKey) };
   },
 });
 
@@ -79,8 +80,10 @@ export const signIn = mutation({
     if (d.status === 'removed') throw refuse('cut-off', 'This laptop has been cut off from the team');
     if (d.status !== 'active') throw refuse('pending', 'This laptop is waiting for the owner’s approval');
     await useNonce(ctx, a.nonce);
-    const expiresAt = Date.now() + PASS_MS;
+    const expiresAt = Date.now() + passMs();
     await ctx.db.insert('sessions', { hash: a.passHash, did: d.did, pid: d.pid, expiresAt });
+    // The pass ends exactly on time: its row goes, so a live line using it hears at once and the laptop renews.
+    await ctx.scheduler.runAt(expiresAt, internal.auth.expire, { hash: a.passHash });
     return { expiresAt };
   },
 });
@@ -94,5 +97,13 @@ export const ownerInvite = internalMutation({
     if (owner && !owner.removed) throw refuse('exists', 'This team already has an owner');
     await ctx.db.insert('invites', { hash, kind: 'person', role: 'owner', expiresAt: Date.now() + INVITE_MS });
     return { ok: true };
+  },
+});
+
+export const expire = internalMutation({
+  args: { hash: v.string() },
+  handler: async (ctx, { hash }) => {
+    const s = await ctx.db.query('sessions').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+    if (s) await ctx.db.delete('sessions', s._id);
   },
 });

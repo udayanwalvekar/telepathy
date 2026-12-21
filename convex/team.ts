@@ -1,7 +1,7 @@
 // The team: who is on it, invites, laptops, rules, guidelines and goals.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import { INVITE_MS, callerByPass, device, getSetting, isAdmin, log, person, refuse, requireCaller, setSetting } from './lib';
+import { INVITE_MS, callerByPass, device, getSetting, isAdmin, log, pairCode, person, refuse, requireCaller, setSetting } from './lib';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -56,7 +56,7 @@ export const invite = mutation({
       await ctx.db.insert('invites', { hash: a.hash, kind: 'laptop', forPid: me.pid, createdBy: me.pid, expiresAt });
     } else if (a.kind === 'agent') {
       // Your own agent: it joins as a member that belongs to you.
-      if (me.role === 'guest') throw refuse('forbidden', 'Guests can’t add agents');
+      if (me.role === 'guest' || me.agentOf) throw refuse('forbidden', 'Guests and agents can’t add agents');
       if (!a.name) throw refuse('bad-request', 'Name the agent');
       await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name: a.name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, expiresAt });
     } else {
@@ -70,30 +70,54 @@ export const invite = mutation({
   },
 });
 
+/** Laptops: the owner and admins see all; everyone else sees their own and their agents'. Each shows the pairing
+ * code its own screen showed when it joined. */
 export const devices = query({
   args: { pass: v.string() },
   handler: async (ctx, { pass }) => {
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error, devices: [] };
-    const all = isAdmin(c.person)
-      ? await ctx.db.query('devices').take(5000)
-      : await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', c.person.pid)).take(100);
+    let all;
+    if (isAdmin(c.person)) all = await ctx.db.query('devices').take(5000);
+    else {
+      const mine = [c.person.pid];
+      for (const a of await ctx.db.query('people').withIndex('by_agentOf', q => q.eq('agentOf', c.person.pid)).take(100)) mine.push(a.pid);
+      all = [];
+      for (const pid of mine) all.push(...(await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', pid)).take(100)));
+    }
     const out = [];
-    for (const d of all) out.push({ id: d.did, label: d.label, status: d.status, person: (await person(ctx, d.pid))?.name ?? '' });
+    for (const d of all) {
+      const p = await person(ctx, d.pid);
+      out.push({ id: d.did, label: d.label, status: d.status, person: p?.name ?? '', agent: !!p?.agentOf, pairCode: await pairCode(d.publicKey) });
+    }
     return { status: 'ok' as const, devices: out };
   },
 });
 
+/** Approves a waiting laptop, by its id or its pairing code. Who may: the owner or an admin; or you, for your
+ * own laptop or your own agent. Agents never approve anything. */
 export const approve = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
     const { person: me } = await requireCaller(ctx, pass);
-    if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can approve a laptop');
-    const d = await device(ctx, id);
-    if (!d || d.status !== 'pending') throw refuse('not-found', 'No laptop waiting with that id');
+    if (me.agentOf) throw refuse('forbidden', 'An agent can’t approve laptops');
+    let d = await device(ctx, id);
+    if (!d && /^\d{3}-\d{3}$/.test(id)) {
+      const waiting = await ctx.db.query('devices').withIndex('by_status', q => q.eq('status', 'pending')).take(1000);
+      const hits = [];
+      for (const w of waiting) if ((await pairCode(w.publicKey)) === id) hits.push(w);
+      if (hits.length > 1) throw refuse('ambiguous', 'Two laptops show that code: approve by id');
+      d = hits[0] ?? null;
+    }
+    if (!d || d.status !== 'pending') throw refuse('not-found', 'No laptop waiting with that id or code');
+    const owner = await person(ctx, d.pid);
+    const mine = d.pid === me.pid || owner?.agentOf === me.pid;
+    const isNewPerson = !(await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', d!.pid)).take(100)).some(x => x.status !== 'pending');
+    if (!isAdmin(me) && !(mine && (!isNewPerson || owner?.agentOf === me.pid)))
+      throw refuse('forbidden', 'Only the owner or an admin can approve someone new');
     await ctx.db.patch('devices', d._id, { status: 'active', approvedBy: me.pid });
-    await log(ctx, me.pid, 'device.approved', { did: id });
-    return { ok: true };
+    await log(ctx, me.pid, 'device.approved', { did: d.did });
+    return { ok: true, person: owner?.name ?? '' };
   },
 });
 
@@ -163,7 +187,7 @@ export const setSettings = mutation({
   },
   handler: async (ctx, a) => {
     const { person: me } = await requireCaller(ctx, a.pass);
-    if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can change the team’s rules');
+    if (!isAdmin(me) || me.agentOf) throw refuse('forbidden', 'Only the owner or an admin can change the team’s rules');
     if (a.rules !== undefined) {
       let rules: unknown;
       try {

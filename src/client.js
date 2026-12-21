@@ -80,7 +80,7 @@ export class Client {
     }
     this.identity = { url, did: out.did, pid: out.pid, name: out.name, publicKey: keys.publicKey, privateKey: keys.privateKey };
     writePrivate(file(this.dir, 'identity.json'), this.identity);
-    return { status: out.status, person: { id: out.pid, name: out.name, role: out.role } };
+    return { status: out.status, pairCode: out.pairCode, person: { id: out.pid, name: out.name, role: out.role } };
   }
 
   /** Signs in with this laptop's key and gets a pass for 12 hours. Only the pass's hash leaves the laptop. */

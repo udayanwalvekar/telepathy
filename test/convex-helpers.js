@@ -34,9 +34,11 @@ export async function freshTeam() {
   const homes = [];
   const owner = new Client((homes.push(tmpHome()), homes.at(-1)));
   await owner.join(url, code, { name: 'Udayan' });
+  // Everyone new waits for approval; the owner checks the pairing code their screen shows.
   const add = async (name, extra = {}) => {
     const c = new Client((homes.push(tmpHome()), homes.at(-1)));
-    await c.join(url, await owner.invite({ name, ...extra }));
+    const out = await c.join(url, await owner.invite({ name, ...extra }));
+    await owner.approve(out.pairCode);
     return c;
   };
   const cleanup = async clients => {

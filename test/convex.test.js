@@ -113,9 +113,11 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     clients.push(second);
     const out = await second.join(team.url, code);
     assert.equal(out.status, 'pending');
+    assert.match(out.pairCode, /^\d{3}-\d{3}$/);
     await assert.rejects(second.me(), e => e.code === 'pending');
-    await assert.rejects(anmol.approve(second.identity.did), e => e.code === 'forbidden');
-    await owner.approve(second.identity.did);
+    // Someone else can't approve Anmol's laptop; Anmol can, from the laptop he already has, by its code.
+    await assert.rejects(guest.approve(out.pairCode), e => e.code === 'forbidden');
+    await anmol.approve(out.pairCode);
     assert.equal((await second.me()).person.name, 'Anmol');
 
     let closed = null;
@@ -143,6 +145,19 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     assert.equal(changed.verified, false);
   });
 
+  it('a forwarded invite gets nobody in: the stranger waits, and the code on their screen is not the one approved', async () => {
+    const code = await owner.invite({ name: 'Priya' });
+    const stranger = new Client(tmpHome());
+    clients.push(stranger);
+    const out = await stranger.join(team.url, code);
+    assert.equal(out.status, 'pending');
+    await assert.rejects(stranger.me(), e => e.code === 'pending');
+    await assert.rejects(stranger.send('Udayan', 'hi'), e => e.code === 'pending');
+    // A member can't let a new person in, and a code nobody shows approves nothing.
+    await assert.rejects(anmol.approve(out.pairCode), e => e.code === 'forbidden');
+    await assert.rejects(owner.approve('000-000' === out.pairCode ? '111-111' : '000-000'), e => e.code === 'not-found');
+  });
+
   it('an invite works once', async () => {
     const code = await owner.invite({ name: 'Once' });
     const a = new Client(tmpHome());
@@ -156,12 +171,30 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     const code = await dev.invite({ kind: 'agent', name: "Dev's agent" });
     const agent = new Client(tmpHome());
     clients.push(agent);
-    await agent.join(team.url, code);
+    const out = await agent.join(team.url, code);
+    // Dev approves his own agent; the agent itself can't approve anything or change the rules.
+    await dev.approve(out.pairCode);
+    await assert.rejects(agent.setSettings({ guidelines: 'x' }), e => e.code === 'forbidden');
     assert.equal((await agent.me()).person.agent_of, dev.identity.pid);
     await owner.removePerson(dev.identity.pid);
     dev.pass = null;
     agent.pass = null;
     await assert.rejects(dev.me(), e => e.code === 'cut-off');
     await assert.rejects(agent.me(), e => e.code === 'cut-off');
+  });
+
+  it('a pass ends on time and the laptop renews it without dropping its live line', async () => {
+    // This test board's passes last 4 seconds (TELEPATHY_PASS_MS); real ones last 12 hours.
+    const got = [];
+    let ready = false;
+    const stop = anmol.connect(m => got.push(m), { onReady: () => (ready = true) });
+    await waitFor(() => ready);
+    const oldPass = anmol.pass;
+    await new Promise(r => setTimeout(r, 6000));
+    const c = new ConvexHttpClient(team.url);
+    assert.equal((await c.query('team:me', { pass: oldPass })).status, 'no-pass');
+    await owner.send('Anmol', 'Still there after the pass ended?');
+    await waitFor(() => got.some(m => m.text === 'Still there after the pass ended?'), 5000);
+    stop();
   });
 });

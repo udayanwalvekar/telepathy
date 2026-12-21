@@ -5,6 +5,9 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 
 export const SKEW_MS = 60_000; // a signed request older or newer than this is refused
 export const PASS_MS = 12 * 3600_000; // a pass lasts 12 hours, then the laptop signs in again
+/** Test boards (TELEPATHY_ALLOW_RESET=1) may shorten passes to prove they end and renew. */
+export const passMs = () =>
+  process.env.TELEPATHY_ALLOW_RESET === '1' && process.env.TELEPATHY_PASS_MS ? Number(process.env.TELEPATHY_PASS_MS) : PASS_MS;
 export const INVITE_MS = 7 * 24 * 3600_000;
 export const MAX_TEXT = 20_000;
 
@@ -20,6 +23,15 @@ export async function verifyEd(publicKey: string, text: string, sig: string): Pr
   } catch {
     return false;
   }
+}
+
+/** The pairing code both screens show for a new laptop: six digits from its public key. The person approving
+ * checks it matches what the new laptop shows, so a forwarded invite gets nobody in. */
+export async function pairCode(publicKey: string): Promise<string> {
+  const h = await sha256('TP-PAIR-1\n' + publicKey);
+  const n = parseInt(h.slice(0, 8), 16) % 1_000_000;
+  const d = String(n).padStart(6, '0');
+  return `${d.slice(0, 3)}-${d.slice(3)}`;
 }
 
 export async function sha256(s: string): Promise<string> {
