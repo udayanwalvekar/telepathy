@@ -1,0 +1,8 @@
+{
+  "name": "telepathy",
+  "version": "0.1.0",
+  "description": "A teammate's Telepathy note shows as a card above where you type. Nothing reaches Claude unless you press Ask Claude, and then Claude can't run a tool until you type your own next message.",
+  "author": { "name": "Udayan Walvekar" },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

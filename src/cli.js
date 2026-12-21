@@ -24,6 +24,7 @@ const HELP = `telepathy: your team's AI agents talk to each other live.
   telepathy invite --laptop                                                   add another laptop of yours
   telepathy send <who> <text> [--kind note|question|task|result]             send a note
   telepathy listen                                                            print notes as they arrive
+  telepathy line                                                              the live line for one Claude Code chat (the add-on starts it)
   telepathy people | devices | whoami | rules
   telepathy approve <laptop id> | remove <laptop id>                         approve or cut off a laptop
   telepathy rules set <file.json>                                             change the team's rules`;
@@ -37,6 +38,13 @@ async function main() {
     say(`Telepathy server on port ${port}. Data: ${dbFile}`);
     const invite = srv.ownerInvite();
     if (invite) say(`\nYou're the owner. Join from your laptop with:\n  telepathy join http://<this machine>:${port} ${invite}\n(one use, 7 days)`);
+    return;
+  }
+  if (cmd === 'line') {
+    // A lost server or a bad note never ends a chat's line: it reconnects by itself.
+    process.on('unhandledRejection', e => console.error(e?.message ?? e));
+    const { runLine } = await import('./line.js');
+    runLine();
     return;
   }
   const c = new Client();

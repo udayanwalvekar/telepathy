@@ -2,3 +2,4 @@ node_modules/
 *.db
 *.db-*
 .telepathy-test/
+plugin/.claude-plugin/types/

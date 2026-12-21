@@ -1,0 +1,11 @@
+{
+  "name": "telepathy",
+  "owner": { "name": "Udayan Walvekar" },
+  "plugins": [
+    {
+      "name": "telepathy",
+      "source": "./plugin",
+      "description": "Teammates' notes as cards above your Claude Code prompt; a note never makes Claude act by itself."
+    }
+  ]
+}
