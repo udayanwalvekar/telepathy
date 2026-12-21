@@ -11,6 +11,9 @@ export type CardNote = {
   reply_to: string | null
   sent_at: number
   verified: boolean
+  /** Signed by a laptop of theirs this laptop hasn't trusted yet (`telepathy trust`), and its pairing code. */
+  new_device?: boolean
+  device_code?: string
   /** This chat holds it (the person pressed something on it here). */
   mine: boolean
   /** Answer cards ('answered': sent for you; 'draft': waits for Send): the teammate's question and its id. */
@@ -26,6 +29,8 @@ export type CardNote = {
 export type LineInfo = {
   state: 'starting' | 'connecting' | 'live' | 'offline' | 'cut-off' | 'not-joined' | 'stopped' | 'no-helper'
   me?: string
+  /** Why the line stopped for good: this laptop's clock is off, or its key no longer matches. */
+  why?: 'clock' | 'bad-key'
 }
 
 /** The tool lock (see core.js): on from Ask Claude until the person's own message starts a turn. */
@@ -45,6 +50,8 @@ declare module 'claude-code' {
       replying: string | null
       reading: string | null
       editing: string | null
+      /** This chat has been locked at least once (Ask Claude, or teammates' words read in): a failed lock check refuses. */
+      entered: boolean
     }
   }
 }

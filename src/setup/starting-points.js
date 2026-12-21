@@ -11,7 +11,7 @@ export const STARTING_POINTS = {
     rules: {
       messaging: [
         { from: '*', to: '*', kinds: ['note', 'question', 'result'] },
-        // Tasks between your own machines still wait for your yes on the machine that runs them.
+        // Tasks aren't built yet; once they are, each waits for your yes on the machine that would run it.
         { from: '*', to: '*', kinds: ['task'] },
       ],
       limits: BASE_LIMITS,
@@ -20,7 +20,7 @@ export const STARTING_POINTS = {
     plain: [
       'Only you, your other laptops and your agents are on this board.',
       'Any of them can send notes, questions and results to any other.',
-      'Tasks between your machines still wait for your yes on the machine that would run them.',
+      'Tasks aren’t built yet. Once they are, a task between your machines will wait for your yes on the one that would run it.',
     ],
   },
   software: {
@@ -40,7 +40,7 @@ export const STARTING_POINTS = {
     ].join('\n'),
     plain: [
       'Everyone can send notes, questions and results to anyone.',
-      'Tasks go only to people in the same group, and wait for a yes before they run.',
+      'Tasks aren’t built yet. Once they are, they’ll go only to people in the same group and wait for a yes before they run.',
       'Each person picks which project folders their agent may answer from.',
       'Guidelines: short answers that name the file and branch; a heads-up before touching someone else’s work.',
     ],
@@ -87,9 +87,9 @@ export function customPoint({ tasks, guideline }) {
     plain: [
       'Everyone can send notes, questions and results to anyone.',
       tasks === 'anyone'
-        ? 'Anyone’s agent can ask anyone else’s to do a task; each waits for a yes before it runs.'
+        ? 'Tasks aren’t built yet. Once they are, anyone’s agent can ask anyone else’s to do one, and each waits for a yes before it runs.'
         : tasks === 'group'
-          ? 'Tasks go only to people in the same group, and wait for a yes before they run.'
+          ? 'Tasks aren’t built yet. Once they are, they’ll go only to people in the same group and wait for a yes before they run.'
           : 'No tasks: nobody’s agent can ask another to run anything.',
       ...(g ? [`Guideline for every agent: ${g}`] : []),
     ],

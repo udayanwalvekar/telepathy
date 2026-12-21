@@ -167,14 +167,16 @@ export function makeTools(guard) {
       return refuse({ why: 'not-found' }, requested);
     }
     if (!f.ok) return refuse({ why: f.why, real: r.real }, requested);
-    const lines = f.text.split('\n');
+    // The whole file is scrubbed first, then the lines are cut: a read starting inside a private key still finds it.
+    const clean = scrub(f.text, { keepLines: true }).text;
+    const lines = clean.split('\n');
     const from = Math.max(1, Number.isInteger(offset) ? offset : 1);
     const count = Math.min(MAX_LINES, Math.max(1, Number.isInteger(limit) ? limit : MAX_LINES));
     const part = lines.slice(from - 1, from - 1 + count).join('\n');
-    const { text, count: removed } = scrub(part);
+    const removed = (part.match(/\[removed: /g) ?? []).length;
     const to = Math.min(lines.length, from - 1 + count);
     return {
-      text: `${r.real} (lines ${from}-${to} of ${lines.length})${removed ? ` · ${removed} secret${removed === 1 ? '' : 's'} removed before you saw it` : ''}\n${text}`,
+      text: `${r.real} (lines ${from}-${to} of ${lines.length})${removed ? ` · ${removed} secret${removed === 1 ? '' : 's'} removed before you saw it` : ''}\n${part}`,
       log: { path: requested, real: r.real, ok: true, used: guard.shown(r.real), bytes: Buffer.byteLength(part), removed },
     };
   };
@@ -216,12 +218,15 @@ export function makeTools(guard) {
             continue;
           }
           if (!f.ok) continue;
-          f.text.split('\n').forEach((line, i) => {
-            if (hits.length < MAX_HITS && line.toLowerCase().includes(q)) {
-              hits.push(`${r.real}:${i + 1}: ${scrub(line.trim().slice(0, 200)).text}`);
-              used.add(guard.shown(r.real));
-            }
-          });
+          // Matched against the scrubbed file only: a search can't tell which letters a removed secret starts with.
+          scrub(f.text, { keepLines: true })
+            .text.split('\n')
+            .forEach((line, i) => {
+              if (hits.length < MAX_HITS && line.toLowerCase().includes(q)) {
+                hits.push(`${r.real}:${i + 1}: ${line.trim().slice(0, 200)}`);
+                used.add(guard.shown(r.real));
+              }
+            });
         }
       }
     };

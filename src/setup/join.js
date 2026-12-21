@@ -6,7 +6,8 @@
 //      nobody in.
 //   4. Asks their two questions while they wait: which folders their agent may read to answer teammates, and whether
 //      answers go by themselves or wait for them. Saved as their locks (~/.telepathy/locks.json, mode 600).
-//   5. Installs the `telepathy` command, the Claude Code add-on and the Telepathy skill (Claude and Codex).
+//   5. Installs the `telepathy` command, the Claude Code add-on and the Telepathy skills (Claude and Codex): the copy
+//      that's running, or what they passed with --source. Never what the team's board names.
 //   6. Waits for the approval, then they're in.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,17 +22,27 @@ import {
   installClaudeAddon,
   installCodexSkill,
   installCommand,
+  joinSource,
   npxLine,
-  sourceSpec,
 } from './install.js';
 import { Need, UI, tilde } from './ui.js';
 
 const STATE = 'join.json';
 
+/** A board is reached over https, except one on this laptop itself (a test or a local Convex). */
+export function okAddress(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname));
+  } catch {
+    return false;
+  }
+}
+
 /** The invite link inside whatever was pasted: the whole line, the link, or the link in quotes. */
 export function parseInvite(text) {
   const m = /(https?:\/\/[^\s"'<>]+?)\/join\/?#(tp_[0-9a-f]{32})/.exec(String(text ?? ''));
-  if (!m) return null;
+  if (!m || !okAddress(m[1])) return null;
   return { site: m[1].replace(/\/+$/, ''), code: m[2], link: `${m[1].replace(/\/+$/, '')}/join#${m[2]}` };
 }
 
@@ -50,6 +61,8 @@ export async function teamInfo(site) {
   const info = res.ok ? await res.json().catch(() => null) : null;
   if (!info?.telepathy || !info.cloud)
     throw new ConvexStepError('not-telepathy', `${site} isn’t a Telepathy board, or it’s down.`);
+  if (!okAddress(info.cloud) || (info.site && !okAddress(info.site)))
+    throw new ConvexStepError('not-https', `${site} names a board that isn’t on https, so this laptop won’t join it.`);
   return info;
 }
 
@@ -57,7 +70,7 @@ export async function runJoin(words, flags) {
   const ui = new UI({ json: !!flags.json });
   const home = homeDir();
   // How to run it again: the same npx line (on a first run the `telepathy` command isn't installed yet).
-  const spec = loadState(home, STATE).install || sourceSpec(flags.source);
+  const spec = loadState(home, STATE).source || joinSource(flags.source);
   const command = npxLine(spec, `join "<the invite link>"${flags.json ? ' --json' : ''}`);
   try {
     return finish(ui, null, await join(words, flags, ui, home), {});
@@ -111,7 +124,6 @@ async function join(words, flags, ui, home) {
       const out = await client.join(info.cloud, inv.code, { label: laptopName(), site: info.site || inv.site });
       Object.assign(st, {
         site: info.site || inv.site,
-        install: info.install,
         code: inv.code,
         pairCode: out.pairCode,
         name: out.person.name,
@@ -178,20 +190,33 @@ async function join(words, flags, ui, home) {
 
     // ---------- 5. The command, the add-on and the skill ----------
     if (!st.installed) {
-      const spec = st.install || flags.source || process.env.TELEPATHY_SOURCE;
+      // This laptop decides what it installs: the board's word is never taken for it.
+      const spec = st.source || joinSource(flags.source);
+      st.source = spec;
+      save();
       const s = ui.step('Installing the telepathy command');
-      const { root } = installApp(home, spec || `@udayanwalvekar/telepathy@${VERSION}`);
-      const cmd = installCommand(home, root);
+      const { root } = installApp(home, spec);
+      const cmd = installCommand(home, root, {
+        onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
+      });
       s.done(
         cmd.onPath ? 'The telepathy command works in your terminal' : 'The telepathy command works in new terminals',
       );
-      const claude = installClaudeAddon(root);
-      if (claude.ok) ui.ok('Claude Code add-on and Telepathy skill installed');
+      const claude = installClaudeAddon(root, { home });
+      if (claude.ok) ui.ok('Claude Code add-on and Telepathy skills installed');
       else ui.skip(`Claude Code add-on not installed: ${claude.why}`);
-      const codex = installCodexSkill(root);
-      if (codex.ok) ui.ok('Telepathy skill installed for Codex');
-      else ui.skip(`Codex skill not installed: ${codex.why}`);
-      st.installed = { root, command: cmd.bin, on_path: cmd.onPath, claude_addon: claude.ok, codex_skill: codex.ok };
+      const codex = installCodexSkill(root, { home });
+      if (codex.ok) ui.ok(`Telepathy skills installed for Codex${codex.why ? ` (${codex.why})` : ''}`);
+      else ui.skip(`Codex skills not installed: ${codex.why}`);
+      st.installed = {
+        root,
+        command: cmd.bin,
+        on_path: cmd.onPath,
+        ...(cmd.added ? { profile: cmd.profile, profile_line: cmd.added } : {}),
+        claude_addon: claude.ok,
+        codex_skill: codex.ok,
+        ...(claude.ok ? {} : { claude_addon_why: claude.why }),
+      };
       save();
     }
 
@@ -235,11 +260,8 @@ async function join(words, flags, ui, home) {
     save();
     ui.line('');
     ui.line(`${ui.mark()}  ${ui.bold(`You’re in, ${me.person.name}`)}`);
-    ui.para('Restart Claude Code once (or run /reload-plugins): teammates’ notes then show above your prompt.', {
-      lead: '  ',
-      indent: '  ',
-      style: ui.dim,
-    });
+    const next = nextSteps(st.installed);
+    for (const n of next) ui.para(n, { lead: '  ', indent: '  ', style: ui.dim });
     const locks = readLocks(home).locks;
     if (locks.folders.length)
       ui.para(`Your agent may answer from: ${locks.folders.map(tilde).join(', ')}`, {
@@ -254,13 +276,22 @@ async function join(words, flags, ui, home) {
       answers: locks.mode,
       folders: locks.folders,
       installed: st.installed,
-      tell_person: [
-        'You’re in. Restart Claude Code once (or /reload-plugins) to see teammates’ notes above the prompt.',
-      ],
+      tell_person: ['You’re in.', ...next],
     };
   } finally {
     await client.close();
   }
+}
+
+/** What the person does next, true to what was installed: Claude Code shows notes as cards after a restart; Codex
+ * has no cards. The shell profile line, if one was added, is said too. */
+export function nextSteps(installed = {}) {
+  const out = [];
+  if (installed.claude_addon) out.push('Restart Claude Code once (or run /reload-plugins): teammates’ notes then show above your prompt.');
+  if (installed.codex_skill)
+    out.push('In Codex, ask your agent “anything from the team?”: it says who sent what; read their words on your board (“open my board”).');
+  if (installed.profile_line) out.push(`One line was added to ${tilde(installed.profile)} so the telepathy command works in new terminals: ${installed.profile_line}`);
+  return out;
 }
 
 /** This laptop's standing with the team: active, pending, cut-off. */

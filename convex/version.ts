@@ -3,7 +3,8 @@
 export const TELEPATHY_PACKAGE = '@udayanwalvekar/telepathy';
 export const TELEPATHY_VERSION = '0.1.0';
 
-/** An install source the invite page may name: an npm package at an exact version, a GitHub repo at a commit, or a
- * folder on this computer (for trying a copy before it's published). Nothing a shell would read as more than one word
- * once it's in double quotes. */
-export const okInstall = (s: string) => s.length <= 300 && /^[A-Za-z0-9@._/:#+~ -]+$/.test(s) && !/^\s|\s$/.test(s);
+/** The install sources the invite page may name, and the only ones Telepathy tells anyone to run: the official package
+ * at an exact version, or the official GitHub repo at a full commit. Never another package, a folder on someone's
+ * laptop, or anything with flags or spaces. */
+export const OFFICIAL_INSTALL = /^(?:@udayanwalvekar\/telepathy@\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?|github:udayanwalvekar\/telepathy#[0-9a-f]{40})$/;
+export const okInstall = (s: string) => typeof s === 'string' && OFFICIAL_INSTALL.test(s);

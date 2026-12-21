@@ -5,7 +5,7 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery } from './_generated/server';
-import { INVITE_MS, SKEW_MS, device, joinText, log, pairCode, passMsFor, refuse, sha256, signInText, useNonce, verifyEd, verifySig } from './lib';
+import { INVITE_MS, SKEW_MS, device, inboxCount, joinText, log, pairCode, passMsFor, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig } from './lib';
 import { slowDown } from './limits';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
@@ -62,14 +62,20 @@ export const joinTx = internalMutation({
     if (await device(ctx, a.did)) throw refuse('exists', 'That laptop id is taken');
 
     let pid: string;
-    let status: 'active' | 'pending' = 'pending';
+    // A laptop invite is for its person; an agent invite belongs to its person: either is no use once they're gone.
+    const forPerson = inv.forPid ? await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', inv.forPid!)).unique() : null;
+    if ((inv.kind === 'laptop' || inv.kind === 'agent') && (!forPerson || forPerson.removed))
+      throw refuse('bad-invite', 'This invite is for someone no longer on the team');
     if (inv.kind === 'laptop') {
-      const owner = inv.forPid ? await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', inv.forPid!)).unique() : null;
-      if (!owner || owner.removed) throw refuse('bad-invite', 'This invite is for someone no longer on the team');
-      pid = owner.pid;
+      pid = forPerson!.pid;
     } else {
       const name = (inv.name ?? a.name ?? '').trim();
       if (!name) throw refuse('bad-request', 'Say your name when you join');
+      if (inv.kind === 'agent') {
+        // An agent never takes a person's name (it's always shown with its person's, too).
+        for (const p of await ctx.db.query('people').take(1000))
+          if (!p.removed && !p.agentOf && sameName(name, p.name)) throw refuse('bad-request', `An agent can’t be called ${p.name}: that’s a person on the team`);
+      }
       pid = a.pid;
       await ctx.db.insert('people', {
         pid,
@@ -79,7 +85,11 @@ export const joinTx = internalMutation({
         agentOf: inv.kind === 'agent' ? inv.forPid : undefined,
       });
     }
-    status = inv.role === 'owner' && !inv.createdBy ? 'active' : 'pending';
+    const status: 'active' | 'pending' = inv.role === 'owner' && !inv.createdBy ? 'active' : 'pending';
+    if (status === 'active') {
+      const me = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
+      if (me) await ctx.db.patch('people', me._id, { approved: true });
+    }
     await ctx.db.insert('devices', {
       did: a.did,
       pid,
@@ -88,6 +98,10 @@ export const joinTx = internalMutation({
       kind: 'laptop',
       status,
       alg: 'ed25519',
+      invitedBy: inv.createdBy,
+      inviteKind: inv.kind,
+      // A new laptop starts after what its person already has: its other laptops took the older messages.
+      cursor: (await inboxCount(ctx, pid)).n,
     });
     await ctx.db.patch('invites', inv._id, { usedAt: Date.now() });
     await log(ctx, pid, 'device.joined', { did: a.did, status });
@@ -114,7 +128,7 @@ export const signIn = action({
 export const signedByLaptop = internalQuery({
   args: signInArgs,
   handler: async (ctx, a) => {
-    if (!/^[0-9a-f]{64}$/.test(a.passHash)) return false;
+    if (!/^[0-9a-f]{64}$/.test(a.passHash) || !fresh(a.time)) return false;
     const d = await device(ctx, a.did);
     return !!d && (await verifySig(d.alg, d.publicKey, signInText(a.did, a.passHash, a.time, a.nonce), a.sig));
   },
@@ -130,7 +144,7 @@ export const signInTx = internalMutation({
       throw refuse('bad-proof', 'The proof doesn’t match this laptop');
     if (!fresh(a.time)) throw refuse('stale', 'This sign-in is too old, or the laptop’s clock is off');
     if (d.status === 'removed') throw refuse('cut-off', 'This laptop has been cut off from the team');
-    if (d.status !== 'active') throw refuse('pending', 'This laptop is waiting for the owner’s approval');
+    if (d.status !== 'active') throw refuse('pending', 'This laptop is waiting for approval');
     await useNonce(ctx, a.nonce);
     const expiresAt = Date.now() + passMsFor(d.kind);
     await ctx.db.insert('sessions', { hash: a.passHash, did: d.did, pid: d.pid, expiresAt });

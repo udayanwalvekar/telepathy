@@ -177,6 +177,17 @@ export class BoardSession {
     return out;
   }
 
+  /** Signs this browser out. True only once the board confirmed it (this browser is cut off there); false when it
+   * didn't (no network, a refusal): then this browser can still read, and the page must not say it signed out. */
+  async signOut() {
+    try {
+      const r = await this.write('board:signOut');
+      return r?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
   async write(fn, args = {}) {
     if (!this.pass) await this.renew();
     try {

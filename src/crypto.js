@@ -42,9 +42,10 @@ export function signRequest(identity, { method, path, body = '' }) {
   };
 }
 
-/** What a message's own proof covers. Field order is fixed, so sender and receiver build the same text. */
+/** What a message's own proof covers: its id, the sending person and their laptop, who it's for, what it is and says,
+ * and when. Field order is fixed, so sender and receiver build the same text (convex/lib.ts builds it too). */
 export const messageText = m =>
-  JSON.stringify(['TP-MSG-1', m.id, m.from_device, m.to, m.kind, m.text, m.reply_to ?? null, m.sent_at]);
+  JSON.stringify(['TP-MSG-2', m.id, m.from, m.from_device, m.to, m.kind, m.text, m.reply_to ?? null, m.sent_at]);
 
 /** Signing in: the laptop makes a random pass, sends only its hash, and signs that. */
 export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');

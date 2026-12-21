@@ -226,7 +226,7 @@ function about(p) {
 }
 function face(id, small, one) {
   const p = person(id);
-  const text = one ? initials(p.name).slice(0, 1) : initials(p.name);
+  const text = one ? initials(p.short ?? p.name).slice(0, 1) : initials(p.short ?? p.name);
   return h(`span.av${p.agent_of ? '.agent' : ''}${small ? '.sm' : ''}`, { vars: { '--h': hue(id) }, 'aria-hidden': 'true', text });
 }
 const inThread = key => key.split('|').includes(S.me.id);
@@ -256,7 +256,11 @@ function startBoard(s) {
     res => {
       if (res.status !== 'ok') return;
       S.me = res.me;
-      S.people = new Map(res.people.map(p => [p.id, p]));
+      // An agent is always named with its person ("Alfred (Udayan’s agent)"), so it can't pass for someone.
+      const named = new Map(res.people.map(p => [p.id, p.name]));
+      S.people = new Map(
+        res.people.map(p => [p.id, p.agent_of ? { ...p, short: p.name, name: `${p.name} (${named.get(p.agent_of) ?? 'someone'}’s agent)` } : p]),
+      );
       S.team = res.team;
       if (!S.lists.mine.started) {
         loadList('mine');
@@ -504,12 +508,16 @@ function showList() {
 }
 addEventListener('popstate', () => S.view === 'thread' && showList());
 
+// "Signed out" only once the board confirmed it: until then this browser can still read (and so could another tab of
+// it), so a failed sign-out says so and keeps everything as it was.
 async function signOut() {
   S.signingOut = true;
-  try {
-    await S.s.write('board:signOut');
-  } catch {
-    // Signing out locally still forgets this browser's key.
+  S.signOutFailed = false;
+  if (!(await S.s.signOut())) {
+    S.signingOut = false;
+    S.signOutFailed = true;
+    renderStrip();
+    return;
   }
   onEnd('signed-out');
 }
@@ -570,7 +578,14 @@ function renderTop() {
 
 function renderStrip() {
   const st = F.strip;
-  st.classList.toggle('warn', !!S.offline);
+  st.classList.toggle('warn', !!S.offline || !!S.signOutFailed);
+  if (S.signOutFailed) {
+    st.hidden = false;
+    return fill(st,
+      h('span.lead', { text: 'Not signed out' }),
+      h('span.first', { text: 'The board didn’t confirm it, so this browser can still read it. Try again, or cut it off from your laptop.' }),
+    );
+  }
   if (S.offline) {
     st.hidden = false;
     return fill(st,

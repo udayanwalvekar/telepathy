@@ -40,7 +40,9 @@ export const PATTERNS = [
   { kind: 'npm token', re: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { kind: 'SendGrid key', re: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b/g },
   { kind: 'Twilio key', re: /\bSK[0-9a-f]{32}\b/g },
-  { kind: 'Convex key', re: /\b(?:prod|dev|preview|project):[A-Za-z0-9-]+\|[A-Za-z0-9+/=]{20,}/g },
+  // Deploy keys (prod:name|…, and project keys with two colons, project:team:project|…) and a self-hosted admin key
+  // (instance-name|hex).
+  { kind: 'Convex key', re: /\b(?:prod|dev|preview|project):[A-Za-z0-9:_-]+\|[A-Za-z0-9+/=_-]{20,}|\b[a-z0-9][a-z0-9-]*\|[0-9a-f]{40,}\b/g },
   { kind: 'Telepathy invite', re: /\btp_[0-9a-f]{32}\b/g },
   { kind: 'password in a link', re: /\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi, keep: (m, a, b) => `${a}[removed: password]${b}` },
   { kind: 'bearer token', re: /\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/g, keep: (m, a) => `${a}[removed: bearer token]` },
@@ -56,9 +58,12 @@ export const PATTERNS = [
 
 /**
  * Takes out every secret the patterns catch. Returns the text with each one replaced by "[removed: <what>]" and a
- * count of what was found, by kind.
+ * count of what was found, by kind. With `keepLines`, a secret that ran over several lines leaves that many lines
+ * behind, so the line numbers of the rest stay those of the file. Always scrub a whole file before cutting lines out
+ * of it or searching it: a cut can lose the line that marks a secret (a private key's BEGIN line), and a search over
+ * the unscrubbed text tells which letters a secret starts with.
  */
-export function scrub(input) {
+export function scrub(input, { keepLines = false } = {}) {
   let text = String(input ?? '');
   const found = {};
   for (const p of PATTERNS) {
@@ -66,7 +71,8 @@ export function scrub(input) {
       const m = args[0];
       if (p.test && !p.test(m)) return m;
       found[p.kind] = (found[p.kind] ?? 0) + 1;
-      return p.keep ? p.keep(...args) : `[removed: ${p.kind}]`;
+      const out = p.keep ? p.keep(...args) : `[removed: ${p.kind}]`;
+      return keepLines ? out + '\n'.repeat(Math.max(0, (m.match(/\n/g) ?? []).length - (out.match(/\n/g) ?? []).length)) : out;
     });
   }
   return { text, found, count: Object.values(found).reduce((a, b) => a + b, 0) };

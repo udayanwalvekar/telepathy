@@ -68,15 +68,18 @@ export const signInText = (did: string, passHash: string, time: number, nonce: s
 export const boardText = (token: string, publicKey: string, alg: string, time: number) =>
   ['TP-BOARD-1', token, publicKey, alg, String(time)].join('\n');
 export const waitText = (did: string) => ['TP-WAIT-1', did].join('\n');
+// A message's proof covers who sent it (the person and their laptop) and who it's for, so the team's project can't
+// relabel a message as someone else's or hand one person's message to another.
 export const messageText = (m: {
   mid: string;
+  from: string;
   fromDevice: string;
   to: string;
   kind: string;
   text: string;
   replyTo?: string | null;
   sentAt: number;
-}) => JSON.stringify(['TP-MSG-1', m.mid, m.fromDevice, m.to, m.kind, m.text, m.replyTo ?? null, m.sentAt]);
+}) => JSON.stringify(['TP-MSG-2', m.mid, m.from, m.fromDevice, m.to, m.kind, m.text, m.replyTo ?? null, m.sentAt]);
 
 export const person = (ctx: QueryCtx, pid: string) =>
   ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
@@ -86,7 +89,7 @@ export const device = (ctx: QueryCtx, did: string) =>
 const WHY: Record<string, string> = {
   'no-pass': 'This pass isn’t valid. Sign in again.',
   'cut-off': 'This laptop has been cut off from the team.',
-  pending: 'This laptop is waiting for the owner’s approval.',
+  pending: 'This laptop is waiting for approval.',
 };
 
 /** For writes a browser may not make: the board in a browser only reads (and marks what its person has seen). */
@@ -123,10 +126,12 @@ async function resolve(ctx: QueryCtx, s: { did: string; pid: string; expiresAt: 
 }
 
 /** Who holds this pass, or why nobody does. Reads the pass, the laptop and the person, so a live view re-runs
- * the moment any of them changes: cutting a laptop off ends its live line at once. */
+ * the moment any of them changes: cutting a laptop off ends its live line at once. A pass past its time is refused
+ * on every read too, not only once the scheduled delete has run (a live view still open hears that delete). */
 export async function callerByPass(ctx: QueryCtx, pass: string) {
   const hash = await sha256(pass);
   const s = await ctx.db.query('sessions').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+  if (s && s.expiresAt <= Date.now()) return { error: 'no-pass' as const };
   return resolve(ctx, s);
 }
 
@@ -152,7 +157,21 @@ export async function endPasses(ctx: MutationCtx, did: string) {
     await ctx.db.delete('sessions', s._id);
 }
 
-export const isAdmin = (p: { role: string }) => p.role === 'owner' || p.role === 'admin';
+export const isAdmin = (p: { role: string; agentOf?: string }) => !p.agentOf && (p.role === 'owner' || p.role === 'admin');
+
+/** The place the next message to this person gets (1, 2, 3...), and its counter row. */
+export async function inboxCount(ctx: QueryCtx, pid: string) {
+  const row = await ctx.db.query('inboxes').withIndex('by_pid', q => q.eq('pid', pid)).unique();
+  return { row, n: row?.n ?? 0 };
+}
+
+/** A name as another person would mix it up with: one line, spaces squeezed, any case. */
+export const sameName = (a: string, b: string) => {
+  const n = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const x = n(a);
+  const y = n(b);
+  return x === y || x === y.split(' ')[0] || x.split(' ')[0] === y;
+};
 
 export async function log(ctx: MutationCtx, actor: string | undefined, event: string, data: object = {}) {
   await ctx.db.insert('log', { actor, event, data: JSON.stringify(data) });

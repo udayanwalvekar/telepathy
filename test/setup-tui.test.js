@@ -67,7 +67,7 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
     const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
     fs.writeFileSync(
       script,
-      `#!/bin/sh\ncd ${q(owner.home)}\nenv -i ${env} ${q(process.execPath)} --no-warnings ${q(CLI)} setup --convex-url ${q(backend.url)} --convex-admin-key ${q(backend.adminKey)} --source ${q(ROOT)} --name Udayan\necho "EXITED $?"\nsleep 600\n`,
+      `#!/bin/sh\ncd ${q(owner.home)}\nenv -i ${env} ${q(process.execPath)} --no-warnings ${q(CLI)} setup --convex-url ${q(backend.url)} --convex-admin-key ${q(backend.adminKey)} --source ${q(ROOT)} --team-source github:udayanwalvekar/telepathy#0123456789abcdef0123456789abcdef01234567 --name Udayan\necho "EXITED $?"\nsleep 600\n`,
       { mode: 0o755 },
     );
     tmux('kill-session', '-t', 'tp');

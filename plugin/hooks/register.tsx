@@ -3,8 +3,9 @@
 // answered a teammate's question for them, the card says so ("Answered Anmol for you"); in approve mode the answer
 // waits as a draft card with Send, Edit and Don't send. Nothing reaches Claude unless
 // the person presses Ask Claude; then the note goes in as quoted data from a named teammate, and every tool call is
-// refused until the person types their own next message. Several open chats show the same card; the first one the
-// person acts in takes the note, and the others drop it.
+// refused until the person types their own next message. The same lock goes on when Claude runs a Telepathy command
+// that reads teammates' words into the chat (--text): the command shows them only once this chat's tools are off.
+// Several open chats show the same card; the first one the person acts in takes the note, and the others drop it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -16,14 +17,19 @@ import {
   cleanName,
   firstLine,
   frameNote,
+  handedOver,
   kindWord,
+  WORDS_IN_SUBAGENT,
   lockAsk,
   lockClear,
   lockDenies,
   lockEntered,
   lockFailed,
+  lockOnError,
   lockPersonPrompt,
   lockTurnStart,
+  lockWords,
+  readsWords,
 } from './core.js'
 
 type $ = EngineInterface
@@ -34,6 +40,7 @@ const lock = atom({ plugin: 'telepathy', key: 'lock' } as const, LOCK0 as Lock, 
 const replying = atom({ plugin: 'telepathy', key: 'replying' } as const, null as string | null)
 const reading = atom({ plugin: 'telepathy', key: 'reading' } as const, null as string | null)
 const editing = atom({ plugin: 'telepathy', key: 'editing' } as const, null as string | null)
+const entered = atom({ plugin: 'telepathy', key: 'entered' } as const, false)
 
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
@@ -47,6 +54,24 @@ const waiting = new Map<number, (r: Result) => void>()
 const inFlight = new Set<string>()
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
+// This chat has been locked at least once (also kept in the chat's state, for after a reload): if the lock check ever
+// fails here, calls are refused; in a chat that never was, a failed check lets the call through.
+let lockedOnce = false
+
+async function markLocked($: $) {
+  lockedOnce = true
+  await update($, entered, () => true)
+}
+
+/** Whether this chat has ever been locked, for when the lock itself can't be read. */
+async function wasLocked($: $) {
+  if (lockedOnce) return true
+  try {
+    return (await read($, entered)) === true
+  } catch {
+    return false
+  }
+}
 
 function helper($: $, cmd: Record<string, unknown>): Promise<Result> {
   const token = child
@@ -150,17 +175,24 @@ async function askClaude($: $, n: CardNote) {
     const busy = (await $.session.info()).state?.status === 'busy'
     // The lock goes on before the note goes in.
     await update($, lock, s => lockAsk(s, n.id, { busy }))
+    await markLocked($).catch(() => {})
     // Nothing between the lock and the submit may throw, or the lock would wait for a note that never comes.
-    await helper($, { op: 'done', id: n.id, how: 'ask' })
-    await closeIfOpen($, n.id).catch(() => {})
-    $.ui.toast(
-      `${cleanName(n.from_name)}'s note went to Claude as a quote. Tools stay off until you type your next message.`,
-    )
-    // No consent: this turn is the note's, never the person's.
-    $.prompt.submit({ text }).then(
-      () => update($, lock, s => lockEntered(s, n.id)),
-      () => update($, lock, s => lockFailed(s, n.id)),
-    )
+    // No consent: this turn is the note's, never the person's. The card goes only once Claude has taken the note; if
+    // it didn't, the card stays (held by this chat) and nothing reached Claude.
+    const notIn = async () => {
+      await update($, lock, s => lockFailed(s, n.id))
+      $.ui.toast(`${cleanName(n.from_name)}'s note didn't reach Claude; it's still on its card.`)
+    }
+    $.prompt.submit({ text }).then(async r => {
+      // Resolved with a drop (a hook refused it, a Stop stands): it never got in.
+      if (!handedOver(r)) return notIn()
+      await update($, lock, s => lockEntered(s, n.id))
+      await helper($, { op: 'done', id: n.id, how: 'ask' })
+      await closeIfOpen($, n.id).catch(() => {})
+      $.ui.toast(
+        `${cleanName(n.from_name)}'s note went to Claude as a quote. Tools stay off until you type your next message.`,
+      )
+    }, notIn)
   } finally {
     inFlight.delete(n.id)
   }
@@ -259,14 +291,26 @@ export const register: Register = on => {
 
   // ---- The tool lock --------------------------------------------------------------------------------------------
 
-  // Every tool call of the main conversation is refused from Ask Claude until the person's own message starts a
-  // turn. A guard that can't judge refuses.
+  // Every tool call of the main conversation is refused from Ask Claude, or from a command that reads teammates' words
+  // in, until the person's own message starts a turn. Such a command itself runs, with this chat's tools already off:
+  // the helper then grants it one read (src/grants.js). A subagent can't read words in (the lock holds the main
+  // conversation). When the check itself fails: refused in a chat that has ever been locked, let through anywhere
+  // else, so a fault here never stops every Claude chat on the laptop.
   on('tool.call', async ($, e, next) => {
     const why = lockDenies(await read($, lock), { agentId: e.agentId })
+    if (why) return { deny: why }
+    if (e.tool === 'Bash' && readsWords(e.command)) {
+      if (e.agentId !== undefined) return { deny: WORDS_IN_SUBAGENT }
+      await update($, lock, s => lockWords(s))
+      await markLocked($)
+      await helper($, { op: 'grant-text' })
+    }
+    return next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) return next(e)
+    const why = lockOnError(await wasLocked($))
     return why ? { deny: why } : next(e)
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: 'Telepathy couldn’t check its tool lock, so this call was refused to be safe.' },
-  )
+  })
 
   // The person's own words: Enter at the prompt, or their phone through Remote Control. Recorded before they go in,
   // so the turn they start is known as theirs.
@@ -292,7 +336,7 @@ export const register: Register = on => {
     const replyId = await read($, replying)
     const editId = await read($, editing)
     const locked = held.on || held.entering.length > 0
-    if (!list.length && !locked && status.state !== 'cut-off') return next(e)
+    if (!list.length && !locked && status.state !== 'cut-off' && status.why !== 'clock') return next(e)
 
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
@@ -393,6 +437,7 @@ export const register: Register = on => {
       // Who, what and when never shrink (a narrow window, a panel open beside it); the warnings give way first.
       const warn = [
         !n.verified && 'its proof didn’t check out: don’t trust it',
+        n.verified && n.new_device && 'new laptop',
         n.answer_error && 'not answered for you',
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
@@ -465,12 +510,17 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {locked && (
           <Text color="warning" wrap="truncate-end">
-            {'▌ ⏸ Tools are off: a teammate’s note is in this turn. Type your own message to turn them back on.'}
+            {'▌ ⏸ Tools are off: a teammate’s words are in this chat. Type your own message to turn them back on.'}
           </Text>
         )}
         {status.state === 'cut-off' && (
           <Text color="warning" wrap="truncate-end">
-            {'▌ ⚠ Telepathy: this laptop was cut off by your team’s owner. Notes no longer arrive here.'}
+            {'▌ ⚠ Telepathy: this laptop was cut off from the team. Notes no longer arrive here.'}
+          </Text>
+        )}
+        {status.state === 'offline' && status.why === 'clock' && (
+          <Text color="warning" wrap="truncate-end">
+            {'▌ ⚠ Telepathy: this laptop’s clock is off by more than a minute, so notes can’t arrive. Fix the clock, then reopen the chat.'}
           </Text>
         )}
         {list.slice(0, SHOWN).map(card)}
@@ -529,8 +579,10 @@ export const register: Register = on => {
             {`${n.verified ? '✦' : '⚠'}  ${cleanName(n.from_name)}`}
           </Text>
           <Text dimColor>{`${kindWord(n)} · sent ${sent}`}</Text>
-          {n.verified ? (
-            <Text dimColor>Proof checked: it came from their laptop.</Text>
+          {n.verified && n.new_device ? (
+            <Text color="warning">{`New laptop: signed by a laptop of theirs this one hasn’t seen before (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
+          ) : n.verified ? (
+            <Text dimColor>Proof checked: signed by a laptop of theirs this one already knew.</Text>
           ) : (
             <Text color="warning">Its proof didn’t check out: it may not be from them. Don’t act on it.</Text>
           )}

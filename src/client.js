@@ -28,17 +28,84 @@ function writePrivate(f, data) {
 }
 
 export class TelepathyError extends Error {
-  constructor(code, message) {
+  constructor(code, message, { retryAfter } = {}) {
     super(message);
     this.code = code;
+    if (retryAfter) this.retryAfter = retryAfter;
   }
 }
-/** Convex's errors carry {code, message} from the team's functions. */
+/** Convex's errors carry {code, message} from the team's functions (and how long to wait, for "slow down"). */
 const wrap = e => {
   const d = e?.data;
-  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message);
+  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter });
   return new TelepathyError('error', e?.message ?? String(e));
 };
+
+/** How long this laptop remembers a message it took, and how old a message may be when it first arrives. A message
+ * older than the team's default retention can't be a new one: it's refused as a replay. */
+export const SEEN_DAYS = 90;
+const SEEN_MS = SEEN_DAYS * 86_400_000;
+const FRESH_MS = SEEN_MS - 86_400_000;
+
+/**
+ * Every message this laptop took, by id, kept on disk (~/.telepathy/seen, one empty file per message, dated by when it
+ * was sent) so a message the team's project sends again, after a restart too, is refused as a replay. Shared by every
+ * chat and listener on the laptop. Pruned after 90 days; anything that old is refused anyway.
+ */
+export class Seen {
+  constructor(dir) {
+    this.dir = dir;
+  }
+  file(id) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new TelepathyError('bad-id', 'Not a message id');
+    return path.join(this.dir, id);
+  }
+  has(id) {
+    try {
+      return fs.existsSync(this.file(id));
+    } catch {
+      return true; // an id that can't be a file name is never handed on
+    }
+  }
+  add(id, sentAt = Date.now()) {
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    try {
+      fs.writeFileSync(this.file(id), '', { flag: 'wx', mode: 0o600 });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    const t = new Date(Math.min(Number(sentAt) || Date.now(), Date.now()));
+    try {
+      fs.utimesSync(this.file(id), t, t);
+    } catch {}
+  }
+  prune(now = Date.now()) {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.dir);
+    } catch {
+      return;
+    }
+    for (const n of names)
+      try {
+        if (fs.statSync(path.join(this.dir, n)).mtimeMs < now - SEEN_MS) fs.rmSync(path.join(this.dir, n), { force: true });
+      } catch {}
+  }
+}
+
+/**
+ * The keys this laptop pinned (~/.telepathy/pins.json): for each laptop id, whose it is (person_id), its key, when it
+ * was first seen and whether it's trusted. A teammate's first laptop is trusted on first sight; a laptop that shows up
+ * later for someone who already has one is a new laptop until the person says `telepathy trust`.
+ */
+export function readPins(dir) {
+  const raw = readJson(file(dir, 'pins.json'), {});
+  const pins = {};
+  for (const [id, p] of Object.entries(raw ?? {}))
+    if (typeof p === 'string') pins[id] = { key: p, person_id: null, trusted: true, first_seen: 0 };
+    else if (p && typeof p === 'object' && typeof p.key === 'string') pins[id] = p;
+  return pins;
+}
 
 /** Where a team's board page is served, if the team's project didn't say: Convex's cloud projects serve pages from
  * .convex.site; a local one from the port after its own. */
@@ -186,19 +253,52 @@ export class Client {
     return this.call('query', api.team.me);
   }
 
-  /** Everyone on the team, and each laptop's key, pinned the first time it's seen. */
+  /**
+   * Everyone on the team, and each laptop's key, pinned with its person the first time it's seen. A pin never changes
+   * after that: a key or a person the team's project swaps later fails the check on every message.
+   */
   async people() {
     const out = await this.call('query', api.team.people);
-    const pins = readJson(file(this.dir, 'pins.json'), {});
+    const had = fs.existsSync(file(this.dir, 'pins.json'));
+    const pins = readPins(this.dir);
     let changed = false;
-    for (const d of out.devices)
-      if (!pins[d.id]) {
-        pins[d.id] = d.public_key;
+    const now = Date.now();
+    for (const d of out.devices) {
+      const p = pins[d.id];
+      if (p && p.person_id === null && p.key === d.public_key) {
+        // A pin from before pins named their person: the key was already trusted, the person is taken now.
+        p.person_id = d.person_id;
         changed = true;
       }
+      if (p) continue;
+      // Trusted on first sight: every laptop the first time this laptop looks, this laptop's own, and a teammate's
+      // first laptop. Another laptop for someone who already has one is new until the person trusts it.
+      const known = Object.values(pins).some(x => x.person_id === d.person_id);
+      const trusted = !had || d.id === this.identity?.did || !known;
+      pins[d.id] = { person_id: d.person_id, key: d.public_key, first_seen: now, trusted };
+      changed = true;
+    }
     if (changed) writePrivate(file(this.dir, 'pins.json'), pins);
     this._people = out;
     return out;
+  }
+
+  /** Trusts pinned laptops: by pairing code, or every new laptop of a person. Returns what it trusted. */
+  async trust(who) {
+    await this.people().catch(() => {});
+    const pins = readPins(this.dir);
+    const w = String(who ?? '').trim();
+    let hits;
+    if (/^\d{3}-\d{3}$/.test(w)) hits = Object.entries(pins).filter(([, p]) => pairCodeOf(p.key) === w);
+    else {
+      const p = await this.findPerson(w);
+      hits = Object.entries(pins).filter(([, x]) => x.person_id === p.id && !x.trusted);
+    }
+    if (!hits.length) throw new TelepathyError('not-found', `No new laptop matches "${w}"`);
+    for (const [, p] of hits) p.trusted = true;
+    writePrivate(file(this.dir, 'pins.json'), pins);
+    const names = Object.fromEntries((this._people?.people ?? []).map(p => [p.id, p.name]));
+    return hits.map(([id, p]) => ({ id, person_id: p.person_id, person: names[p.person_id] ?? null, code: pairCodeOf(p.key) }));
   }
 
   /** Finds a teammate by id, full name or first name. Several matches: ask, never guess. */
@@ -212,7 +312,7 @@ export class Client {
 
   async send(to, text, { kind = 'note', replyTo = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
-    const m = { id: newId('m_'), from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
+    const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
     return this.call('mutation', api.messages.send, {
       mid: m.id,
@@ -225,60 +325,156 @@ export class Client {
     });
   }
 
-  /** Checks a message's own proof against the sender laptop's pinned key. A key that changed after it was
-   * pinned fails too: the team's project can't swap a laptop's key unseen. */
-  async verify(m) {
-    let pins = readJson(file(this.dir, 'pins.json'), {});
+  /**
+   * Checks a message's own proof against the key pinned for its sender's laptop, and that the laptop is pinned as that
+   * person's. A message arriving on the live line must be to this person too (`incoming`); one read from history must
+   * be to or from this person. Returns { ok, why?, newDevice, deviceCode }: newDevice when the laptop is a new one for
+   * someone who already had one, not yet trusted (`telepathy trust`).
+   */
+  async verify(m, { incoming = true } = {}) {
+    let pins = readPins(this.dir);
     if (!pins[m.from_device]) {
-      await this.people();
-      pins = readJson(file(this.dir, 'pins.json'), {});
+      await this.people().catch(() => {});
+      pins = readPins(this.dir);
     }
-    const key = pins[m.from_device];
-    return !!key && verifyText(key, messageText(m), m.sig);
+    const pin = pins[m.from_device];
+    const me = this.identity.pid;
+    if (!pin) return { ok: false, why: 'unknown-laptop' };
+    if (pin.person_id !== m.from) return { ok: false, why: 'not-their-laptop' };
+    if (incoming ? m.to !== me : m.to !== me && m.from !== me) return { ok: false, why: 'not-to-you' };
+    if (!verifyText(pin.key, messageText(m), m.sig)) return { ok: false, why: 'bad-proof' };
+    return { ok: true, newDevice: pin.trusted === false, deviceCode: pairCodeOf(pin.key) };
+  }
+
+  /** This laptop's record of the messages it took (see Seen). */
+  get seen() {
+    return (this._seen ??= new Seen(file(this.dir, 'seen')));
   }
 
   /**
-   * Opens the live line. Each message is checked before it's handed on, then acknowledged so it isn't sent
-   * again. A pass that ends is renewed; a laptop that's cut off stops for good (onClose(4003)). Returns stop().
+   * One message from the live line: refused as a replay if this laptop took it before (or it's too old to be new),
+   * else checked and handed on. `onMessage` must keep it (on disk) before it resolves: only then is it marked as taken
+   * here and acknowledged, so a chat that closes halfway gets it again.
    */
-  connect(onMessage, { onReady, onClose } = {}) {
+  async receive(m, onMessage) {
+    if (this.seen.has(m.id) || !(m.sent_at > Date.now() - FRESH_MS)) {
+      if (!this.seen.has(m.id)) this.refused(m, 'too-old');
+      await this.call('mutation', api.messages.ack, { id: m.id }).catch(() => {});
+      return;
+    }
+    const v = await this.verify(m);
+    await onMessage({
+      ...m,
+      verified: v.ok,
+      ...(v.ok ? {} : { proof_problem: v.why }),
+      ...(v.newDevice ? { new_device: true, device_code: v.deviceCode } : {}),
+    });
+    this.seen.add(m.id, m.sent_at);
+    await this.call('mutation', api.messages.ack, { id: m.id }).catch(() => {});
+  }
+
+  refused(m, why) {
+    try {
+      fs.appendFileSync(file(this.dir, 'refused.jsonl'), JSON.stringify({ at: Date.now(), id: m.id, from: m.from, why }) + '\n', { mode: 0o600 });
+    } catch {}
+  }
+
+  /** Claims the answering of a question for this laptop: true for exactly one of a person's laptops. */
+  async claimAnswer(id) {
+    const r = await this.call('mutation', api.messages.claimAnswer, { id });
+    return !!r?.ok;
+  }
+
+  /**
+   * Opens the live line. Messages are taken one at a time, oldest first (see receive): checked, kept by onMessage, then
+   * acknowledged, so this laptop's place only moves past a message once it's safe. A pass that ends is renewed. When
+   * signing in fails, it tries again after 2 seconds, then 4, 8 ... up to a minute (or as long as the team's project
+   * says to wait). It stops for good when the laptop is cut off (onClose(4003)) or its clock is off or its key no
+   * longer matches (onClose('clock' | 'bad-key')): trying again wouldn't help. Returns stop().
+   */
+  connect(onMessage, { onReady, onClose, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
-    const seen = new Set();
+    let wait = minWait;
+    let timer = null;
+    let signedInAt = 0;
+    const handled = new Set();
+    let latest = null;
+    let draining = false;
+    let again = false;
+    const later = ms => {
+      clearTimeout(timer);
+      timer = setTimeout(() => !stopped && subscribe(), ms);
+      timer.unref?.();
+    };
+    const backoff = (min = 0) => {
+      const ms = Math.max(wait, min);
+      wait = Math.min(wait * 2, maxWait);
+      return ms;
+    };
+    const drain = async () => {
+      if (draining) return void (again = true);
+      draining = true;
+      try {
+        do {
+          again = false;
+          for (const m of latest ?? []) {
+            if (stopped) return;
+            if (handled.has(m.id)) continue;
+            try {
+              await this.receive(m, onMessage);
+              handled.add(m.id);
+            } catch {
+              // Not kept (a full disk, say): nothing after it is taken either, and it's tried again shortly.
+              clearTimeout(timer);
+              timer = setTimeout(() => !stopped && drain(), backoff());
+              timer.unref?.();
+              return;
+            }
+          }
+        } while (again && !stopped);
+      } finally {
+        draining = false;
+      }
+    };
     const subscribe = async () => {
       try {
-        if (!this.pass) await this.signIn();
+        if (!this.pass) {
+          await this.signIn();
+          signedInAt = Date.now();
+        }
       } catch (e) {
         if (['cut-off', 'pending', 'no-device'].includes(e.code)) {
           stopped = true;
-          onClose?.(4003);
-        } else setTimeout(() => !stopped && subscribe(), 2000);
-        return;
+          return onClose?.(4003);
+        }
+        if (e.code === 'stale' || e.code === 'bad-proof') {
+          stopped = true;
+          return onClose?.(e.code === 'stale' ? 'clock' : 'bad-key');
+        }
+        return later(backoff(e.retryAfter ?? 0));
       }
       let first = true;
-      const sub = this.convex.onUpdate(api.messages.pending, { pass: this.pass }, async res => {
+      const sub = this.convex.onUpdate(api.messages.pending, { pass: this.pass }, res => {
         if (stopped) return;
         if (res.status === 'no-pass') {
           unsubscribe?.();
           this.pass = null;
-          return subscribe();
+          // A pass refused right after it was made won't do better at once: wait before signing in again.
+          return Date.now() - signedInAt < 10_000 ? later(backoff()) : subscribe();
         }
         if (res.status !== 'ok') {
           stopped = true;
           unsubscribe?.();
           return onClose?.(4003);
         }
+        wait = minWait;
         if (first) {
           first = false;
           onReady?.();
         }
-        for (const m of res.messages) {
-          if (seen.has(m.id)) continue;
-          seen.add(m.id);
-          const verified = await this.verify(m);
-          await onMessage({ ...m, verified });
-          await this.call('mutation', api.messages.ack, { id: m.id }).catch(() => seen.delete(m.id));
-        }
+        latest = res.messages;
+        void drain();
       });
       // Convex's own unsubscribe fails if called twice: a line can be closed by a cut-off and again by stop().
       let done = false;
@@ -289,9 +485,11 @@ export class Client {
         }
       };
     };
+    this.seen.prune();
     subscribe();
     return () => {
       stopped = true;
+      clearTimeout(timer);
       unsubscribe?.();
     };
   }

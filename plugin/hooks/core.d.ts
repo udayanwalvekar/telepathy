@@ -3,12 +3,17 @@ import type { CardNote, Lock } from '../types'
 export function clean(input: unknown): { text: string; removed: number }
 export function cleanName(name: unknown): string
 export function noteMarker(id: string): string
-export function frameNote(note: Pick<CardNote, 'id' | 'from_name' | 'kind' | 'text' | 'reply_to' | 'sent_at' | 'verified'>): string
+export function frameNote(note: Pick<CardNote, 'id' | 'from_name' | 'kind' | 'text' | 'reply_to' | 'sent_at' | 'verified' | 'new_device'>): string
 export const LOCK0: Lock
 export const DENIED: string
+export const WORDS_IN_SUBAGENT: string
+export function readsWords(command: unknown): boolean
+export function lockWords(s: Lock): Lock
+export function lockOnError(entered: boolean): string | null
 export function lockAsk(s: Lock, id: string, opts?: { busy?: boolean }): Lock
 export function lockEntered(s: Lock, id: string): Lock
 export function lockFailed(s: Lock, id: string): Lock
+export function handedOver(r: unknown): boolean
 export function lockPersonPrompt(s: Lock, text: string): Lock
 export function lockTurnStart(s: Lock, e: { text?: string; agentId?: string }): Lock
 export function lockClear(): Lock

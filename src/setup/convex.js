@@ -272,7 +272,24 @@ function isOurLogin(pid) {
   return r.status === 0 && /convex/.test(r.stdout) && /\blogin\b/.test(r.stdout);
 }
 
-/** Convex's terms and anything else Convex asks a new account to accept. The person accepts them, not us. */
+/**
+ * Once the deploy key is saved, Telepathy has no use for the account-wide Convex login: it's taken back from Convex
+ * (deleted there, best effort) and its file deleted here, so nothing on this laptop can reach the owner's other Convex
+ * projects through Telepathy's folder. Setup signs in again only if it ever needs to make another key.
+ */
+export async function forgetLogin(home, token = loginToken(home)) {
+  if (token)
+    await call(api(), '/v1/delete_personal_access_token', { method: 'POST', token, body: { id: token } }).catch(() => {});
+  fs.rmSync(path.join(convexHome(home), '.convex'), { recursive: true, force: true });
+  fs.rmSync(loginState(home), { force: true });
+}
+
+/**
+ * Convex's terms and anything else Convex asks a new account to accept. The person accepts them, not us. (Convex's own
+ * `convex login` asks too, but only in a terminal: with none, as here, it saves the login first and then stops at that
+ * question, so the login is there and this asks it instead. Read from convex 1.52.0's login.js: performLogin saves the
+ * token, then optins() prompts, and promptYesNo without a terminal crashes.)
+ */
 export async function optIns(token) {
   const out = await call(api(), '/api/check_opt_ins', { method: 'POST', token });
   return out?.optInsToAccept ?? [];
@@ -313,7 +330,9 @@ export async function createProject(token, teamId, name, region) {
   };
 }
 
-const DEPLOY_ACTIONS = [
+/** What the owner's deploy key may do: deploy Telepathy, read and set the project's settings, and run Telepathy's own
+ * internal functions (the first invite, the team's name). Not the data, backups, logs or anything of the account. */
+export const DEPLOY_ACTIONS = [
   'deployment:deploy',
   'deployment:env:view',
   'deployment:env:write',

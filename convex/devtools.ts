@@ -1,10 +1,10 @@
 // For Telepathy's own tests: wipes the board and makes a fresh owner invite. Only an admin key can call it,
 // and only on a deployment where TELEPATHY_ALLOW_RESET is set to 1. A team's real project never sets it.
 import { v } from 'convex/values';
-import { internalMutation } from './_generated/server';
+import { internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -16,13 +16,47 @@ export const reset = internalMutation({
   },
 });
 
-/** Tests change a stored message to prove the receiving laptop catches it. */
+/** Tests change a stored message (its words, or who it says sent it) to prove the receiving laptop catches it. */
 export const tamper = internalMutation({
-  args: { mid: v.string(), text: v.string() },
-  handler: async (ctx, { mid, text }) => {
+  args: { mid: v.string(), text: v.optional(v.string()), from: v.optional(v.string()) },
+  handler: async (ctx, { mid, text, from }) => {
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', mid)).unique();
-    if (m) await ctx.db.patch('messages', m._id, { text });
+    if (m) await ctx.db.patch('messages', m._id, { ...(text !== undefined ? { text } : {}), ...(from !== undefined ? { from } : {}) });
+  },
+});
+
+/** Tests play a project that sends a laptop old messages again: its place goes back. */
+export const rewind = internalMutation({
+  args: { did: v.string(), cursor: v.number() },
+  handler: async (ctx, { did, cursor }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', did)).unique();
+    if (d) await ctx.db.patch('devices', d._id, { cursor });
+  },
+});
+
+/** Tests play a scheduled delete that runs late: a laptop's passes are past their time but still there. */
+export const overdue = internalMutation({
+  args: { did: v.string() },
+  handler: async (ctx, { did }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', did)).take(100))
+      await ctx.db.patch('sessions', s._id, { expiresAt: Date.now() - 1000 });
+  },
+});
+
+/** Tests look at a few rows: a counter, a conversation's row, how many log rows and invites there are. */
+export const peek = internalQuery({
+  args: { limitKey: v.optional(v.string()), thread: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    return {
+      limit: a.limitKey ? await ctx.db.query('limits').withIndex('by_key', q => q.eq('key', a.limitKey!)).unique() : null,
+      thread: a.thread ? await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', a.thread!)).unique() : null,
+      log: (await ctx.db.query('log').take(10_000)).length,
+      invites: (await ctx.db.query('invites').take(10_000)).length,
+    };
   },
 });
 
