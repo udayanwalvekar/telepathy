@@ -34,8 +34,8 @@ import { displayNames, runLine } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS, Guard, makeTools } from '../src/reader.js';
 import { scrub } from '../src/scrub.js';
-import { installClaudeAddon, installCodexSkill, isOfficial, npmInstallArgs, npxLine } from '../src/setup/install.js';
-import { okAddress, parseInvite } from '../src/setup/join.js';
+import { installClaudeAddon, installCodexSkill, installCommand, isOfficial, npmInstallArgs, npxLine } from '../src/setup/install.js';
+import { nextSteps, okAddress, parseInvite } from '../src/setup/join.js';
 import { admin, freshTeam, tmpHome, waitFor } from './convex-helpers.js';
 import { ROOT } from './sandbox.js';
 
@@ -132,6 +132,31 @@ describe('step 6, 1: only the official Telepathy is ever named to a teammate', (
       if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = saved.CODEX_HOME;
     }
+  });
+
+  it('a line added to the shell’s profile is said before the file changes; Codex users aren’t told to restart Claude Code', () => {
+    const home = tmp();
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH, SHELL: process.env.SHELL };
+    process.env.HOME = home;
+    process.env.PATH = '/usr/bin:/bin';
+    process.env.SHELL = '/bin/zsh';
+    let heard = null;
+    try {
+      const r = installCommand(path.join(home, '.telepathy'), ROOT, {
+        onProfile: ({ profile, line }) => (heard = { profile, line, before: fs.existsSync(profile) ? fs.readFileSync(profile, 'utf8') : '' }),
+      });
+      assert.equal(heard?.profile, path.join(home, '.zshrc'));
+      assert.doesNotMatch(heard.before, /Telepathy/, 'said before it was written');
+      assert.match(fs.readFileSync(heard.profile, 'utf8'), /# Telepathy/);
+      assert.equal(r.added, heard.line);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    const codexOnly = nextSteps({ claude_addon: false, codex_skill: true, profile: '/h/.zshrc', profile_line: 'export PATH=x' });
+    assert.ok(!codexOnly.some(l => /Claude Code/.test(l)), codexOnly.join('\n'));
+    assert.ok(codexOnly.some(l => /In Codex/.test(l)) && codexOnly.some(l => /One line was added to/.test(l)));
+    assert.ok(nextSteps({ claude_addon: true }).some(l => /Restart Claude Code once/.test(l)));
   });
 
   it('the team’s project refuses to name a folder or any other package on its invite page', async () => {
