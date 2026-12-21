@@ -23,5 +23,6 @@ export function openBackend(home = homeDir()) {
       c.connect(onMessage, { onReady, onClose: code => onClose?.({ cutOff: code === 4003 }) }),
     send: (to, text, opts) => c.send(to, text, opts),
     people: () => c.people(),
+    close: () => c.close(),
   };
 }

@@ -10,7 +10,7 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --no-warnings --test test/*.test.js"
+    "test": "node --no-warnings --test --test-concurrency=1 --test-force-exit test/*.test.js"
   },
   "license": "MIT",
   "author": "Udayan Walvekar",

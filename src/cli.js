@@ -2,7 +2,6 @@
 // telepathy: plain commands for now. The Claude Code-style first run and the install line come in step 7.
 process.removeAllListeners('warning'); // Node's built-in SQLite says it's experimental on every start
 import fs from 'node:fs';
-import path from 'node:path';
 import { Client, homeDir } from './client.js';
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -18,30 +17,20 @@ const fail = msg => {
 
 const HELP = `telepathy: your team's AI agents talk to each other live.
 
-  telepathy serve [--port 7777] [--host 0.0.0.0] [--data ./telepathy.db]   run your team's server
-  telepathy join <server> <invite> [--name "Your name"]                      join a team from this laptop
-  telepathy invite <name> [--role member|admin|guest] [--group Product]       invite someone (owner or admin)
-  telepathy invite --laptop                                                   add another laptop of yours
+  telepathy join <board address> <invite> [--name "Your name"]               join a team from this laptop
   telepathy send <who> <text> [--kind note|question|task|result]             send a note
   telepathy listen                                                            print notes as they arrive
-  telepathy line                                                              the live line for one Claude Code chat (the add-on starts it)
-  telepathy people | devices | whoami | rules
-  telepathy approve <laptop id> | remove <laptop id>                         approve or cut off a laptop
-  telepathy rules set <file.json>                                             change the team's rules`;
+  telepathy invite <name> [--role member|admin|guest] [--group Product]       invite someone (owner or admin)
+  telepathy invite --laptop                                                   add another laptop of yours
+  telepathy invite --agent <name>                                             add an agent of yours
+  telepathy people | devices | whoami | settings
+  telepathy approve <laptop id> | remove <laptop id> | remove-person <id>     approve or cut off
+  telepathy rules <file.json> | guidelines <file.txt> | goals <goal> ...      change the team's rules (owner or admin)
+  telepathy line                                                              the live line for one Claude Code chat (the add-on starts it)`;
 
 async function main() {
-  if (cmd === 'serve') {
-    const { createServer } = await import('./server/app.js');
-    const dbFile = path.resolve(flag('data') ?? 'telepathy.db');
-    const srv = createServer({ dbFile });
-    const port = await srv.listen(Number(flag('port') ?? 7777), flag('host') ?? '127.0.0.1');
-    say(`Telepathy server on port ${port}. Data: ${dbFile}`);
-    const invite = srv.ownerInvite();
-    if (invite) say(`\nYou're the owner. Join from your laptop with:\n  telepathy join http://<this machine>:${port} ${invite}\n(one use, 7 days)`);
-    return;
-  }
   if (cmd === 'line') {
-    // A lost server or a bad note never ends a chat's line: it reconnects by itself.
+    // A lost board or a bad note never ends a chat's line: it reconnects by itself.
     process.on('unhandledRejection', e => console.error(e?.message ?? e));
     const { runLine } = await import('./line.js');
     runLine();
@@ -49,66 +38,73 @@ async function main() {
   }
   const c = new Client();
   if (cmd === 'join') {
-    const [server, invite] = args;
-    if (!server || !invite) fail('Usage: telepathy join <server> <invite> [--name "Your name"]');
-    const out = await c.join(server, invite, { name: flag('name') });
-    say(
-      out.device.status === 'active'
-        ? `Joined as ${out.person.name}. Keys for this laptop are in ${homeDir()}.`
-        : `This laptop waits for the owner's approval. Its id: ${out.device.id}`,
-    );
-    return;
+    const [url, invite] = args;
+    if (!url || !invite) fail('Usage: telepathy join <board address> <invite> [--name "Your name"]');
+    const out = await c.join(url, invite, { name: flag('name') });
+    say(out.status === 'active' ? `Joined as ${out.person.name}. This laptop's key is in ${homeDir()}.` : `This laptop waits for the owner's approval. Its id: ${c.identity.did}`);
+    return c.close();
   }
-  if (!c.joined) fail('This laptop hasn’t joined a team. Run: telepathy join <server> <invite>');
-  switch (cmd) {
-    case 'whoami': {
-      const { person, device } = await c.request('GET', '/me');
-      return say(`${person.name} (${person.role}${person.group ? `, ${person.group}` : ''}) on ${device.label || device.id}`);
-    }
-    case 'people': {
-      const { people } = await c.people();
-      return people.forEach(p => say(`${p.name}  ${p.role}${p.group ? `  ${p.group}` : ''}`));
-    }
-    case 'devices': {
-      const { devices } = await c.request('GET', '/devices');
-      return devices.forEach(d => say(`${d.id}  ${d.person}  ${d.label ?? ''}  ${d.status}`));
-    }
-    case 'invite': {
-      const body = args[0] === '--laptop' ? { kind: 'laptop' } : { name: args[0], role: flag('role'), group: flag('group') };
-      const { invite } = await c.request('POST', '/invites', body);
-      return say(`Invite (one use, 7 days): ${invite}\nThey run: telepathy join ${c.identity.server} ${invite}`);
-    }
-    case 'approve':
-      await c.request('POST', '/devices/approve', { id: args[0] });
-      return say('Approved.');
-    case 'remove':
-      await c.request('POST', '/devices/remove', { id: args[0] });
-      return say('Cut off. That laptop can no longer send or receive.');
-    case 'rules': {
-      if (args[0] === 'set') {
-        const rules = JSON.parse(fs.readFileSync(args[1], 'utf8'));
-        await c.request('PUT', '/rules', { rules });
-        return say('Rules saved.');
+  if (!c.joined) fail('This laptop hasn’t joined a team. Run: telepathy join <board address> <invite>');
+  try {
+    switch (cmd) {
+      case 'whoami': {
+        const { person, device } = await c.me();
+        return say(`${person.name} (${person.role}${person.group ? `, ${person.group}` : ''}) on ${device.label || device.id}`);
       }
-      return say(JSON.stringify((await c.request('GET', '/rules')).rules, null, 2));
+      case 'people': {
+        const { people } = await c.people();
+        return people.forEach(p => say(`${p.name}  ${p.role}${p.group ? `  ${p.group}` : ''}${p.agent_of ? '  (agent)' : ''}`));
+      }
+      case 'devices': {
+        const { devices } = await c.devices();
+        return devices.forEach(d => say(`${d.id}  ${d.person}  ${d.label ?? ''}  ${d.status}`));
+      }
+      case 'invite': {
+        const opts =
+          args[0] === '--laptop' ? { kind: 'laptop' } : args[0] === '--agent' ? { kind: 'agent', name: args[1] } : { name: args[0], role: flag('role'), group: flag('group') };
+        const code = await c.invite(opts);
+        return say(`Invite (one use, 7 days): ${code}\nThey run: telepathy join ${c.identity.url} ${code}`);
+      }
+      case 'approve':
+        await c.approve(args[0]);
+        return say('Approved.');
+      case 'remove':
+        await c.removeDevice(args[0]);
+        return say('Cut off. That laptop can no longer send or receive.');
+      case 'remove-person':
+        await c.removePerson(args[0]);
+        return say('Removed. Every laptop and agent of theirs is cut off.');
+      case 'settings':
+        return say(JSON.stringify(await c.settings(), null, 2));
+      case 'rules':
+        await c.setSettings({ rules: JSON.parse(fs.readFileSync(args[0], 'utf8')) });
+        return say('Rules saved.');
+      case 'guidelines':
+        await c.setSettings({ guidelines: fs.readFileSync(args[0], 'utf8') });
+        return say('Guidelines saved.');
+      case 'goals':
+        await c.setSettings({ goals: args });
+        return say('Goals saved.');
+      case 'send': {
+        const [who, ...words] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--kind');
+        if (!who || !words.length) fail('Usage: telepathy send <who> <text>');
+        const m = await c.send(who, words.join(' '), { kind: flag('kind') ?? 'note' });
+        return say(`Sent (${m.kind}).`);
+      }
+      case 'listen': {
+        const { people } = await c.people();
+        const name = id => people.find(p => p.id === id)?.name ?? 'someone';
+        say('Listening. Ctrl-C to stop.');
+        c.connect(m => say(`\n${m.verified ? '✓' : '⚠ proof doesn’t match, treat with care:'} ${name(m.from)} · ${m.kind}\n${m.text}`), {
+          onClose: () => fail('This laptop has been cut off from the team.'),
+        });
+        return;
+      }
+      default:
+        say(HELP);
     }
-    case 'send': {
-      const [who, ...words] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--kind');
-      if (!who || !words.length) fail('Usage: telepathy send <who> <text>');
-      const m = await c.send(who, words.join(' '), { kind: flag('kind') ?? 'note' });
-      return say(`Sent (${m.kind}).`);
-    }
-    case 'listen': {
-      const { people } = await c.people();
-      const name = id => people.find(p => p.id === id)?.name ?? 'someone';
-      say('Listening. Ctrl-C to stop.');
-      c.connect(m =>
-        say(`\n${m.verified ? '✓' : '⚠ proof doesn’t match, treat with care:'} ${name(m.from)} · ${m.kind}\n${m.text}`),
-      );
-      return;
-    }
-    default:
-      say(HELP);
+  } finally {
+    if (cmd !== 'listen') await c.close();
   }
 }
 

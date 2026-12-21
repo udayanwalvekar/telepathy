@@ -10,6 +10,7 @@
 
 import type * as auth from "../auth.js";
 import type * as crons from "../crons.js";
+import type * as devtools from "../devtools.js";
 import type * as lib from "../lib.js";
 import type * as messages from "../messages.js";
 import type * as rules from "../rules.js";
@@ -24,6 +25,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   crons: typeof crons;
+  devtools: typeof devtools;
   lib: typeof lib;
   messages: typeof messages;
   rules: typeof rules;

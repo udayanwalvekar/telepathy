@@ -1,0 +1,55 @@
+// Tests run against a real Convex project: the local one `npx convex dev` keeps for this folder
+// (CONVEX_AGENT_MODE=anonymous), or any deployment named in TELEPATHY_TEST_URL + TELEPATHY_TEST_ADMIN_KEY.
+// Its TELEPATHY_ALLOW_RESET must be 1: each run wipes the board first.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ConvexHttpClient } from 'convex/browser';
+import { anyApi } from 'convex/server';
+import { sha256 } from '../src/crypto.js';
+import { Client, newInviteCode } from '../src/client.js';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+export function testDeployment() {
+  if (process.env.TELEPATHY_TEST_URL) return { url: process.env.TELEPATHY_TEST_URL, adminKey: process.env.TELEPATHY_TEST_ADMIN_KEY };
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, '.convex/local/default/config.json'), 'utf8'));
+  return { url: `http://127.0.0.1:${cfg.ports.cloud}`, adminKey: cfg.adminKey };
+}
+
+export const tmpHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-test-'));
+
+export function admin() {
+  const { url, adminKey } = testDeployment();
+  const c = new ConvexHttpClient(url);
+  c.setAdminAuth(adminKey);
+  return c;
+}
+
+/** A fresh board with its owner joined. Returns the owner's client and a helper to add people. */
+export async function freshTeam() {
+  const { url } = testDeployment();
+  const code = newInviteCode();
+  await admin().mutation(anyApi.devtools.reset, { ownerInviteHash: sha256(code) });
+  const homes = [];
+  const owner = new Client((homes.push(tmpHome()), homes.at(-1)));
+  await owner.join(url, code, { name: 'Udayan' });
+  const add = async (name, extra = {}) => {
+    const c = new Client((homes.push(tmpHome()), homes.at(-1)));
+    await c.join(url, await owner.invite({ name, ...extra }));
+    return c;
+  };
+  const cleanup = async clients => {
+    for (const c of clients) await c.close();
+    for (const h of homes) fs.rmSync(h, { recursive: true, force: true });
+  };
+  return { url, owner, add, homes, cleanup };
+}
+
+export const waitFor = async (ok, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!(await ok())) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise(r => setTimeout(r, 15));
+  }
+};

@@ -30,7 +30,7 @@ import {
 import { Inbox } from '../src/inbox.js';
 import { runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
-import { createServer } from '../src/server/app.js';
+import { freshTeam } from './convex-helpers.js';
 import { Client } from '../src/client.js';
 
 const made = [];
@@ -377,19 +377,15 @@ describe('step 2: each chat’s helper, through the one backend door', () => {
   });
 });
 
-describe('step 2: end to end on a real server, two open chats', () => {
-  let srv, url, owner, anmolHome;
+describe('step 2: end to end on a real board (Convex), two open chats', () => {
+  let team, owner, anmolHome, anmol;
   before(async () => {
-    srv = createServer();
-    const invite = srv.ownerInvite();
-    url = `http://127.0.0.1:${await srv.listen(0)}`;
-    owner = new Client(tmp());
-    await owner.join(url, invite, { name: 'Udayan' });
-    anmolHome = tmp();
-    const { invite: inv } = await owner.request('POST', '/invites', { name: 'Anmol' });
-    await new Client(anmolHome).join(url, inv);
+    team = await freshTeam();
+    owner = team.owner;
+    anmol = await team.add('Anmol');
+    anmolHome = anmol.dir;
   });
-  after(() => srv.close());
+  after(() => team.cleanup([owner, anmol]));
 
   it('both of Anmol’s chats show the note, one takes it, the other drops it, and the reply reaches Udayan', async () => {
     const one = chat(anmolHome, 'chat-1');
@@ -418,12 +414,12 @@ describe('step 2: end to end on a real server, two open chats', () => {
 
   it('the backend door reports a laptop the team cut off', async () => {
     const b = openBackend(anmolHome);
-    const { devices } = await owner.request('GET', '/devices');
+    const { devices } = await owner.devices();
     const closes = [];
     let ready = false;
     closers.push(b.connect(() => {}, { onReady: () => (ready = true), onClose: x => closes.push(x) }));
     await waitFor(() => ready);
-    await owner.request('POST', '/devices/remove', { id: devices.find(d => d.person === 'Anmol').id });
+    await owner.removeDevice(devices.find(d => d.person === 'Anmol').id);
     await waitFor(() => closes.length > 0);
     assert.deepEqual(closes[0], { cutOff: true });
   });

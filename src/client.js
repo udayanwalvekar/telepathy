@@ -197,7 +197,7 @@ export class Client {
         return;
       }
       let first = true;
-      unsubscribe = this.convex.onUpdate(api.messages.pending, { pass: this.pass }, async res => {
+      const sub = this.convex.onUpdate(api.messages.pending, { pass: this.pass }, async res => {
         if (stopped) return;
         if (res.status === 'no-pass') {
           unsubscribe?.();
@@ -221,6 +221,14 @@ export class Client {
           await this.call('mutation', api.messages.ack, { id: m.id }).catch(() => seen.delete(m.id));
         }
       });
+      // Convex's own unsubscribe fails if called twice: a line can be closed by a cut-off and again by stop().
+      let done = false;
+      unsubscribe = () => {
+        if (!done) {
+          done = true;
+          sub();
+        }
+      };
     };
     subscribe();
     return () => {
