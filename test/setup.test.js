@@ -12,8 +12,9 @@ import { ROOT, allFiles, person } from './sandbox.js';
 import { waitFor } from './convex-helpers.js';
 
 const skip = !backendBinary() && 'no Convex backend binary cached';
-// What teammates are told to install: the official repo at a commit (the owner runs a copy of the repo here).
-const TEAM_SOURCE = 'github:udayanwalvekar/telepathy#0123456789abcdef0123456789abcdef01234567';
+// What teammates are told to install (the owner runs a copy of the repo here): an official shape, at a version no
+// laptop here has. A teammate's join must install its own copy whatever this says.
+const TEAM_SOURCE = '@udayanwalvekar/telepathy@9.9.9';
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 describe('step 5: setup by an agent, and invites with pairing codes', { skip }, () => {
