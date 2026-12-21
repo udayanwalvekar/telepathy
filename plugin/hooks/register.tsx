@@ -91,9 +91,11 @@ async function handle($: $, raw: string) {
 async function startLine($: $) {
   const root = $.plugin.root
   const inRepo = `${root}/../src/cli.js`
+  // In a copy of the repo (or the copy setup installed), its own command; otherwise the one setup put in
+  // ~/.telepathy/bin (it pins the node that ran setup), then whatever `telepathy` is on the PATH.
   const argv = (await $.fs.exists(inRepo))
     ? ['/usr/bin/env', 'node', '--no-warnings', inRepo, 'line']
-    : ['/usr/bin/env', 'telepathy', 'line']
+    : ['/bin/sh', '-c', 'b="${TELEPATHY_HOME:-$HOME/.telepathy}/bin/telepathy"; [ -x "$b" ] || b=telepathy; exec "$b" line']
   let token
   try {
     ;({ token } = await $.process.open({ argv }))

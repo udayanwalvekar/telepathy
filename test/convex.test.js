@@ -63,11 +63,11 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     const nonce = randomBytes(16).toString('hex');
     const args = { did: anmol.identity.did, passHash, time, nonce };
     const sig = signText(anmol.identity.privateKey, signInText(args));
-    await c.mutation(anyApi.auth.signIn, { ...args, sig });
-    await assert.rejects(c.mutation(anyApi.auth.signIn, { ...args, sig }), e => e.data?.code === 'replay');
+    await c.action(anyApi.auth.signIn, { ...args, sig });
+    await assert.rejects(c.action(anyApi.auth.signIn, { ...args, sig }), e => e.data?.code === 'replay');
     const forged = signText(guest.identity.privateKey, signInText({ ...args, nonce: randomBytes(16).toString('hex') }));
     await assert.rejects(
-      c.mutation(anyApi.auth.signIn, { ...args, nonce: randomBytes(16).toString('hex'), sig: forged }),
+      c.action(anyApi.auth.signIn, { ...args, nonce: randomBytes(16).toString('hex'), sig: forged }),
       e => e.data?.code === 'bad-proof',
     );
   });

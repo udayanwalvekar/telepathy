@@ -1,0 +1,126 @@
+// The small parts of setup and join, each on its own: reading an invite out of whatever was pasted, the region from a
+// time zone, Convex's own sign-in words, the starting points' rules, the terminal keys, and the version kept in step.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { checkRules, refusal } from '../convex/rules.ts';
+import { TELEPATHY_VERSION, okInstall } from '../convex/version.ts';
+import { expiresMs, parseLogin, siteOf } from '../src/setup/convex.js';
+import { parseInvite } from '../src/setup/join.js';
+import { regionFor } from '../src/setup/region.js';
+import { STARTING_POINTS, USES, settingsFor } from '../src/setup/starting-points.js';
+import { cutAnsi, keys } from '../src/setup/ui.js';
+import { parsePeople } from '../src/setup/owner.js';
+import { ROOT } from './sandbox.js';
+
+describe('setup and join, part by part', () => {
+  it('finds the invite in the whole line, the bare link, or the link in quotes', () => {
+    const link = 'https://happy-otter-123.convex.site/join#tp_0123456789abcdef0123456789abcdef';
+    for (const pasted of [`Join my team on Telepathy: ${link}`, link, `"${link}"`, `join '${link}' please`])
+      assert.deepEqual(parseInvite(pasted), {
+        site: 'https://happy-otter-123.convex.site',
+        code: 'tp_0123456789abcdef0123456789abcdef',
+        link,
+      });
+    assert.equal(parseInvite('https://happy-otter-123.convex.site/join'), null, 'no code, no invite');
+    assert.equal(parseInvite('https://x.convex.site/join#tp_short'), null);
+  });
+
+  it('picks the nearest Convex region from the time zone, and India goes to Europe', () => {
+    const r = tz => regionFor(tz).region;
+    assert.equal(r('Asia/Kolkata'), 'aws-eu-west-1');
+    assert.equal(r('Asia/Dubai'), 'aws-eu-west-1');
+    assert.equal(r('Europe/Berlin'), 'aws-eu-west-1');
+    assert.equal(r('Africa/Lagos'), 'aws-eu-west-1');
+    assert.equal(r('America/New_York'), 'aws-us-east-1');
+    assert.equal(r('America/Los_Angeles'), 'aws-us-east-1');
+    assert.equal(r('America/Toronto'), 'aws-ca-central-1');
+    assert.equal(r('America/Vancouver'), 'aws-ca-central-1');
+    assert.equal(r('Australia/Sydney'), 'aws-ap-southeast-2');
+    assert.equal(r('Asia/Singapore'), 'aws-ap-southeast-2');
+    assert.equal(r('Asia/Tokyo'), 'aws-ap-southeast-2');
+    assert.equal(r('Pacific/Auckland'), 'aws-ap-southeast-2');
+    assert.equal(r('UTC'), 'aws-us-east-1');
+    assert.equal(regionFor('Asia/Kolkata').name, 'Europe (Ireland)');
+  });
+
+  it('reads Convex’s own sign-in words (captured from the real `convex login`, 22 Dec 2026)', () => {
+    const real =
+      'Visit https://auth.convex.dev/device?user_code=ZGDW-BHWQ to finish logging in.\n' +
+      'You should see the following code which expires in 299 seconds: ZGDW-BHWQ\n';
+    assert.deepEqual(parseLogin(real), {
+      url: 'https://auth.convex.dev/device?user_code=ZGDW-BHWQ',
+      code: 'ZGDW-BHWQ',
+      expires: '299 seconds',
+    });
+    assert.equal(expiresMs('299 seconds'), 299_000);
+    assert.equal(expiresMs('15 minutes'), 900_000);
+    assert.equal(parseLogin('Welcome to developing with Convex'), null);
+  });
+
+  it('a cloud deployment’s pages are at .convex.site; a server of your own, next door', () => {
+    assert.equal(siteOf({ url: 'https://happy-otter-123.convex.cloud' }), 'https://happy-otter-123.convex.site');
+    assert.equal(siteOf({ url: 'http://127.0.0.1:3250' }), 'http://127.0.0.1:3251');
+    assert.equal(
+      siteOf({ url: 'https://api.example.com', site: 'https://board.example.com' }),
+      'https://board.example.com',
+    );
+  });
+
+  it('every starting point’s rules pass the team project’s own check, and say what they do', () => {
+    const P = (pid, group) => ({ pid, name: pid, role: 'member', group });
+    for (const use of USES) {
+      const s = settingsFor(use, { tasks: 'group', guideline: 'Be brief.' });
+      assert.equal(checkRules(s.rules), null, use);
+      assert.ok(s.plain.length >= 2, use);
+    }
+    // Content teams: no tasks at all. Software: tasks only within a group. Solo: tasks between your own machines.
+    assert.match(refusal(settingsFor('content').rules, P('a', 'X'), P('b', 'X'), 'task'), /don't let/);
+    assert.equal(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'X'), 'task'), null);
+    assert.match(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'Y'), 'task'), /don't let/);
+    assert.equal(refusal(settingsFor('solo').rules, P('a'), P('b'), 'task'), null);
+    assert.match(refusal(settingsFor('other', { tasks: 'none' }).rules, P('a'), P('b'), 'task'), /don't let/);
+    assert.equal(STARTING_POINTS.software.label, 'A team that builds software');
+  });
+
+  it('reads the names in “who’s on it”', () => {
+    assert.deepEqual(parsePeople('Anmol, Pranav and Meera'), ['Anmol', 'Pranav', 'Meera']);
+    assert.deepEqual(parsePeople('none'), []);
+    assert.deepEqual(parsePeople(''), []);
+    assert.deepEqual(parsePeople('Anmol;  Pranav Shah\nGita'), ['Anmol', 'Pranav Shah', 'Gita']);
+  });
+
+  it('the invite page names only an install source a shell reads as one word', () => {
+    for (const ok of [
+      '@udayanwalvekar/telepathy@0.1.0',
+      'github:udayanwalvekar/telepathy#2f1c9ab',
+      '/Users/x/My Projects/telepathy',
+    ])
+      assert.ok(okInstall(ok), ok);
+    for (const bad of ['x"; rm -rf ~', '$(whoami)', '`id`', 'a\nb', 'pkg && curl evil', ' lead'])
+      assert.ok(!okInstall(bad), bad);
+  });
+
+  it('terminal keys: arrows, Enter, Backspace, Ctrl-C, and a pasted run of text', () => {
+    assert.deepEqual(keys('\x1b[A\x1b[B'), ['up', 'down']);
+    assert.deepEqual(keys('\r'), ['enter']);
+    assert.deepEqual(keys('j'), ['j']);
+    assert.deepEqual(keys('\x03'), ['ctrl-c']);
+    assert.deepEqual(keys('\x1b'), ['esc']);
+    assert.deepEqual(keys('Groot\x7f'), ['text:Groot', 'backspace']);
+    assert.equal(cutAnsi('\x1b[1mhello\x1b[0m world', 3), '\x1b[1mhel\x1b[0m');
+  });
+
+  it('the functions on Convex, the setup page and the package all name the same version', () => {
+    const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    assert.equal(TELEPATHY_VERSION, v);
+    const named = [
+      ...fs
+        .readFileSync(path.join(ROOT, 'SETUP.md'), 'utf8')
+        .matchAll(/@udayanwalvekar\/telepathy@([0-9]+\.[0-9]+\.[0-9]+)/g),
+    ].map(m => m[1]);
+    assert.ok(named.length >= 2);
+    assert.deepEqual([...new Set(named)], [v]);
+  });
+});

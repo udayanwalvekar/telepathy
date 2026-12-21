@@ -1,0 +1,142 @@
+// What setup and join share: the run's saved progress, how a run ends (done, waiting, or needing one answer), and
+// the person's name.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Need, Stopped } from './ui.js';
+
+/** A run that must stop and wait for something outside it (a sign-in, an approval), saying what to tell the person. */
+export class Pending extends Error {
+  constructor(result) {
+    super(result.status);
+    this.result = result;
+  }
+}
+
+export function loadState(home, name) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(home, name), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+export function saveState(home, name, state) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const f = path.join(home, name);
+  fs.writeFileSync(`${f}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
+  fs.renameSync(`${f}.tmp`, f);
+}
+
+/** Moves files (paths inside the Telepathy folder) into previous/<time>/, keeping them; returns that folder. */
+export function moveAside(home, names) {
+  const dir = path.join(home, 'previous', new Date().toISOString().replace(/[:.]/g, '-'));
+  for (const n of names) {
+    const from = path.join(home, n);
+    if (!fs.existsSync(from)) continue;
+    const to = path.join(dir, n);
+    fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+    fs.renameSync(from, to);
+  }
+  return dir;
+}
+
+/** The person's full name, from the computer (macOS's account name, git), for the board. */
+export function detectName() {
+  try {
+    if (process.platform === 'darwin') {
+      const r = spawnSync('id', ['-F'], { encoding: 'utf8', timeout: 3000 });
+      const n = r.stdout?.trim();
+      if (r.status === 0 && n) return n;
+    }
+  } catch {}
+  try {
+    const r = spawnSync('git', ['config', '--global', 'user.name'], { encoding: 'utf8', timeout: 3000 });
+    const n = r.stdout?.trim();
+    if (r.status === 0 && n) return n;
+  } catch {}
+  try {
+    const g = os.userInfo().username;
+    if (g) return g.charAt(0).toUpperCase() + g.slice(1);
+  } catch {}
+  return null;
+}
+
+/** The laptop's own name, for the list of laptops ("Udayan’s MacBook Pro"). */
+export function laptopName() {
+  if (process.platform === 'darwin') {
+    try {
+      const r = spawnSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 3000 });
+      if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+    } catch {}
+  }
+  return os.hostname();
+}
+
+/**
+ * Ends a run: prints the result for whoever ran it, and returns the exit code.
+ *   done              0
+ *   waiting           0 (the person has something to do; run the same command again after)
+ *   needs-answer      0 (one answer missing; the line says which flag gives it)
+ *   stopped           130 (the person pressed Ctrl-C or Esc)
+ *   error             1
+ */
+export function finish(ui, err, done, { command }) {
+  if (!err) {
+    if (ui.json) process.stdout.write(JSON.stringify(done) + '\n');
+    return 0;
+  }
+  if (err instanceof Need) {
+    const q = err.need;
+    const result = {
+      status: 'needs-answer',
+      question: {
+        id: q.id,
+        ask: q.question,
+        ...(q.hint ? { hint: q.hint } : {}),
+        flag: q.flag,
+        ...(q.options ? { options: q.options } : {}),
+        ...(q.many ? { many: true } : {}),
+        ...(q.error ? { problem: q.error } : {}),
+      },
+      ...(err.tell ? { tell_person: err.tell } : {}),
+      then: q.many
+        ? `Ask the person (they may pick several, or none), then run the same command again with ${q.flag} "<a>,<b>"${q.flag === '--folders' ? ' (or --no-folders for none)' : ''}. The answers so far are kept.`
+        : `Ask the person, then run the same command again with ${q.flag} "<their answer>". The answers so far are kept.`,
+    };
+    if (ui.json) process.stdout.write(JSON.stringify(result) + '\n');
+    else {
+      if (err.tell) for (const t of err.tell) ui.whole(t);
+      const opts = q.options ? ` (${q.options.map(o => (typeof o === 'string' ? o : o.value)).join(' | ')})` : '';
+      ui.line(`${q.error ? `${q.error}. ` : ''}Telepathy needs one answer: ${q.question}${opts}`);
+      ui.whole(`Run again with ${q.flag} "<answer>":  ${command} ${q.flag} "<answer>"`);
+    }
+    return 0;
+  }
+  if (err instanceof Pending) {
+    if (ui.json) process.stdout.write(JSON.stringify(err.result) + '\n');
+    else {
+      for (const t of err.result.tell_person ?? []) ui.whole(t);
+      if (err.result.then) ui.line(err.result.then);
+    }
+    return 0;
+  }
+  if (err instanceof Stopped) {
+    ui.line('');
+    ui.line('Stopped. Run the same line again to pick up where you left off.');
+    if (ui.json) process.stdout.write(JSON.stringify({ status: 'stopped' }) + '\n');
+    return 130;
+  }
+  const result = {
+    status: 'error',
+    code: err.code ?? 'error',
+    message: err.message,
+    ...(err.detail ? { detail: String(err.detail).slice(-1500) } : {}),
+  };
+  if (ui.json) process.stdout.write(JSON.stringify(result) + '\n');
+  else {
+    ui.line(`${ui.amber('✗')} ${err.message}`);
+    if (err.detail && process.env.TELEPATHY_DEBUG) ui.whole(String(err.detail));
+  }
+  return 1;
+}

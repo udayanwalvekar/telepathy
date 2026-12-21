@@ -14,10 +14,14 @@ import type * as boardPage from "../boardPage.js";
 import type * as crons from "../crons.js";
 import type * as devtools from "../devtools.js";
 import type * as http from "../http.js";
+import type * as joinPage from "../joinPage.js";
 import type * as lib from "../lib.js";
+import type * as limits from "../limits.js";
 import type * as messages from "../messages.js";
 import type * as rules from "../rules.js";
+import type * as setup from "../setup.js";
 import type * as team from "../team.js";
+import type * as version from "../version.js";
 
 import type {
   ApiFromModules,
@@ -32,10 +36,14 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   devtools: typeof devtools;
   http: typeof http;
+  joinPage: typeof joinPage;
   lib: typeof lib;
+  limits: typeof limits;
   messages: typeof messages;
   rules: typeof rules;
+  setup: typeof setup;
   team: typeof team;
+  version: typeof version;
 }>;
 
 /**

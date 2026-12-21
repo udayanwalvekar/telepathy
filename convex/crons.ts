@@ -19,6 +19,8 @@ export const sweep = internalMutation({
       await ctx.db.delete('boardLinks', l._id);
     for (const d of await ctx.db.query('devices').withIndex('by_status', q => q.eq('status', 'pending')).take(500))
       if (d.kind === 'browser' && (d.until ?? 0) < now) await ctx.db.patch('devices', d._id, { status: 'removed' });
+    for (const l of await ctx.db.query('limits').withIndex('by_start', q => q.lt('start', now - 2 * 3600_000)).take(500))
+      await ctx.db.delete('limits', l._id);
     const days = (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.retention_days ?? 90;
     const old = await ctx.db
       .query('messages')

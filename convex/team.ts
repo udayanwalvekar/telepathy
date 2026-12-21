@@ -175,6 +175,8 @@ export const getSettings = query({
       rules: await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES),
       guidelines: await getSetting<string>(ctx, 'guidelines', ''),
       goals: await getSetting<string[]>(ctx, 'goals', []),
+      team: await getSetting<string | null>(ctx, 'team_name', null),
+      starting_point: await getSetting<string | null>(ctx, 'starting_point', null),
     };
   },
 });
@@ -186,6 +188,8 @@ export const setSettings = mutation({
     rules: v.optional(v.string()),
     guidelines: v.optional(v.string()),
     goals: v.optional(v.array(v.string())),
+    team: v.optional(v.string()),
+    startingPoint: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     const { person: me } = await requireLaptop(ctx, a.pass);
@@ -209,7 +213,22 @@ export const setSettings = mutation({
       if (a.goals.length > 20 || a.goals.some(g => g.length > 300)) throw refuse('bad-request', 'Up to 20 goals, 300 characters each');
       await setSetting(ctx, 'goals', a.goals);
     }
-    await log(ctx, me.pid, 'settings.changed', { rules: a.rules !== undefined, guidelines: a.guidelines !== undefined, goals: a.goals !== undefined });
+    if (a.team !== undefined) {
+      const name = a.team.trim().replace(/\s+/g, ' ');
+      if (!name || name.length > 80) throw refuse('bad-request', 'A team name is 1 to 80 characters');
+      await setSetting(ctx, 'team_name', name);
+    }
+    if (a.startingPoint !== undefined) {
+      if (!/^[a-z-]{1,40}$/.test(a.startingPoint)) throw refuse('bad-request', 'Not a starting point');
+      await setSetting(ctx, 'starting_point', a.startingPoint);
+    }
+    await log(ctx, me.pid, 'settings.changed', {
+      rules: a.rules !== undefined,
+      guidelines: a.guidelines !== undefined,
+      goals: a.goals !== undefined,
+      team: a.team !== undefined,
+      startingPoint: a.startingPoint,
+    });
     return { ok: true };
   },
 });
