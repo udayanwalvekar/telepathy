@@ -9,13 +9,13 @@
 //                                sender's proof; onClose({ cutOff }) when the line drops, cutOff once the team has
 //                                cut this laptop off. Returns a function that closes the line.
 //   send(to, text, { kind, replyTo })   send a message to a person, by id
-//   people()                     { people: [{ id, name }] }
+//   people()                     { people: [{ id, name, group }], devices: [{ id, person_id }] }
+//   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir } from './client.js';
 
-export function openBackend(home = homeDir()) {
-  const c = new Client(home);
+export function openBackend(home = homeDir(), c = new Client(home)) {
   return {
     joined: c.joined,
     me: c.identity?.name ?? null,
@@ -23,6 +23,7 @@ export function openBackend(home = homeDir()) {
       c.connect(onMessage, { onReady, onClose: code => onClose?.({ cutOff: code === 4003 }) }),
     send: (to, text, opts) => c.send(to, text, opts),
     people: () => c.people(),
+    settings: () => c.settings(),
     close: () => c.close(),
   };
 }

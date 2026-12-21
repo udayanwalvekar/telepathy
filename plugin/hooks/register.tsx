@@ -1,5 +1,7 @@
 // Telepathy's Claude Code add-on. While a chat is open it holds Telepathy's live line (through `telepathy line`, a
-// small helper it starts) and shows each teammate's note as a card above the prompt. Nothing reaches Claude unless
+// small helper it starts) and shows each teammate's note as a card above the prompt. When the person's answerer has
+// answered a teammate's question for them, the card says so ("Answered Anmol for you"); in approve mode the answer
+// waits as a draft card with Send, Edit and Don't send. Nothing reaches Claude unless
 // the person presses Ask Claude; then the note goes in as quoted data from a named teammate, and every tool call is
 // refused until the person types their own next message. Several open chats show the same card; the first one the
 // person acts in takes the note, and the others drop it.
@@ -26,11 +28,12 @@ import {
 
 type $ = EngineInterface
 
-const notes = atom({ plugin: 'telepathy', key: 'notes' } as const, [] as CardNote[], { shape: 'notes-1' })
+const notes = atom({ plugin: 'telepathy', key: 'notes' } as const, [] as CardNote[], { shape: 'notes-2' })
 const line = atom({ plugin: 'telepathy', key: 'line' } as const, { state: 'starting' } as LineInfo)
 const lock = atom({ plugin: 'telepathy', key: 'lock' } as const, LOCK0 as Lock, { shape: 'lock-1' })
 const replying = atom({ plugin: 'telepathy', key: 'replying' } as const, null as string | null)
 const reading = atom({ plugin: 'telepathy', key: 'reading' } as const, null as string | null)
+const editing = atom({ plugin: 'telepathy', key: 'editing' } as const, null as string | null)
 
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
@@ -74,6 +77,7 @@ async function handle($: $, raw: string) {
     // A reply box or an open note that another chat took, or that was dealt with, goes too.
     const ids = new Set(list.map(n => n.id))
     await update($, replying, id => (id && ids.has(id) ? id : null))
+    await update($, editing, id => (id && ids.has(id) ? id : null))
   } else if (ev.type === 'line') {
     await update($, line, () => ({ state: ev.state, me: ev.me }))
   } else if (ev.type === 'result') {
@@ -197,6 +201,35 @@ async function finish($: $, n: CardNote, how: string) {
   await closeIfOpen($, n.id)
 }
 
+// ---- Answers your answerer wrote ----------------------------------------------------------------------------
+
+async function sendDraft($: $, n: CardNote, text?: string) {
+  if (inFlight.has(n.id)) return
+  inFlight.add(n.id)
+  try {
+    const out = await helper($, { op: 'send-draft', id: n.id, ...(text !== undefined ? { text } : {}) })
+    if (!out.ok) return $.ui.toast(`Not sent: ${out.error}`)
+    await update($, editing, () => null)
+    await closeIfOpen($, n.id)
+    $.ui.toast(`Answer sent to ${cleanName(out.to ?? n.from_name)}.`)
+  } finally {
+    inFlight.delete(n.id)
+  }
+}
+
+async function dropDraft($: $, n: CardNote) {
+  const out = await helper($, { op: 'drop-draft', id: n.id })
+  if (!out.ok) return $.ui.toast(out.error ?? 'Another chat already has this draft.')
+  await update($, editing, id => (id === n.id ? null : id))
+  await closeIfOpen($, n.id)
+  $.ui.toast(`Not sent. ${cleanName(n.from_name)} gets no answer from your answerer.`)
+}
+
+async function startEdit($: $, n: CardNote) {
+  await update($, editing, () => n.id)
+  if (band) await $.ui.focus({ requestId: band, key: `edit-box-${n.id}` }).catch(() => {})
+}
+
 async function closeIfOpen($: $, id: string) {
   if ((await read($, reading)) === id) await $.ui.close({ id: PANE })
 }
@@ -255,6 +288,7 @@ export const register: Register = on => {
     const status = await read($, line)
     const held = await read($, lock)
     const replyId = await read($, replying)
+    const editId = await read($, editing)
     const locked = held.on || held.entering.length > 0
     if (!list.length && !locked && status.state !== 'cut-off') return next(e)
 
@@ -262,13 +296,102 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const room = Math.max(20, e.props.bodyColumns - 60)
 
+    // An answer your answerer wrote: sent for you, or a draft that waits for you.
+    const answerCard = (n: CardNote) => {
+      const name = cleanName(n.from_name)
+      const draft = n.kind === 'draft'
+      const refused = n.refused?.length ?? 0
+      const header = (
+        <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+          <Box flexDirection="row" flexShrink={0}>
+            <Text color={draft ? 'warning' : 'success'}>{`▌ ${draft ? '✎' : '✦'} `}</Text>
+            <Text bold>{draft ? `Draft answer for ${name}` : `Answered ${name} for you`}</Text>
+            <Text dimColor>{draft ? ' · waits for you' : ` · ${ago(n.sent_at, now)}`}</Text>
+          </Box>
+          {refused > 0 && (
+            <Box flexShrink={1}>
+              <Text color="warning" wrap="truncate-end">
+                {` · ${refused} read${refused === 1 ? '' : 's'} refused by your locks`}
+              </Text>
+            </Box>
+          )}
+        </Box>
+      )
+      const buttons = draft ? (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key={`send-${n.id}`} variant="primary" label="Send" onPress={() => sendDraft($, n)} />
+          <Button key={`edit-${n.id}`} plain label="Edit" onPress={() => startEdit($, n)} />
+          <Button key={`drop-${n.id}`} plain label="Don’t send" onPress={() => dropDraft($, n)} />
+          <Button key={`read-${n.id}`} plain label="Read" onPress={() => readNote($, n)} />
+        </Box>
+      ) : (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
+          <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
+          <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+        </Box>
+      )
+      const tone = draft ? 'warning' : 'success'
+      const second =
+        editId === n.id ? (
+          <Box flexDirection="row" gap={2}>
+            <Text color={tone}>▌</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              <Input
+                key={`edit-box-${n.id}`}
+                label={`Answer to ${name}`}
+                value={n.text}
+                rows={3}
+                submitLabel="send"
+                autoFocus
+                onSubmit={text => sendDraft($, n, text)}
+              />
+            </Box>
+            <Button key={`cancel-edit-${n.id}`} plain label="Cancel" onPress={() => update($, editing, () => null)} />
+          </Box>
+        ) : replyId === n.id ? (
+          <Box flexDirection="row" gap={2}>
+            <Text color={tone}>▌</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              <Input
+                key={`reply-box-${n.id}`}
+                label={`Reply to ${name}`}
+                placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
+                submitLabel="send"
+                autoFocus
+                onSubmit={text => sendReply($, n, text)}
+              />
+            </Box>
+            <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />
+          </Box>
+        ) : (
+          <Box flexDirection="row">
+            <Text color={tone}>▌ </Text>
+            <Text dimColor wrap="truncate-end">
+              {`  Q: ${firstLine(n.question ?? '', 60)}  →  ${firstLine(n.text, room)}`}
+            </Text>
+          </Box>
+        )
+      return (
+        <Box key={n.id} flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" gap={2}>
+            {header}
+            {buttons}
+          </Box>
+          {second}
+        </Box>
+      )
+    }
+
     const card = (n: CardNote) => {
+      if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
       const name = cleanName(n.from_name)
       const { removed } = clean(n.text)
       const tone = n.verified ? 'claude' : 'warning'
       // Who, what and when never shrink (a narrow window, a panel open beside it); the warnings give way first.
       const warn = [
         !n.verified && 'its proof didn’t check out: don’t trust it',
+        n.answer_error && 'not answered for you',
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
       const header = (
@@ -363,6 +486,40 @@ export const register: Register = on => {
     if (!n) return <Text dimColor>This note was dealt with, here or in another chat.</Text>
     const { text, removed } = clean(n.text)
     const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+    if (n.kind === 'answered' || n.kind === 'draft') {
+      const draft = n.kind === 'draft'
+      const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column">
+            <Text color={draft ? 'warning' : 'success'} bold>
+              {draft ? `✎  Draft answer for ${cleanName(n.from_name)}` : `✦  Answered ${cleanName(n.from_name)} for you`}
+            </Text>
+            <Text dimColor>
+              {draft ? 'Your answerer wrote it; nothing is sent until you press Send.' : `Sent ${sent} by your answerer, marked as answered for you.`}
+            </Text>
+          </Box>
+          <Box flexDirection="column">
+            <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
+            {lines(n.question ?? '')}
+          </Box>
+          <Box flexDirection="column">
+            <Text bold>{draft ? 'Draft answer' : 'Answer as sent'}</Text>
+            {lines(n.text)}
+          </Box>
+          <Text dimColor>{`Files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+          {(n.refused?.length ?? 0) > 0 && (
+            <Box flexDirection="column">
+              <Text color="warning">Refused by your locks while answering:</Text>
+              {n.refused!.map(r => (
+                <Text color="warning" wrap="truncate-end">{`  ${r.path}  (${r.why === 'never-read' ? `never-read: ${r.pattern ?? ''}` : r.why === 'outside' ? 'outside your folders' : r.why === 'dot-dot' ? 'uses ..' : r.why})`}</Text>
+              ))}
+            </Box>
+          )}
+          <Text dimColor>{draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.'}</Text>
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
@@ -378,6 +535,7 @@ export const register: Register = on => {
           {removed > 0 && (
             <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
           )}
+          {n.answer_error && <Text color="warning">{`Your answerer didn’t answer it: ${n.answer_error}`}</Text>}
         </Box>
         <Box flexDirection="column">
           {text.split('\n').map(l => (
