@@ -22,9 +22,11 @@ import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
 import {
   ConvexStepError,
+  DEPLOY_ACTIONS,
   acceptOptIns,
   adminCall,
   createDeployKey,
+  forgetLogin,
   createProject,
   deploy,
   loginToken,
@@ -47,10 +49,12 @@ import {
   installClaudeAddon,
   installCodexSkill,
   installCommand,
+  isOfficial,
   npxLine,
   openInBrowser,
   sourceSpec,
 } from './install.js';
+import { nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
@@ -98,6 +102,17 @@ async function setup(flags, ui, home) {
   const A = st.answers;
   const spec = sourceSpec(flags.source ?? st.source);
   st.source = spec;
+  // What teammates are told to install (the invite page's line). Only the official package at an exact version or
+  // the official repo at a full commit: never a folder on this laptop, which wouldn't exist on theirs.
+  if (flags['team-source'] !== undefined) {
+    if (!isOfficial(flags['team-source']))
+      throw new ConvexStepError(
+        'team-source',
+        'Teammates can only be told to install @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<full 40-character commit>.',
+      );
+    st.teamSource = flags['team-source'];
+  }
+  if (!st.teamSource && isOfficial(spec)) st.teamSource = spec;
   choosePlace(flags, ui, home, st, save);
   // Answers given as flags are kept from the first run on, even when that run stops to ask something else.
   if (flags.name) A.name = flags.name;
@@ -137,7 +152,7 @@ async function setup(flags, ui, home) {
       id: 'tasks',
       question: 'Can teammates’ agents give each other tasks?',
       short: 'Tasks',
-      hint: 'A task always waits for a yes before it runs.',
+      hint: 'Tasks aren’t built yet: this sets who may give them once they are. Each will wait for a yes before it runs.',
       options: [
         { value: 'none', label: 'No tasks, only notes and questions' },
         { value: 'group', label: 'Within a group', note: 'e.g. Design to Design' },
@@ -198,6 +213,18 @@ async function setup(flags, ui, home) {
     });
   save();
 
+  // Run from a copy on this laptop (before Telepathy is published): which copy should teammates install?
+  if (!st.teamSource) {
+    st.teamSource = await ui.text({
+      id: 'team-source',
+      question: 'Which Telepathy should teammates install?',
+      hint: `You’re running a copy on this laptop, which teammates don’t have. Give @udayanwalvekar/telepathy@${VERSION} once it’s published, or github:udayanwalvekar/telepathy#<the full commit>.`,
+      flag: '--team-source',
+      validate: v => (isOfficial(v) ? null : 'Only @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<40-character commit>'),
+    });
+    save();
+  }
+
   // ---------- 2. Where the board lives ----------
   {
     const c = new Client(home);
@@ -224,7 +251,7 @@ async function setup(flags, ui, home) {
       st.done.deployedTo = target.url;
       save();
     }
-    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, install: spec });
+    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, install: st.teamSource });
 
     if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
     if (!client.joined) {
@@ -264,9 +291,11 @@ async function setup(flags, ui, home) {
       save();
       ui.ok(`Rules set for ${STARTING_POINTS[A.use].label.toLowerCase()}`);
     }
+    // The owner's answer becomes their locks once. Running setup again keeps whatever they changed since, unless this
+    // run was told the answer again (--answers).
     const { locks } = readLocks(home);
-    if (locks.mode !== A.answers || !fs.existsSync(path.join(home, 'locks.json')))
-      writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: A.answers });
+    if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && locks.mode !== flags.answers))
+      writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
     const invites = readInvites(home);
     for (const name of A.people) {
@@ -429,8 +458,9 @@ async function convexTarget(flags, ui, home, st, save) {
 
   // A project made on an earlier run whose deploy key didn't follow: make only the key.
   if (C.url && C.deploymentName) {
-    const deployKey = await createDeployKey(token, C.deploymentName, 'telepathy-owner');
+    const deployKey = await createDeployKey(token, C.deploymentName, 'telepathy-owner', { allowedActions: DEPLOY_ACTIONS });
     saveDeployKey(home, deployKey);
+    await forgetLogin(home, token);
     return { kind: C.kind, url: C.url, deployKey, deploymentName: C.deploymentName };
   }
 
@@ -498,8 +528,13 @@ async function convexTarget(flags, ui, home, st, save) {
     region,
   });
   save();
-  const deployKey = await createDeployKey(token, p.deploymentName, 'telepathy-owner');
+  // A key that can only deploy, set the project's settings and run Telepathy's own functions: not the whole account.
+  const deployKey = await createDeployKey(token, p.deploymentName, 'telepathy-owner', { allowedActions: DEPLOY_ACTIONS });
   saveDeployKey(home, deployKey);
+  // The account-wide Convex login isn't needed any more: it's taken back from Convex and deleted here.
+  await forgetLogin(home, token);
+  C.regionName = name;
+  save();
   s.done(`Convex project ${p.project}, in ${name}`);
   return { kind: 'account', url: p.url, deployKey, deploymentName: p.deploymentName };
 }
@@ -507,21 +542,34 @@ async function convexTarget(flags, ui, home, st, save) {
 async function installAll(ui, home, spec, st, save) {
   const s = ui.step('Installing the telepathy command');
   const { root } = installApp(home, spec);
-  const cmd = installCommand(home, root);
+  const cmd = installCommand(home, root, {
+    onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
+  });
   s.done(
     cmd.onPath
       ? `The telepathy command works in your terminal`
-      : `The telepathy command works in new terminals (added to ${tilde(cmd.profile)})`,
+      : `The telepathy command works in new terminals (one line in ${tilde(cmd.profile)})`,
   );
-  const claude = installClaudeAddon(root);
-  if (claude.ok) ui.ok('Claude Code add-on and Telepathy skill installed');
+  const claude = installClaudeAddon(root, { home });
+  if (claude.ok) ui.ok('Claude Code add-on and Telepathy skills installed');
   else ui.skip(`Claude Code add-on not installed: ${claude.why}`);
-  const codex = installCodexSkill(root);
-  if (codex.ok) ui.ok('Telepathy skill installed for Codex');
-  else ui.skip(`Codex skill not installed: ${codex.why}`);
-  st.done.installed = { root, command: cmd.bin, claude: claude.ok, codex: codex.ok };
+  const codex = installCodexSkill(root, { home });
+  if (codex.ok) ui.ok(`Telepathy skills installed for Codex${codex.why ? ` (${codex.why})` : ''}`);
+  else ui.skip(`Codex skills not installed: ${codex.why}`);
+  // What was put where, kept so a later run can say it again (the profile line was said before it was written).
+  const had = st.done.installed ?? {};
+  const profile = cmd.added ? { profile: cmd.profile, profile_line: cmd.added } : had.profile_line ? { profile: had.profile, profile_line: had.profile_line } : {};
+  st.done.installed = { root, command: cmd.bin, claude: claude.ok, codex: codex.ok, ...profile };
   save();
-  return { command: cmd.bin, on_path: cmd.onPath, claude_addon: claude.ok, codex_skill: codex.ok, root };
+  return {
+    command: cmd.bin,
+    on_path: cmd.onPath,
+    claude_addon: claude.ok,
+    codex_skill: codex.ok,
+    root,
+    ...profile,
+    ...(claude.ok ? {} : { claude_addon_why: claude.why }),
+  };
 }
 
 /** Opens the owner's board in their browser and approves it once its pairing code matches. */
@@ -640,10 +688,13 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
       indent: '  ',
     });
   }
+  const next = nextSteps(installed);
+  const where =
+    st.convex.kind === 'account' && st.convex.regionName
+      ? `Your board lives in Convex’s ${st.convex.regionName} region. That can’t be changed later.`
+      : null;
   ui.line('');
-  ui.para('Restart Claude Code once (or run /reload-plugins) to see teammates’ notes above your prompt.', {
-    style: ui.dim,
-  });
+  for (const n of next) ui.para(n, { style: ui.dim });
   return {
     status: 'done',
     team: A.team,
@@ -659,16 +710,19 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
       url: target.url,
       deployment: st.convex.deploymentName ?? null,
       region: st.convex.region ?? null,
+      region_name: st.convex.regionName ?? null,
       ...(st.convex.expiresAt ? { expires_at: st.convex.expiresAt } : {}),
     },
     rules: point.plain,
     answers: A.answers,
     invites: lines,
     installed,
+    teammates_install: st.teamSource,
     tell_person: [
+      ...(where ? [where] : []),
       ...(lines.length ? ['Send each teammate their own invite line (below); they paste it into their Claude.'] : []),
       ...(board?.tell_person ?? []),
-      'Restart Claude Code once (or /reload-plugins) to see teammates’ notes above the prompt.',
+      ...next,
     ],
     ...(board?.then ? { then: board.then } : {}),
   };

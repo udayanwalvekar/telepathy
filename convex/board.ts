@@ -200,12 +200,16 @@ const threadView = (t: Thread, me: string) => {
   };
 };
 
+// The sender's laptop and proof ride along, so a laptop reading history checks each message itself (the board page
+// in a browser is served by this project, so it doesn't).
 const messageView = (m: Message) => ({
   id: m.mid,
   thread: m.thread ?? null,
   seq: m.seq ?? 0,
   nth: m.nth ?? 0,
   from: m.from,
+  from_device: m.fromDevice,
+  sig: m.sig,
   to: m.to,
   kind: m.kind,
   text: m.text,
@@ -263,7 +267,8 @@ export const start = query({
   handler: async (ctx, { pass }) => {
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error };
-    const people = await ctx.db.query('people').take(1000);
+    // Someone whose first laptop still waits for approval isn't on the team yet.
+    const people = (await ctx.db.query('people').take(1000)).filter(p => p.approved);
     return {
       status: 'ok' as const,
       me: { id: c.person.pid, name: c.person.name, role: c.person.role, agent_of: c.person.agentOf ?? null },

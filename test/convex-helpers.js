@@ -17,7 +17,13 @@ export function testDeployment() {
   return { url: `http://127.0.0.1:${cfg.ports.cloud}`, adminKey: cfg.adminKey };
 }
 
-export const tmpHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-test-'));
+// Every laptop folder a test makes is deleted by the next team.cleanup, whether or not the test listed it.
+const madeHomes = new Set();
+export const tmpHome = () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-test-'));
+  madeHomes.add(h);
+  return h;
+};
 
 export function admin() {
   const { url, adminKey } = testDeployment();
@@ -43,7 +49,8 @@ export async function freshTeam() {
   };
   const cleanup = async clients => {
     for (const c of clients) await c.close();
-    for (const h of homes) fs.rmSync(h, { recursive: true, force: true });
+    for (const h of [...homes, ...madeHomes]) fs.rmSync(h, { recursive: true, force: true });
+    madeHomes.clear();
   };
   return { url, owner, add, homes, cleanup };
 }

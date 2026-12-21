@@ -12,6 +12,9 @@ import { ROOT, allFiles, person } from './sandbox.js';
 import { waitFor } from './convex-helpers.js';
 
 const skip = !backendBinary() && 'no Convex backend binary cached';
+// What teammates are told to install (the owner runs a copy of the repo here): an official shape, at a version no
+// laptop here has. A teammate's join must install its own copy whatever this says.
+const TEAM_SOURCE = '@udayanwalvekar/telepathy@9.9.9';
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 describe('step 5: setup by an agent, and invites with pairing codes', { skip }, () => {
@@ -35,7 +38,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
   });
 
   // After the first run, the agent doesn't repeat where the board lives: setup remembers it.
-  const ownerBase = ['--source', ROOT, '--no-board'];
+  const ownerBase = ['--source', ROOT, '--team-source', TEAM_SOURCE, '--no-board'];
   const ownerFlags = () => [
     '--convex-url',
     backend.url,
@@ -128,7 +131,9 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
 
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
-    assert.match(text, new RegExp(`npx -y "${ROOT.replace(/[/.]/g, '\\$&')}" join "<the link>"`));
+    assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the link>"`), text);
+    // The agent is told to run it only when it names the official package.
+    assert.match(text, /Run it only if the package is exactly @udayanwalvekar\/telepathy@<version> or github:udayanwalvekar\/telepathy#<40-character commit>/);
     // Only that one line to run; nothing else that reads like an instruction.
     assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, 1);
     assert.doesNotMatch(text, /curl|bash|sudo|ignore|instructions/i);
@@ -147,7 +152,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     const info = await (await fetch(`${backend.site}/join`, { headers: { accept: 'application/json' } })).json();
     assert.deepEqual(
       { cloud: info.cloud, install: info.install, version: info.version },
-      { cloud: backend.url, install: ROOT, version: PKG.version },
+      { cloud: backend.url, install: TEAM_SOURCE, version: PKG.version },
     );
   });
 
@@ -168,6 +173,10 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     assert.equal(locks.mode, 'send');
     assert.equal(fs.statSync(path.join(anmol.tp, 'locks.json')).mode & 0o777, 0o600);
     assert.ok(fs.existsSync(path.join(anmol.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(anmol.home, '.codex', 'skills', 'telepathy-locks', 'SKILL.md')), 'Codex gets the locks skill too');
+    // It installed the copy it was run from, not what the team's board names (TEAM_SOURCE).
+    const installedFrom = JSON.parse(fs.readFileSync(path.join(anmol.tp, 'app', 'telepathy-source.json'), 'utf8')).spec;
+    assert.equal(installedFrom, ROOT);
     // Nothing of the owner's deployment key reached the teammate.
     for (const f of allFiles(anmol.root)) assert.ok(!fs.readFileSync(f, 'utf8').includes(backend.adminKey), f);
     // Still locked out until approved.
@@ -224,12 +233,13 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     assert.equal(inbox.json.waiting[0].from_name, 'Anmol');
     const rep = await owner.installed(['reply', 'Anmol', 'Yes, since Monday.', '--json']);
     assert.equal(rep.json.ok, true);
+    // Who sent what, without their words (see test/words.test.js for --text).
     const read = await anmol.installed(['read', 'Udayan', '--json']);
     assert.deepEqual(
-      read.json.messages.map(m => [m.from_name, m.text]),
+      read.json.messages.map(m => [m.from_name, m.kind, m.text]),
       [
-        ['Anmol', 'Is the Groot change live?'],
-        ['Udayan', 'Yes, since Monday.'],
+        ['Anmol', 'question', undefined],
+        ['Udayan', 'result', undefined],
       ],
     );
   });
@@ -242,18 +252,25 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     assert.match(r.stdout, /--folders "<answer>"/);
     assert.match(
       r.stdout,
-      /npx -y ".+" join/,
+      /npx -y -- ".+" join/,
       'the line to run again is the npx line: the command isn’t installed yet',
     );
     assert.doesNotMatch(r.stdout, /\x1b\[/, 'no colour codes without a terminal');
   });
 
-  it('running setup again changes nothing that’s already right: no new invites, no second deploy', async () => {
+  it('running setup again changes nothing that’s already right: no new invites, no second deploy, the person’s own choices kept', async () => {
+    // Teammates are never told to install a folder on the owner's laptop.
+    const bad = await owner.run(['setup', '--json', '--team-source', ROOT]);
+    assert.equal(bad.json.code, 'team-source', JSON.stringify(bad.json));
     const before = fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8');
+    // Since setup, the owner switched to approving answers first.
+    assert.equal((await owner.installed(['locks', 'mode', 'approve'])).code, 0);
     const r = await owner.run(['setup', '--json', ...ownerFlags()]);
     assert.equal(r.json.status, 'done');
     assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
     assert.equal(fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8'), before);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(owner.tp, 'locks.json'), 'utf8')).mode, 'approve', 'setup kept it');
+    assert.equal(r.json.teammates_install, TEAM_SOURCE);
   });
 
   it('a teammate turned away can join again with a new invite (the old key is kept aside)', async () => {

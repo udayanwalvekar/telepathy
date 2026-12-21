@@ -16,7 +16,11 @@ export const configure = internalMutation({
       await setSetting(ctx, 'team_name', name);
     }
     if (a.install !== undefined) {
-      if (!okInstall(a.install)) throw refuse('bad-request', 'That isn’t an install source Telepathy can name');
+      if (!okInstall(a.install))
+        throw refuse(
+          'bad-request',
+          'Teammates can only be told to install @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<full commit>',
+        );
       await setSetting(ctx, 'install', a.install);
     }
     return { ok: true };
@@ -26,8 +30,8 @@ export const configure = internalMutation({
 /** For the invite page: which package teammates run. Nothing about the team. */
 export const joinInfo = internalQuery({
   args: {},
-  handler: async ctx => ({
-    install: await getSetting<string>(ctx, 'install', defaultInstall()),
-    version: TELEPATHY_VERSION,
-  }),
+  handler: async ctx => {
+    const install = await getSetting<string>(ctx, 'install', defaultInstall());
+    return { install: okInstall(install) ? install : defaultInstall(), version: TELEPATHY_VERSION };
+  },
 });

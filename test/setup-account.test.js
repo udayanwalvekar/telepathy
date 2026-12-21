@@ -3,8 +3,9 @@
 // captured from the real one) and whose deploy goes to a brand-new local Convex server. The checks: setup shows
 // Convex's own link and code and stops for the agent to show them; the person accepts Convex's terms themselves
 // (nothing is accepted without that answer); it asks which Convex team before making anything; the region comes from
-// the time zone and is said out loud; the deploy key is kept only in Telepathy's folder; and the person's own Convex
-// login (~/.convex) is never read or changed.
+// the time zone and is said out loud (in the agent's tell_person too); the deploy key can only deploy and run
+// Telepathy's own functions, and is kept only in Telepathy's folder; Telepathy's own Convex login is taken back and
+// deleted once that key is saved; and the person's own Convex login (~/.convex) is never read or changed.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,10 +15,18 @@ import { backendBinary, freshBackend } from './fresh-backend.js';
 import { ROOT, person } from './sandbox.js';
 
 const skip = !backendBinary() && 'no Convex backend binary cached';
+const TEAM_SOURCE = 'github:udayanwalvekar/telepathy#0123456789abcdef0123456789abcdef01234567';
+const DEPLOY_ACTIONS = [
+  'deployment:deploy',
+  'deployment:env:view',
+  'deployment:env:write',
+  'deployment:functions:runInternalQueries',
+  'deployment:functions:runInternalMutations',
+];
 
 describe('setup on the owner’s own Convex account', { skip }, () => {
   let backend, platform, owner, fakeBin, fakeDir;
-  const seen = { auth: [], created: [], accepted: 0, keys: 0 };
+  const seen = { auth: [], created: [], accepted: 0, keys: 0, keyBodies: [], revoked: [] };
   let accepted = false;
 
   before(async () => {
@@ -73,8 +82,13 @@ describe('setup on the owner’s own Convex account', { skip }, () => {
             deploymentUrl: backend.url,
           });
         }
+        if (u === '/v1/delete_personal_access_token') {
+          seen.revoked.push(JSON.parse(body));
+          return send(200, {});
+        }
         if (u === '/v1/deployments/quiet-fox-123/create_deploy_key') {
           seen.keys++;
+          seen.keyBodies.push(JSON.parse(body));
           // The stand-in hands out the local server's own key, so the rest of setup runs for real.
           return send(200, { deployKey: backend.adminKey });
         }
@@ -103,7 +117,10 @@ if (cmd === 'login') {
   setTimeout(() => {
     fs.mkdirSync(path.join(process.env.HOME, '.convex'), { recursive: true });
     fs.writeFileSync(path.join(process.env.HOME, '.convex', 'config.json'), JSON.stringify({ accessToken: 'tok_from_sign_in' }));
-    console.error('Please accept the Terms of Service to use Convex.');
+    // What the real one does with no terminal (convex 1.52.0, login.js): the token is saved, then the terms question
+    // can't be asked, and it stops.
+    console.log('Please accept the Convex Terms of Service.');
+    console.error('Cannot prompt for input in non-interactive terminals. (Please accept the Convex Terms of Service.)');
     process.exit(1);
   }, 1500);
 } else if (cmd === 'deploy') {
@@ -122,7 +139,7 @@ if (cmd === 'login') {
   });
 
   const run = args =>
-    owner.run(['setup', '--json', '--source', ROOT, '--name', 'Udayan', '--no-board', ...args], {
+    owner.run(['setup', '--json', '--source', ROOT, '--team-source', TEAM_SOURCE, '--name', 'Udayan', '--no-board', ...args], {
       extraEnv: { TELEPATHY_CONVEX_API: `http://127.0.0.1:${platform.address().port}`, TELEPATHY_CONVEX_BIN: fakeBin },
     });
 
@@ -173,6 +190,16 @@ if (cmd === 'login') {
     );
     assert.equal(r.json.convex.region, 'aws-eu-west-1');
     assert.equal(r.json.convex.deployment, 'quiet-fox-123');
+    // An agent's run says it too, for the person: where, and that it can't move.
+    assert.ok(
+      r.json.tell_person.includes('Your board lives in Convex’s Europe (Ireland) region. That can’t be changed later.'),
+      JSON.stringify(r.json.tell_person),
+    );
+    // The deploy key can only deploy and run Telepathy's own functions, never the whole deployment.
+    assert.deepEqual(seen.keyBodies, [{ name: 'telepathy-owner', allowedActions: DEPLOY_ACTIONS }]);
+    // Once that key is saved, Telepathy's own account-wide Convex login is taken back from Convex and deleted here.
+    assert.deepEqual(seen.revoked, [{ id: 'tok_from_sign_in' }]);
+    assert.ok(!fs.existsSync(path.join(owner.tp, 'owner', 'convex-home', '.convex', 'config.json')));
     const keyFile = path.join(owner.tp, 'owner', 'deploy-key');
     assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
     assert.ok(!fs.readFileSync(path.join(owner.tp, 'setup.json'), 'utf8').includes(backend.adminKey));

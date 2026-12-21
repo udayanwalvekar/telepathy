@@ -1,10 +1,13 @@
-// Messages and the live line. Every message carries its sender laptop's own proof, so the receiving laptop can
-// check it without trusting this project: neither the owner nor Convex can forge or change one unseen.
+// Messages and the live line. Every message carries its sender laptop's own proof over who sent it, from which laptop,
+// to whom and what it says, so the receiving laptop checks it against the key it pinned for that laptop without trusting
+// this project: neither the owner nor Convex can change a message, relabel its sender or hand it to someone else
+// unseen. What they could do is add a laptop under someone's name; the receiving laptop shows a laptop it hasn't seen
+// before as a new laptop, and its answerer won't answer from it until the person trusts it.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
-import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
+import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
@@ -48,8 +51,9 @@ export const send = mutation({
     if (!a.text.trim() || a.text.length > MAX_TEXT) throw refuse('bad-request', `A message needs text, up to ${MAX_TEXT} characters`);
     if (Math.abs(Date.now() - a.sentAt) > SKEW_MS) throw refuse('stale', 'A message must be sent when it’s signed');
     const to = await person(ctx, a.to);
-    if (!to || to.removed) throw refuse('no-person', 'Nobody on the team with that id');
-    const signed = messageText({ ...a, fromDevice: device.did });
+    // Someone whose first laptop hasn't been approved yet isn't on the team yet.
+    if (!to || to.removed || !to.approved) throw refuse('no-person', 'Nobody on the team with that id');
+    const signed = messageText({ ...a, from: me.pid, fromDevice: device.did });
     if (!(await verifyEd(device.publicKey, signed, a.sig)))
       throw refuse('bad-proof', 'The message’s own proof doesn’t match the laptop');
     const rules = await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES);
@@ -60,11 +64,14 @@ export const send = mutation({
     }
     const limit = rules.limits?.messages_per_hour;
     if (limit) {
-      const recent = await ctx.db
-        .query('messages')
-        .withIndex('by_from_sentAt', q => q.eq('from', me.pid).gt('sentAt', Date.now() - 3600_000))
-        .take(limit);
-      if (recent.length >= limit) throw refuse('limit', `The team's limit is ${limit} messages an hour from one person`);
+      // One small counter row per sender and hour (not a read of the hour's messages): the free plan's reads stay lean.
+      const start = Math.floor(Date.now() / 3600_000) * 3600_000;
+      const key = `send:${me.pid}`;
+      const row = await ctx.db.query('limits').withIndex('by_key', q => q.eq('key', key)).unique();
+      const count = row && row.start === start ? row.count : 0;
+      if (count >= limit) throw refuse('limit', `The team's limit is ${limit} messages an hour from one person`);
+      if (row) await ctx.db.patch('limits', row._id, { start, count: count + 1 });
+      else await ctx.db.insert('limits', { key, start, count: 1 });
     }
     let parent = null;
     if (a.replyTo) {
@@ -77,7 +84,11 @@ export const send = mutation({
       throw refuse('exists', 'A message with this id was already sent');
     const row = { mid: a.mid, from: me.pid, fromDevice: device.did, to: to.pid, kind: a.kind, text: a.text, replyTo: a.replyTo, sentAt: a.sentAt, sig: a.sig };
     const place = await toThread(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
-    await ctx.db.insert('messages', { ...row, ...place });
+    const box = await inboxCount(ctx, to.pid);
+    const rseq = box.n + 1;
+    if (box.row) await ctx.db.patch('inboxes', box.row._id, { n: rseq });
+    else await ctx.db.insert('inboxes', { pid: to.pid, n: rseq });
+    await ctx.db.insert('messages', { ...row, ...place, rseq });
     await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind });
     return view(row);
   },
@@ -133,8 +144,9 @@ async function toThread(
   return { thread: key, seq, nth: toA ? nA : nB, ...(asks ? { open: true } : {}) };
 }
 
-/** The live line: messages to me not yet acknowledged, oldest first. A live view of this re-runs when one
- * arrives, and also when my pass or laptop changes, so a cut-off laptop hears it at once. */
+/** The live line: messages to me that this laptop hasn't taken yet, oldest first. Each of my laptops has its own
+ * place, so every one of them gets every message. A live view of this re-runs when one arrives, and also when my pass
+ * or laptop changes, so a cut-off laptop hears it at once. */
 export const pending = query({
   args: { pass: v.string() },
   handler: async (ctx, { pass }) => {
@@ -142,21 +154,40 @@ export const pending = query({
     if ('error' in c) return { status: c.error, messages: [] };
     const rows = await ctx.db
       .query('messages')
-      .withIndex('by_to_delivered', q => q.eq('to', c.person.pid).eq('deliveredAt', undefined))
+      .withIndex('by_to_rseq', q => q.eq('to', c.person.pid).gt('rseq', c.device.cursor ?? 0))
       .take(50);
     return { status: 'ok' as const, messages: rows.map(view) };
   },
 });
 
-/** A laptop has the message: it stops being sent again. */
+/** This laptop has the message (and every one before it): they stop being sent to this laptop. Other laptops of the
+ * same person still get them. */
 export const ack = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
     // Only a laptop takes delivery: opening the board in a browser never marks a note as on your laptop.
-    const { person: me } = await requireLaptop(ctx, pass);
+    const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
-    if (!m || m.to !== me.pid) return { ok: false };
+    if (!m || m.to !== me.pid || m.rseq === undefined) return { ok: false };
+    if (m.rseq > (device.cursor ?? 0)) await ctx.db.patch('devices', device._id, { cursor: m.rseq });
     if (!m.deliveredAt) await ctx.db.patch('messages', m._id, { deliveredAt: Date.now() });
+    return { ok: true };
+  },
+});
+
+const CLAIM_MS = 15 * 60_000; // a laptop that took a question and went quiet for this long lets another try
+
+/** One laptop answers each question: the first of its person's laptops to claim it. Two laptops never both answer. */
+export const claimAnswer = mutation({
+  args: { pass: v.string(), id: v.string() },
+  handler: async (ctx, { pass, id }) => {
+    const { person: me, device } = await requireLaptop(ctx, pass);
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
+    if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
+    const now = Date.now();
+    if (m.claimedBy && m.claimedBy !== device.did && (m.claimedAt ?? 0) > now - CLAIM_MS)
+      return { ok: false, why: 'taken' as const };
+    await ctx.db.patch('messages', m._id, { claimedBy: device.did, claimedAt: now });
     return { ok: true };
   },
 });

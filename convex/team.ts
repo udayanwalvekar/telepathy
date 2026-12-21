@@ -1,7 +1,7 @@
 // The team: who is on it, invites, laptops, rules, guidelines and goals.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import { INVITE_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, setSetting } from './lib';
+import { INVITE_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting } from './lib';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -28,9 +28,13 @@ export const people = query({
   handler: async (ctx, { pass }) => {
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error, people: [], devices: [] };
-    const people = await ctx.db.query('people').take(1000);
+    // Only people let in: someone whose first laptop still waits for approval isn't on the team yet.
+    const people = (await ctx.db.query('people').take(1000)).filter(p => p.approved);
+    const known = new Set(people.map(p => p.pid));
     // Browsers only read, so laptops never need their keys to check a message.
-    const devices = (await ctx.db.query('devices').take(5000)).filter(d => d.status !== 'pending' && d.kind !== 'browser');
+    const devices = (await ctx.db.query('devices').take(5000)).filter(
+      d => d.status !== 'pending' && d.kind !== 'browser' && known.has(d.pid),
+    );
     return {
       status: 'ok' as const,
       people: people.filter(p => !p.removed).map(pub),
@@ -54,12 +58,17 @@ export const invite = mutation({
     if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'An invite hash is 64 hex characters');
     const expiresAt = Date.now() + INVITE_MS;
     if (a.kind === 'laptop') {
+      if (me.role === 'guest' || me.agentOf) throw refuse('forbidden', 'Guests and agents can’t add laptops');
       await ctx.db.insert('invites', { hash: a.hash, kind: 'laptop', forPid: me.pid, createdBy: me.pid, expiresAt });
     } else if (a.kind === 'agent') {
       // Your own agent: it joins as a member that belongs to you.
       if (me.role === 'guest' || me.agentOf) throw refuse('forbidden', 'Guests and agents can’t add agents');
-      if (!a.name) throw refuse('bad-request', 'Name the agent');
-      await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name: a.name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, expiresAt });
+      const name = (a.name ?? '').trim();
+      if (!name || name.length > 80) throw refuse('bad-request', 'Name the agent');
+      // An agent never takes a person's name: it would read as that person.
+      for (const p of await ctx.db.query('people').take(1000))
+        if (!p.removed && !p.agentOf && sameName(name, p.name)) throw refuse('bad-request', `An agent can’t be called ${p.name}: that’s a person on the team`);
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, expiresAt });
     } else {
       if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can invite people');
       if (a.role === 'admin' && me.role !== 'owner') throw refuse('forbidden', 'Only the owner can make admins');
@@ -95,8 +104,14 @@ export const devices = query({
   },
 });
 
-/** Approves a waiting laptop, by its id or its pairing code. Who may: the owner or an admin; or you, for your
- * own laptop or your own agent. Agents never approve anything. */
+/**
+ * Approves a waiting laptop, by its id or its pairing code. Who may, by what the laptop joined with:
+ *   another laptop of yours           only you (nobody else saw its screen; an admin can't add a laptop to your name)
+ *   your agent                        only you
+ *   a new person                      whoever invited them, or an admin
+ *   a board in a browser              only its own person
+ * Agents never approve anything, and only the owner approves anything of the owner's.
+ */
 export const approve = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
@@ -114,17 +129,34 @@ export const approve = mutation({
     if (d && d.kind === 'browser' && (d.until ?? 0) < Date.now()) d = null;
     if (!d || d.status !== 'pending') throw refuse('not-found', 'No laptop waiting with that id or code');
     const owner = await person(ctx, d.pid);
-    // A board in a browser is approved only by its own person (or the person whose agent it is), from a laptop:
-    // nobody else sees the code on that browser's screen.
-    if (d.kind === 'browser' && d.pid !== me.pid && owner?.agentOf !== me.pid)
-      throw refuse('forbidden', `Only ${owner?.name ?? 'its person'} can approve their own browser`);
-    const mine = d.pid === me.pid || owner?.agentOf === me.pid;
-    const isNewPerson = !(await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', d!.pid)).take(100)).some(x => x.status !== 'pending');
-    if (!isAdmin(me) && !(mine && (!isNewPerson || owner?.agentOf === me.pid)))
-      throw refuse('forbidden', 'Only the owner or an admin can approve someone new');
+    if (!owner || owner.removed) throw refuse('not-found', 'No laptop waiting with that id or code');
+    const mine = d.pid === me.pid || owner.agentOf === me.pid;
+    let ok: boolean;
+    let who: string;
+    if (d.kind === 'browser') {
+      // Nobody else sees the code on that browser's screen.
+      ok = mine;
+      who = `Only ${owner.name} can approve their own browser`;
+    } else if (owner.role === 'owner') {
+      ok = me.pid === owner.pid;
+      who = 'Only the owner approves the owner’s laptops';
+    } else if (owner.agentOf || d.inviteKind === 'agent') {
+      ok = owner.agentOf === me.pid;
+      who = 'Only the person an agent belongs to can approve it';
+    } else if (d.inviteKind === 'laptop' || owner.approved) {
+      // Another laptop of someone already on the team: theirs alone.
+      ok = d.pid === me.pid;
+      who = `Only ${owner.name} can approve another laptop of theirs`;
+    } else {
+      // A new person: whoever invited them, or an admin.
+      ok = (d.invitedBy !== undefined && d.invitedBy === me.pid) || isAdmin(me);
+      who = 'Only whoever invited them, or the owner or an admin, can approve someone new';
+    }
+    if (!ok) throw refuse('forbidden', who);
     await ctx.db.patch('devices', d._id, { status: 'active', approvedBy: me.pid });
+    if (!owner.approved) await ctx.db.patch('people', owner._id, { approved: true });
     await log(ctx, me.pid, 'device.approved', { did: d.did, kind: d.kind });
-    return { ok: true, person: owner?.name ?? '', kind: d.kind };
+    return { ok: true, person: owner.name, kind: d.kind };
   },
 });
 
@@ -135,7 +167,11 @@ export const removeDevice = mutation({
     const { person: me } = await requireLaptop(ctx, pass);
     const d = await device(ctx, id);
     if (!d || d.status === 'removed') throw refuse('not-found', 'No such laptop');
-    if (d.pid !== me.pid && !isAdmin(me)) throw refuse('forbidden', 'You can only cut off your own laptops');
+    const whose = await person(ctx, d.pid);
+    // Yours and your agents' are yours to cut off; an admin may cut off anyone's but the owner's.
+    const mine = d.pid === me.pid || (!!whose?.agentOf && whose.agentOf === me.pid);
+    if (!mine && whose?.role === 'owner') throw refuse('forbidden', 'Only the owner can cut off the owner’s laptops');
+    if (!mine && !isAdmin(me)) throw refuse('forbidden', 'You can only cut off your own laptops and your agents’');
     await ctx.db.patch('devices', d._id, { status: 'removed' });
     await endPasses(ctx, d.did);
     await log(ctx, me.pid, 'device.removed', { did: id });

@@ -5,9 +5,8 @@
 // then runs the real work. The count is committed even when the work then refuses (a wrong invite, a bad proof), which
 // a count inside the same write couldn't be: Convex undoes a refused write, counter and all. Fixed windows; rows exist
 // only for real invites, laptops and links plus one per kind of junk, and the sweep clears old ones.
-import { v } from 'convex/values';
+import { ConvexError, v } from 'convex/values';
 import { internalMutation } from './_generated/server';
-import { refuse } from './lib';
 
 type Rule = { key: string; max: number; ms: number };
 const MINUTE = 60_000;
@@ -80,4 +79,8 @@ export const knock = internalMutation({
 });
 
 export const slowDown = (retryAfter: number) =>
-  refuse('slow-down', `Too many tries just now. Try again in ${Math.max(1, Math.ceil(retryAfter / 1000))} seconds.`);
+  new ConvexError({
+    code: 'slow-down',
+    message: `Too many tries just now. Try again in ${Math.max(1, Math.ceil(retryAfter / 1000))} seconds.`,
+    retryAfter: Math.max(1000, Math.ceil(retryAfter)),
+  });

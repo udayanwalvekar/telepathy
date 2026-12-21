@@ -12,6 +12,8 @@ export default defineSchema({
     // An agent member belongs to a person, who answers for it.
     agentOf: v.optional(v.string()),
     removed: v.optional(v.boolean()),
+    // Set once their first laptop is approved. Until then they aren't listed and can't be messaged.
+    approved: v.optional(v.boolean()),
   })
     .index('by_pid', ['pid'])
     .index('by_agentOf', ['agentOf']),
@@ -28,6 +30,12 @@ export default defineSchema({
     alg: v.optional(v.union(v.literal('ed25519'), v.literal('p256'))),
     // A browser waiting for approval gives up at this time: an old code can't be approved later by mistake.
     until: v.optional(v.number()),
+    // Who made the invite this laptop joined with, and what kind it was: approval is theirs to give (team.approve).
+    invitedBy: v.optional(v.string()),
+    inviteKind: v.optional(v.union(v.literal('person'), v.literal('laptop'), v.literal('agent'))),
+    // Delivery is per laptop: the place (rseq) of the last message to its person this laptop took. Every laptop of a
+    // person gets every message.
+    cursor: v.optional(v.number()),
   })
     .index('by_did', ['did'])
     .index('by_pid', ['pid'])
@@ -56,7 +64,9 @@ export default defineSchema({
     createdBy: v.optional(v.string()),
     expiresAt: v.number(),
     usedAt: v.optional(v.number()),
-  }).index('by_hash', ['hash']),
+  })
+    .index('by_hash', ['hash'])
+    .index('by_expiresAt', ['expiresAt']),
 
   messages: defineTable({
     mid: v.string(),
@@ -68,7 +78,14 @@ export default defineSchema({
     replyTo: v.optional(v.string()),
     sentAt: v.number(),
     sig: v.string(),
+    // When the first of the recipient's laptops took it (for the board's "delivered"). Each laptop keeps its own
+    // place (devices.cursor), so this never decides what a laptop is sent.
     deliveredAt: v.optional(v.number()),
+    // Its place among every message to `to` (1, 2, 3...): each laptop of theirs is sent what's after its cursor.
+    rseq: v.optional(v.number()),
+    // The laptop that answers a question for its person: one per question, so two laptops never both answer.
+    claimedBy: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     // For the board: which conversation, its place in it (1, 2, 3...), and its number among the messages to `to`
     // in it, so the board reads only what's new. A question or task stays `open` until `to` replies to it.
     thread: v.optional(v.string()),
@@ -81,9 +98,11 @@ export default defineSchema({
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
     .index('by_to_open', ['to', 'open'])
-    .index('by_to_delivered', ['to', 'deliveredAt'])
-    .index('by_from_sentAt', ['from', 'sentAt'])
+    .index('by_to_rseq', ['to', 'rseq'])
     .index('by_pair', ['from', 'to', 'sentAt']),
+
+  // One row per person: how many messages have been sent to them (each message's rseq).
+  inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),
 
   // One row per conversation (two people), kept up to date by every message, so the board lists conversations
   // without reading their messages. a and b are the two people's ids in sorted order; key is "a|b".

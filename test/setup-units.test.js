@@ -12,6 +12,7 @@ import { regionFor } from '../src/setup/region.js';
 import { STARTING_POINTS, USES, settingsFor } from '../src/setup/starting-points.js';
 import { cutAnsi, keys } from '../src/setup/ui.js';
 import { parsePeople } from '../src/setup/owner.js';
+import { isOfficial } from '../src/setup/install.js';
 import { ROOT } from './sandbox.js';
 
 describe('setup and join, part by part', () => {
@@ -91,15 +92,34 @@ describe('setup and join, part by part', () => {
     assert.deepEqual(parsePeople('Anmol;  Pranav Shah\nGita'), ['Anmol', 'Pranav Shah', 'Gita']);
   });
 
-  it('the invite page names only an install source a shell reads as one word', () => {
-    for (const ok of [
+  it('the invite page names only the official package at an exact version or the official repo at a full commit', () => {
+    const ok = [
       '@udayanwalvekar/telepathy@0.1.0',
-      'github:udayanwalvekar/telepathy#2f1c9ab',
-      '/Users/x/My Projects/telepathy',
-    ])
-      assert.ok(okInstall(ok), ok);
-    for (const bad of ['x"; rm -rf ~', '$(whoami)', '`id`', 'a\nb', 'pkg && curl evil', ' lead'])
-      assert.ok(!okInstall(bad), bad);
+      '@udayanwalvekar/telepathy@1.2.3-rc.1',
+      'github:udayanwalvekar/telepathy#0123456789abcdef0123456789abcdef01234567',
+    ];
+    const bad = [
+      'github:udayanwalvekar/telepathy#2f1c9ab', // a short commit can be made to match another one
+      '/Users/x/My Projects/telepathy', // a folder on the owner's laptop
+      '/Users/x/telepathy',
+      '@udayanwalvekar/telepathy', // no exact version
+      '@udayanwalvekar/telepathy@^0.1.0',
+      '@udayanwalvekar/telepathy@latest',
+      'evil-pkg@1.0.0',
+      '@someone/telepathy@0.1.0',
+      'github:someone/telepathy#0123456789abcdef0123456789abcdef01234567',
+      '--registry=https://evil.example',
+      '-y',
+      'x"; rm -rf ~',
+      '$(whoami)',
+      '`id`',
+      'a\nb',
+      'pkg && curl evil',
+      ' @udayanwalvekar/telepathy@0.1.0',
+    ];
+    for (const s of ok) assert.ok(okInstall(s) && isOfficial(s), s);
+    // The server's rule and the laptop's rule are the same rule.
+    for (const s of bad) assert.ok(!okInstall(s) && !isOfficial(s), s);
   });
 
   it('terminal keys: arrows, Enter, Backspace, Ctrl-C, and a pasted run of text', () => {
