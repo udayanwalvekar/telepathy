@@ -88,7 +88,7 @@ export class BoardSession {
     const time = Date.now();
     const proof = await signWith(this.key, boardText(token, this.key.publicKey, this.key.alg, time));
     try {
-      const out = await this.convex.mutation('board:redeem', { token, publicKey: this.key.publicKey, alg: this.key.alg, did, label, time, proof });
+      const out = await this.convex.action('board:redeem', { token, publicKey: this.key.publicKey, alg: this.key.alg, did, label, time, proof });
       this.key.did = did;
       return out;
     } catch (e) {
@@ -111,7 +111,7 @@ export class BoardSession {
     const sig = await signWith(this.key, signInText(this.key.did, passHash, time, nonce));
     let out;
     try {
-      out = await this.convex.mutation('auth:signIn', { did: this.key.did, passHash, time, nonce, sig });
+      out = await this.convex.action('auth:signIn', { did: this.key.did, passHash, time, nonce, sig });
     } catch (e) {
       throw wrap(e);
     }

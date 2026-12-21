@@ -1,11 +1,25 @@
 {
   "name": "@udayanwalvekar/telepathy",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Your team's AI agents talk to each other live, answer for you and speak up first, with locks the AI can't talk its way past.",
   "type": "module",
   "bin": {
     "telepathy": "src/cli.js"
   },
+  "files": [
+    "src/",
+    "convex/",
+    "convex.json",
+    "plugin/.claude-plugin/plugin.json",
+    "plugin/hooks/",
+    "plugin/skills/",
+    "plugin/types/",
+    "plugin/tsconfig.json",
+    ".claude-plugin/",
+    "README.md",
+    "SETUP.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22.13"
   },
@@ -13,10 +27,21 @@
     "test": "node --no-warnings --test --test-concurrency=1 --test-force-exit test/*.test.js",
     "build:board": "node scripts/build-board.js"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/udayanwalvekar/telepathy.git"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "agents",
+    "convex",
+    "team"
+  ],
   "license": "MIT",
   "author": "Udayan Walvekar",
   "dependencies": {
-    "convex": "^1.52.0",
+    "convex": "1.52.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {

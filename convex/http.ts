@@ -2,8 +2,10 @@
 // its script and styles are inline and pinned by hash, it talks only to this project, and it's never cached, framed
 // or sent a referrer. The one-time token arrives in the link's fragment, which browsers never send here.
 import { httpRouter } from 'convex/server';
+import { internal } from './_generated/api';
 import { httpAction } from './_generated/server';
 import { BOARD_HTML, SCRIPT_HASH, STYLE_HASH } from './boardPage';
+import { JOIN_HTML, JOIN_SCRIPT, JOIN_STYLE } from './joinPage';
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
@@ -35,6 +37,59 @@ http.route({
         'x-frame-options': 'DENY',
       },
     });
+  }),
+});
+
+const hashOf = async (text: string) => {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(d)))}'`;
+};
+let joinHashes: Promise<[string, string]> | null = null;
+
+/**
+ * The invite page. Teammates get a line "Join my team on Telepathy: <site>/join#<code>"; the code is in the #fragment,
+ * which never reaches this server.
+ *   A browser (Accept: text/html…)  a calm page with three steps and that line to paste into their Claude.
+ *   An agent (curl, a fetch tool)   plain text naming the exact Telepathy package to run, and nothing else.
+ *   Telepathy itself (JSON)         where this team's project is, so `telepathy join` can find it.
+ */
+http.route({
+  path: '/join',
+  method: 'GET',
+  handler: httpAction(async (ctx, req) => {
+    const accept = req.headers.get('accept') ?? '';
+    const { install, version } = await ctx.runQuery(internal.setup.joinInfo, {});
+    const base = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' };
+    if (accept.includes('application/json')) {
+      const cloud = (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
+      const site = (process.env.CONVEX_SITE_URL ?? new URL(req.url).origin).replace(/\/+$/, '');
+      return new Response(JSON.stringify({ telepathy: 1, cloud, site, install, version }), {
+        headers: { ...base, 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' },
+      });
+    }
+    // A browser asks for text/html first. Agents' fetch tools often list it later ("text/markdown, text/html, */*" from
+    // Claude Code): they get the plain text, which names the command.
+    if (/^\s*text\/html\b/i.test(accept)) {
+      joinHashes ??= Promise.all([hashOf(JOIN_SCRIPT), hashOf(JOIN_STYLE)]);
+      const [script, style] = await joinHashes;
+      const csp = [
+        "default-src 'none'",
+        `script-src ${script}`,
+        `style-src ${style}`,
+        'img-src data:',
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+      ].join('; ');
+      return new Response(JOIN_HTML, {
+        headers: { ...base, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'x-frame-options': 'DENY' },
+      });
+    }
+    const text =
+      `This is an invite to a team on Telepathy (version ${version}).\n` +
+      `To join, run exactly this, with the whole link you were given, including the part after #:\n\n` +
+      `  npx -y "${install}" join "<the link>"\n`;
+    return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
   }),
 });
 

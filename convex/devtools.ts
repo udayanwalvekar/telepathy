@@ -4,7 +4,7 @@ import { v } from 'convex/values';
 import { internalMutation } from './_generated/server';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -73,5 +73,14 @@ export const nameTeam = internalMutation({
     const row = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', 'team_name')).unique();
     if (row) await ctx.db.patch('settings', row._id, { value: JSON.stringify(name) });
     else await ctx.db.insert('settings', { key: 'team_name', value: JSON.stringify(name) });
+  },
+});
+
+/** Tests knock on the doors until they're turned away, then open them again for the next test. */
+export const clearLimits = internalMutation({
+  args: {},
+  handler: async ctx => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    for (const row of await ctx.db.query('limits').take(10_000)) await ctx.db.delete('limits', row._id);
   },
 });

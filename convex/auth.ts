@@ -1,8 +1,12 @@
 // Joining the team and signing in. A laptop proves it holds its key; the private key never comes here.
+//
+// Both are doors anyone can knock on without a pass, so each is an action that counts the knock first (convex/limits.ts)
+// and then does the real work in one write (joinTx, signInTx). A refused join or sign-in still counts.
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
-import { internalMutation, mutation } from './_generated/server';
+import { action, internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, SKEW_MS, device, joinText, log, pairCode, passMsFor, refuse, sha256, signInText, useNonce, verifyEd, verifySig } from './lib';
+import { slowDown } from './limits';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
 const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
@@ -10,18 +14,42 @@ const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
 /** Joins with an invite. Every new laptop waits for approval: the person approving checks the pairing code
  * matches what this laptop shows, so an invite that was forwarded or copied gets nobody in. Only the owner's
  * very first laptop, joining with the invite made by whoever deployed the project, is active at once. */
-export const join = mutation({
-  args: {
-    invite: v.string(),
-    publicKey: v.string(),
-    name: v.optional(v.string()),
-    label: v.optional(v.string()),
-    time: v.number(),
-    proof: v.string(),
-    pid: v.string(),
-    did: v.string(),
+const joinArgs = {
+  invite: v.string(),
+  publicKey: v.string(),
+  name: v.optional(v.string()),
+  label: v.optional(v.string()),
+  time: v.number(),
+  proof: v.string(),
+  pid: v.string(),
+  did: v.string(),
+};
+type Joined = { pid: string; did: string; status: 'active' | 'pending'; name: string; role: string; pairCode: string };
+
+export const join = action({
+  args: joinArgs,
+  handler: async (ctx, a): Promise<Joined> => {
+    const real: string | null = await ctx.runQuery(internal.auth.realInvite, { invite: a.invite });
+    const k = await ctx.runMutation(internal.limits.knock, real ? { door: 'join', subject: real } : { door: 'joinBad' });
+    if (!k.ok) throw slowDown(k.retryAfter);
+    return ctx.runMutation(internal.auth.joinTx, a);
   },
-  handler: async (ctx, a) => {
+});
+
+/** Whether an invite exists and is still usable (by its hash's first characters, for its own counter), or null. */
+export const realInvite = internalQuery({
+  args: { invite: v.string() },
+  handler: async (ctx, { invite }) => {
+    if (invite.length > 200) return null;
+    const hash = await sha256(invite);
+    const inv = await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+    return inv && !inv.usedAt && inv.expiresAt > Date.now() ? hash.slice(0, 24) : null;
+  },
+});
+
+export const joinTx = internalMutation({
+  args: joinArgs,
+  handler: async (ctx, a): Promise<Joined> => {
     if (!fresh(a.time)) throw refuse('stale', 'This join is too old, or the laptop’s clock is off');
     if (!(await verifyEd(a.publicKey, joinText(a.invite, a.publicKey, a.time), a.proof)))
       throw refuse('bad-proof', 'The proof doesn’t match the key');
@@ -70,8 +98,30 @@ export const join = mutation({
 
 /** Signs in: the laptop (or browser) makes a random pass, sends only its hash, and signs that. A laptop's pass lasts
  * 12 hours, a browser's an hour. */
-export const signIn = mutation({
-  args: { did: v.string(), passHash: v.string(), time: v.number(), nonce: v.string(), sig: v.string() },
+const signInArgs = { did: v.string(), passHash: v.string(), time: v.number(), nonce: v.string(), sig: v.string() };
+
+export const signIn = action({
+  args: signInArgs,
+  handler: async (ctx, a): Promise<{ expiresAt: number }> => {
+    const real: boolean = await ctx.runQuery(internal.auth.signedByLaptop, a);
+    const k = await ctx.runMutation(internal.limits.knock, real ? { door: 'signIn', subject: a.did } : { door: 'signInBad' });
+    if (!k.ok) throw slowDown(k.retryAfter);
+    return ctx.runMutation(internal.auth.signInTx, a);
+  },
+});
+
+/** Whether a sign-in was really signed by that laptop's key (only it can knock on its own counter). */
+export const signedByLaptop = internalQuery({
+  args: signInArgs,
+  handler: async (ctx, a) => {
+    if (!/^[0-9a-f]{64}$/.test(a.passHash)) return false;
+    const d = await device(ctx, a.did);
+    return !!d && (await verifySig(d.alg, d.publicKey, signInText(a.did, a.passHash, a.time, a.nonce), a.sig));
+  },
+});
+
+export const signInTx = internalMutation({
+  args: signInArgs,
   handler: async (ctx, a) => {
     if (!hex(64).test(a.passHash)) throw refuse('bad-request', 'A pass hash is 64 hex characters');
     const d = await device(ctx, a.did);

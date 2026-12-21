@@ -51,3 +51,12 @@ export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', di
 
 /** A joining laptop proves it holds the private key for the public key it registers. */
 export const joinText = ({ invite, publicKey, time }) => ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');
+
+/** A laptop that just joined proves it holds its key while it waits for its pairing code to be approved. */
+export const waitText = did => ['TP-WAIT-1', did].join('\n');
+
+/** The six-digit pairing code both screens show for a laptop, from its public key (convex/lib.ts makes the same). */
+export function pairCodeOf(publicKey) {
+  const d = String(parseInt(sha256('TP-PAIR-1\n' + publicKey).slice(0, 8), 16) % 1_000_000).padStart(6, '0');
+  return `${d.slice(0, 3)}-${d.slice(3)}`;
+}

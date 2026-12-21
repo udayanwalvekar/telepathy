@@ -6,11 +6,14 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
-import { joinText, messageText, newId, newKeyPair, sha256, signInText, signText, verifyText } from './crypto.js';
+import { joinText, messageText, newId, newKeyPair, pairCodeOf, sha256, signInText, signText, verifyText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
 const file = (dir, name) => path.join(dir, name);
 const api = anyApi;
+// The team's project can send its own server logs to clients (a dev deployment does): a refused sign-in would print a
+// scary stack trace in the person's terminal. Telepathy says what went wrong itself; TELEPATHY_DEBUG=1 shows them.
+const CONVEX_LOGS = process.env.TELEPATHY_DEBUG === '1';
 
 function readJson(f, fallback) {
   try {
@@ -55,6 +58,10 @@ export class Client {
     this.identity = readJson(file(dir, 'identity.json'), null);
     this.pass = null;
     this._convex = null;
+    // A pass from an earlier run of `telepathy` on this laptop, while it has a while left: each command an agent runs
+    // is its own process, and signing in for every one would cost a Convex call and run into the sign-in limit.
+    const saved = this.identity ? readJson(file(dir, 'pass.json'), null) : null;
+    if (saved?.did === this.identity?.did && saved?.pass && saved.expiresAt - 5 * 60_000 > Date.now()) this.pass = saved.pass;
   }
 
   get joined() {
@@ -62,7 +69,7 @@ export class Client {
   }
 
   get convex() {
-    if (!this._convex) this._convex = new ConvexClient(this.identity.url, { unsavedChangesWarning: false });
+    if (!this._convex) this._convex = new ConvexClient(this.identity.url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
     return this._convex;
   }
 
@@ -71,25 +78,64 @@ export class Client {
     this._convex = null;
   }
 
-  /** Joins a team with an invite. The key pair is made here, and the private half never leaves this laptop. */
-  async join(url, invite, { name, label = os.hostname() } = {}) {
-    const keys = newKeyPair();
+  /** Joins a team with an invite. The key pair is made here, and the private half never leaves this laptop. `site` is
+   * where the team's project serves its pages (the board, invites), when it isn't the usual next door to `url`. */
+  async join(url, invite, { name, label = os.hostname(), site } = {}) {
+    // The key and ids are kept before asking, so if the answer is lost on the way back (the join went through), the
+    // next try finds this laptop already on the team instead of being locked out by its own used invite.
+    const pendingFile = file(this.dir, 'joining.json');
+    let j = readJson(pendingFile, null);
+    if (!j || j.url !== url) {
+      j = { url, ...newKeyPair(), pid: newId('p_'), did: newId('d_') };
+      writePrivate(pendingFile, j);
+    }
     const time = Date.now();
-    const pid = newId('p_');
-    const did = newId('d_');
-    const proof = signText(keys.privateKey, joinText({ invite, publicKey: keys.publicKey, time }));
-    const c = new ConvexClient(url, { unsavedChangesWarning: false });
+    const proof = signText(j.privateKey, joinText({ invite, publicKey: j.publicKey, time }));
+    const c = new ConvexClient(url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
     let out;
     try {
-      out = await c.mutation(api.auth.join, { invite, publicKey: keys.publicKey, name, label, time, proof, pid, did });
+      out = await c.action(api.auth.join, { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did });
     } catch (e) {
-      throw wrap(e);
+      const err = wrap(e);
+      if (err.code === 'bad-invite' || err.code === 'exists') {
+        const resumed = await this.resumeJoin(url, { name, site });
+        if (resumed) return resumed;
+      }
+      throw err;
     } finally {
       await c.close();
     }
-    this.identity = { url, did: out.did, pid: out.pid, name: out.name, publicKey: keys.publicKey, privateKey: keys.privateKey };
-    writePrivate(file(this.dir, 'identity.json'), this.identity);
+    this._keep({ url, site, did: out.did, pid: out.pid, name: out.name, publicKey: j.publicKey, privateKey: j.privateKey });
     return { status: out.status, pairCode: out.pairCode, person: { id: out.pid, name: out.name, role: out.role } };
+  }
+
+  _keep({ url, site, did, pid, name, publicKey, privateKey }) {
+    this.identity = { url, ...(site ? { site } : {}), did, pid, name, publicKey, privateKey };
+    writePrivate(file(this.dir, 'identity.json'), this.identity);
+    fs.rmSync(file(this.dir, 'joining.json'), { force: true });
+  }
+
+  /**
+   * Finishes a join whose answer never arrived: if the key kept for it is on the team (it can sign in, or it waits for
+   * approval), this laptop takes that place. Returns what join() would have, or null.
+   */
+  async resumeJoin(url, { name, site } = {}) {
+    const j = readJson(file(this.dir, 'joining.json'), null);
+    if (!j || j.url !== url) return null;
+    const probe = new Client(this.dir);
+    probe.identity = { url, did: j.did, pid: j.pid, publicKey: j.publicKey, privateKey: j.privateKey };
+    let status;
+    try {
+      await probe.signIn();
+      status = 'active';
+    } catch (e) {
+      status = e.code === 'pending' ? 'pending' : null;
+    } finally {
+      await probe.close();
+    }
+    if (!status) return null;
+    this._keep({ url, site, did: j.did, pid: j.pid, name: name ?? null, publicKey: j.publicKey, privateKey: j.privateKey });
+    return { status, pairCode: pairCodeOf(j.publicKey), person: { id: j.pid, name: name ?? null }, resumed: true };
   }
 
   /** Signs in with this laptop's key and gets a pass for 12 hours. Only the pass's hash leaves the laptop. */
@@ -100,12 +146,16 @@ export class Client {
     const time = Date.now();
     const nonce = randomBytes(16).toString('hex');
     const sig = signText(this.identity.privateKey, signInText({ did: this.identity.did, passHash, time, nonce }));
+    let out;
     try {
-      await this.convex.mutation(api.auth.signIn, { did: this.identity.did, passHash, time, nonce, sig });
+      out = await this.convex.action(api.auth.signIn, { did: this.identity.did, passHash, time, nonce, sig });
     } catch (e) {
       throw wrap(e);
     }
     this.pass = pass;
+    try {
+      writePrivate(file(this.dir, 'pass.json'), { did: this.identity.did, pass, expiresAt: out?.expiresAt ?? 0 });
+    } catch {}
     return pass;
   }
 
@@ -259,9 +309,68 @@ export class Client {
    * goes in the link's fragment (#t=...), which browsers never send to a server; only its hash goes to the team. */
   async boardLink() {
     const token = randomBytes(24).toString('base64url');
-    const { expiresAt, site } = await this.call('mutation', api.board.makeLink, { hash: sha256(token) });
-    const base = (site || siteFor(this.identity.url)).replace(/\/+$/, '');
-    return { url: `${base}/board#t=${token}`, expiresAt };
+    const hash = sha256(token);
+    const { expiresAt, site } = await this.call('mutation', api.board.makeLink, { hash });
+    const base = (site || this.site).replace(/\/+$/, '');
+    return { url: `${base}/board#t=${token}`, expiresAt, hash };
+  }
+  /** What became of a board link: not opened, a browser waiting with its pairing code, or approved. */
+  linkState(hash) {
+    return this.call('query', api.board.linkState, { hash });
+  }
+  /** Where the team's project serves its pages. */
+  get site() {
+    return (this.identity?.site || siteFor(this.identity.url)).replace(/\/+$/, '');
+  }
+  /** The line a teammate pastes into their own Claude. The code rides in the link's #fragment, which no server sees. */
+  inviteLine(code) {
+    return `Join my team on Telepathy: ${this.site}/join#${code}`;
+  }
+  /**
+   * Waits, live, for this laptop's pairing code to be approved. Calls onStatus({ status, pairCode? }) on each change;
+   * resolves with the final status: 'active', 'not-approved', 'cut-off', or 'timeout' after `ms`.
+   */
+  waitForApproval(onStatus = () => {}, ms = 30 * 60_000) {
+    const sig = signText(this.identity.privateKey, waitText(this.identity.did));
+    return new Promise(resolve => {
+      let stop = null;
+      const done = status => {
+        clearTimeout(timer);
+        stop?.();
+        resolve(status);
+      };
+      const timer = setTimeout(() => done('timeout'), ms);
+      stop = this.convex.onUpdate(
+        api.board.pairing,
+        { did: this.identity.did, sig },
+        r => {
+          onStatus(r);
+          if (r.status === 'active' || r.status === 'not-approved' || r.status === 'cut-off') done(r.status);
+        },
+        () => {},
+      );
+    });
+  }
+  /** Laptops and browsers waiting for approval that this person may approve, with the code each one shows. */
+  async pending() {
+    const { devices } = await this.devices();
+    return devices.filter(d => d.status === 'pending');
+  }
+  /** Questions and tasks to me with no answer yet. */
+  waiting() {
+    return this.call('query', api.board.waiting);
+  }
+  /** My conversations, newest first. */
+  threads() {
+    return this.call('query', api.board.threads, { scope: 'mine' });
+  }
+  /** One message I may read. */
+  message(id) {
+    return this.call('query', api.board.one, { id });
+  }
+  /** The latest messages in a conversation (thread key "a|b"). */
+  history(thread) {
+    return this.call('query', api.board.history, { thread });
   }
   approve(id) {
     return this.call('mutation', api.team.approve, { id });
@@ -275,8 +384,10 @@ export class Client {
   settings() {
     return this.call('query', api.team.getSettings);
   }
-  setSettings({ rules, guidelines, goals }) {
+  setSettings({ rules, guidelines, goals, team, startingPoint }) {
     return this.call('mutation', api.team.setSettings, {
+      ...(team !== undefined ? { team } : {}),
+      ...(startingPoint !== undefined ? { startingPoint } : {}),
       ...(rules !== undefined ? { rules: JSON.stringify(rules) } : {}),
       ...(guidelines !== undefined ? { guidelines } : {}),
       ...(goals !== undefined ? { goals } : {}),

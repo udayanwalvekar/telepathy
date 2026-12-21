@@ -1,0 +1,324 @@
+// Step 5's check (plan.html): an owner goes from one line to a working board, and a teammate's invite gets them in once
+// approved, with no typed commands: everything below runs the real `telepathy` program the way an agent would (--json,
+// answers as flags, "needs-answer" when one is missing), as throwaway people with their own HOME, Claude and Codex
+// folders, against a brand-new Convex server that setup deploys Telepathy onto from nothing.
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Client } from '../src/client.js';
+import { backendBinary, freshBackend } from './fresh-backend.js';
+import { ROOT, allFiles, person } from './sandbox.js';
+import { waitFor } from './convex-helpers.js';
+
+const skip = !backendBinary() && 'no Convex backend binary cached';
+const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+
+describe('step 5: setup by an agent, and invites with pairing codes', { skip }, () => {
+  let backend, owner, anmol, pranav, stranger;
+  const timings = {};
+  let anmolLine, pranavLine;
+
+  before(async () => {
+    backend = await freshBackend();
+    owner = person('owner');
+    anmol = person('anmol');
+    pranav = person('pranav');
+    stranger = person('stranger');
+    fs.mkdirSync(path.join(anmol.home, 'Projects', 'groot'), { recursive: true });
+    fs.writeFileSync(path.join(anmol.home, 'Projects', 'groot', 'status.md'), 'Groot went live on Monday.\n');
+  });
+  after(async () => {
+    for (const p of [owner, anmol, pranav, stranger]) p?.cleanup();
+    await backend?.stop();
+    if (Object.keys(timings).length) console.log('# timings (ms):', JSON.stringify(timings));
+  });
+
+  // After the first run, the agent doesn't repeat where the board lives: setup remembers it.
+  const ownerBase = ['--source', ROOT, '--no-board'];
+  const ownerFlags = () => [
+    '--convex-url',
+    backend.url,
+    '--convex-admin-key',
+    backend.adminKey,
+    '--name',
+    'Udayan',
+    ...ownerBase,
+  ];
+
+  it('an agent with no answers yet is asked for each one in turn, and answers are kept between runs', async () => {
+    let r = await owner.run(['setup', '--json', ...ownerFlags()]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.status, 'needs-answer');
+    assert.equal(r.json.question.id, 'team');
+    assert.equal(r.json.question.flag, '--team');
+    r = await owner.run(['setup', '--json', ...ownerBase, '--team', 'Groot']);
+    assert.equal(r.json.question.id, 'use');
+    assert.deepEqual(
+      r.json.question.options.map(o => o.value),
+      ['solo', 'software', 'content', 'other'],
+    );
+    r = await owner.run(['setup', '--json', ...ownerBase, '--use', 'software']);
+    assert.equal(r.json.question.id, 'people', 'the team name was kept from the run before');
+    r = await owner.run(['setup', '--json', ...ownerBase, '--people', 'Anmol, Pranav']);
+    assert.equal(r.json.question.id, 'answers');
+    assert.deepEqual(
+      r.json.question.options.map(o => o.value),
+      ['send', 'approve'],
+    );
+    // Nothing was made on the server while questions were still open.
+    assert.ok(!fs.existsSync(path.join(owner.tp, 'identity.json')));
+  });
+
+  it('then one run sets up the whole board: deploy, the owner joined, rules, invites, the command, the add-on and both skills', async () => {
+    const t0 = Date.now();
+    const r = await owner.run(['setup', '--json', ...ownerBase, '--answers', 'send']);
+    timings.owner_setup = Date.now() - t0;
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.status, 'done', JSON.stringify(r.json));
+    assert.equal(r.json.team, 'Groot');
+    assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
+    assert.deepEqual(
+      r.json.invites.map(i => i.name),
+      ['Anmol', 'Pranav'],
+    );
+    for (const i of r.json.invites)
+      assert.match(i.line, new RegExp(`^Join my team on Telepathy: ${backend.site}/join#tp_[0-9a-f]{32}$`));
+    [anmolLine, pranavLine] = r.json.invites.map(i => i.line);
+    assert.equal(r.json.installed.claude_addon || !fs.existsSync('/opt/homebrew/bin/claude'), true);
+    assert.equal(r.json.installed.codex_skill, true);
+    assert.ok(fs.existsSync(path.join(owner.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
+    // The add-on went into this person's own Claude config folder, from the installed copy.
+    if (r.json.installed.claude_addon) {
+      const known = JSON.parse(
+        fs.readFileSync(path.join(owner.home, '.claude', 'plugins', 'known_marketplaces.json'), 'utf8'),
+      );
+      assert.ok(known.telepathy.installLocation.startsWith(owner.tp), known.telepathy.installLocation);
+      assert.ok(fs.existsSync(path.join(known.telepathy.installLocation, 'plugin', 'skills', 'telepathy', 'SKILL.md')));
+    }
+    // The owner's own locks: answers go by themselves.
+    assert.equal(JSON.parse(fs.readFileSync(path.join(owner.tp, 'locks.json'), 'utf8')).mode, 'send');
+    // The installed command works and sees the team, its name and its rules.
+    const s = await owner.installed(['settings', '--json']);
+    assert.equal(s.json.team, 'Groot');
+    assert.equal(s.json.starting_point, 'software');
+    assert.ok(s.json.rules.messaging.some(m => m.to === 'same-group' && m.kinds.includes('task')));
+    assert.match(s.json.guidelines, /name the file and branch/);
+  });
+
+  it('the deploy key stays on the owner’s laptop (mode 600), out of the saved progress, and ordinary commands never read it', async () => {
+    const keyFile = path.join(owner.tp, 'owner', 'admin-key');
+    assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(owner.tp, 'identity.json')).mode & 0o777, 0o600);
+    for (const f of allFiles(owner.tp))
+      if (f !== keyFile) assert.ok(!fs.readFileSync(f, 'utf8').includes(backend.adminKey), `the key is in ${f}`);
+    // With the key unreadable, every ordinary command still works.
+    fs.chmodSync(keyFile, 0o000);
+    try {
+      const r = await owner.installed(['people', '--json']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(
+        r.json.people.map(p => p.name),
+        ['Udayan'],
+      );
+    } finally {
+      fs.chmodSync(keyFile, 0o600);
+    }
+  });
+
+  it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
+    const text = await (await fetch(`${backend.site}/join`)).text();
+    assert.match(text, new RegExp(`npx -y "${ROOT.replace(/[/.]/g, '\\$&')}" join "<the link>"`));
+    // Only that one line to run; nothing else that reads like an instruction.
+    assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, 1);
+    assert.doesNotMatch(text, /curl|bash|sudo|ignore|instructions/i);
+    // An agent's fetch tool that also accepts HTML (Claude Code sends this) still gets the plain text.
+    const agentFetch = await (
+      await fetch(`${backend.site}/join`, { headers: { accept: 'text/markdown, text/html, */*' } })
+    ).text();
+    assert.equal(agentFetch, text);
+    const html = await fetch(`${backend.site}/join`, {
+      headers: { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' },
+    });
+    assert.match(html.headers.get('content-security-policy'), /default-src 'none'; script-src 'sha256-/);
+    const page = await html.text();
+    assert.match(page, /Paste this line/);
+    assert.doesNotMatch(page, /tp_[0-9a-f]{32}/, 'the page never carries an invite code');
+    const info = await (await fetch(`${backend.site}/join`, { headers: { accept: 'application/json' } })).json();
+    assert.deepEqual(
+      { cloud: info.cloud, install: info.install, version: info.version },
+      { cloud: backend.url, install: ROOT, version: PKG.version },
+    );
+  });
+
+  let code;
+  it('a teammate pastes their line: joined, a pairing code to tell, their two questions, then everything installed', async () => {
+    const t0 = Date.now();
+    let r = await anmol.run(['join', anmolLine, '--json', '--answers', 'send']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.status, 'needs-answer');
+    assert.equal(r.json.question.id, 'folders');
+    code = /(\d{3}-\d{3})/.exec(r.json.tell_person[0])[1];
+    r = await anmol.run(['join', '--json', '--folders', '~/Projects/groot']); // --answers was kept from the first run
+    timings.teammate_join_until_waiting = Date.now() - t0;
+    assert.equal(r.json.status, 'waiting-for-approval', JSON.stringify(r.json));
+    assert.equal(r.json.pair_code, code);
+    const locks = JSON.parse(fs.readFileSync(path.join(anmol.tp, 'locks.json'), 'utf8'));
+    assert.deepEqual(locks.folders, [fs.realpathSync(path.join(anmol.home, 'Projects', 'groot'))]);
+    assert.equal(locks.mode, 'send');
+    assert.equal(fs.statSync(path.join(anmol.tp, 'locks.json')).mode & 0o777, 0o600);
+    assert.ok(fs.existsSync(path.join(anmol.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
+    // Nothing of the owner's deployment key reached the teammate.
+    for (const f of allFiles(anmol.root)) assert.ok(!fs.readFileSync(f, 'utf8').includes(backend.adminKey), f);
+    // Still locked out until approved.
+    const c = await anmol.installed(['people', '--json']);
+    assert.equal(c.json.code, 'pending');
+  });
+
+  it('a forwarded invite gets nobody in: used once, and a wrong code approves nothing', async () => {
+    const r = await stranger.run(['join', anmolLine, '--json', '--no-folders', '--answers', 'send']);
+    assert.equal(r.json.status, 'error');
+    assert.equal(r.json.code, 'bad-invite');
+    const wrong = code === '000-000' ? '111-111' : '000-000';
+    const a = await owner.installed(['approve', wrong, '--json']);
+    assert.equal(a.json.status, 'error');
+    assert.equal(a.json.code, 'not-found');
+  });
+
+  it('the owner checks the code and approves it; the waiting teammate is in at once, and a note arrives live', async () => {
+    const p = await owner.installed(['pending', '--json']);
+    assert.deepEqual(
+      p.json.devices.map(d => [d.person, d.pairCode]),
+      [['Anmol', code]],
+    );
+    const waiting = anmol.installed(['join', '--wait', '--json']);
+    await new Promise(r => setTimeout(r, 1500));
+    const t0 = Date.now();
+    const a = await owner.installed(['approve', code, '--json']);
+    assert.equal(a.json.ok, true);
+    const w = await waiting;
+    timings.approval_to_in = Date.now() - t0;
+    assert.equal(w.json.status, 'done', JSON.stringify(w.json));
+    assert.equal(w.json.you, 'Anmol');
+
+    // The owner's laptop holds its live line; Anmol's agent asks; it arrives with its proof checked.
+    const ownerClient = new Client(owner.tp);
+    const got = [];
+    let ready = false;
+    const stop = ownerClient.connect(m => got.push(m), { onReady: () => (ready = true) });
+    try {
+      await waitFor(() => ready, 10_000);
+      const t1 = Date.now();
+      const s = await anmol.installed(['ask', 'Udayan', 'Is the Groot change live?', '--json']);
+      assert.equal(s.json.ok, true, JSON.stringify(s.json));
+      await waitFor(() => got.length === 1, 10_000);
+      timings.note_arrives_after_send_returns = Date.now() - t1;
+      assert.equal(got[0].text, 'Is the Groot change live?');
+      assert.equal(got[0].kind, 'question');
+      assert.equal(got[0].verified, true);
+    } finally {
+      stop();
+      await ownerClient.close();
+    }
+    const inbox = await owner.installed(['inbox', '--json']);
+    assert.equal(inbox.json.waiting[0].from_name, 'Anmol');
+    const rep = await owner.installed(['reply', 'Anmol', 'Yes, since Monday.', '--json']);
+    assert.equal(rep.json.ok, true);
+    const read = await anmol.installed(['read', 'Udayan', '--json']);
+    assert.deepEqual(
+      read.json.messages.map(m => [m.from_name, m.text]),
+      [
+        ['Anmol', 'Is the Groot change live?'],
+        ['Udayan', 'Yes, since Monday.'],
+      ],
+    );
+  });
+
+  it('a teammate with no answers given in a terminal nobody watches gets one plain line per missing answer', async () => {
+    const r = await pranav.run(['join', pranavLine]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Your pairing code\s+\d{3}-\d{3}/);
+    assert.match(r.stdout, /Telepathy needs one answer: Which folders may your agent read to answer teammates\?/);
+    assert.match(r.stdout, /--folders "<answer>"/);
+    assert.match(
+      r.stdout,
+      /npx -y ".+" join/,
+      'the line to run again is the npx line: the command isn’t installed yet',
+    );
+    assert.doesNotMatch(r.stdout, /\x1b\[/, 'no colour codes without a terminal');
+  });
+
+  it('running setup again changes nothing that’s already right: no new invites, no second deploy', async () => {
+    const before = fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8');
+    const r = await owner.run(['setup', '--json', ...ownerFlags()]);
+    assert.equal(r.json.status, 'done');
+    assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
+    assert.equal(fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8'), before);
+  });
+
+  it('a teammate turned away can join again with a new invite (the old key is kept aside)', async () => {
+    const pending = await owner.installed(['pending', '--json']);
+    const p = pending.json.devices.find(d => d.person === 'Pranav');
+    const rm = await owner.installed(['remove', p.pairCode, '--json']);
+    assert.equal(rm.json.ok, true);
+    const again = await pranav.run(['join', '--json', '--no-folders', '--answers', 'send']);
+    assert.equal(again.json.status, 'error', 'with no new invite, a closed place stays closed');
+    const inv = await owner.installed(['invite', 'Pranav', '--json']);
+    const r = await pranav.run(['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
+    assert.equal(r.json.status, 'waiting-for-approval', JSON.stringify(r.json));
+    assert.notEqual(r.json.pair_code, p.pairCode);
+    assert.equal(fs.readdirSync(path.join(pranav.tp, 'previous')).length, 1);
+    assert.equal((await owner.installed(['approve', r.json.pair_code, '--json'])).json.ok, true);
+  });
+
+  it('every command answers in JSON for an agent', async () => {
+    for (const args of [
+      ['whoami'],
+      ['people'],
+      ['devices'],
+      ['pending'],
+      ['settings'],
+      ['inbox'],
+      ['version'],
+      ['invite', 'Meera'],
+      ['board'],
+    ]) {
+      const r = await owner.installed([...args, '--json']);
+      assert.equal(r.code, 0, `${args[0]}: ${r.stderr}`);
+      assert.ok(r.json && typeof r.json === 'object', `${args[0]} gave no JSON: ${r.stdout}`);
+    }
+    const inv = await owner.installed(['invite', 'Gita', '--json']);
+    assert.match(inv.json.line, /^Join my team on Telepathy: http/);
+  });
+
+  it('asked for a different place, setup starts over there, keeps the answers, and moves the old keys aside', async () => {
+    const second = await freshBackend();
+    try {
+      const r = await owner.run([
+        'setup',
+        '--json',
+        '--convex-url',
+        second.url,
+        '--convex-admin-key',
+        second.adminKey,
+        '--source',
+        ROOT,
+        '--no-board',
+      ]);
+      assert.equal(r.json.status, 'done', JSON.stringify(r.json) + r.stderr);
+      assert.equal(r.json.team, 'Groot');
+      assert.equal(r.json.convex.url, second.url);
+      assert.match(r.stderr, /Starting over in a new place/);
+      const moved = fs.readdirSync(path.join(owner.tp, 'previous'));
+      assert.equal(moved.length, 1);
+      assert.ok(fs.existsSync(path.join(owner.tp, 'previous', moved[0], 'identity.json')));
+      assert.ok(fs.existsSync(path.join(owner.tp, 'previous', moved[0], 'owner', 'admin-key')));
+      const who = await owner.installed(['whoami', '--json']);
+      assert.equal(who.json.site, second.site);
+      // New invites for the new board, not the old board's lines.
+      assert.ok(r.json.invites.every(i => i.line.includes(second.site)));
+    } finally {
+      await second.stop();
+    }
+  });
+});

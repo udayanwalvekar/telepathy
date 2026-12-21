@@ -12,7 +12,9 @@
 //   waiting             questions and tasks to you with no answer yet (live)
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
-import { mutation, query, type QueryCtx } from './_generated/server';
+import { internal } from './_generated/api';
+import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from './_generated/server';
+import { slowDown } from './limits';
 import {
   LINK_MS,
   PAIR_MS,
@@ -62,17 +64,62 @@ export const makeLink = mutation({
 
 /** The browser redeems its link with its own new key. It joins as a browser of the link's person, waiting for that
  * person to approve its pairing code from their laptop. A link works once, for five minutes. */
-export const redeem = mutation({
-  args: {
-    token: v.string(),
-    publicKey: v.string(),
-    alg,
-    did: v.string(),
-    label: v.optional(v.string()),
-    time: v.number(),
-    proof: v.string(),
-  },
+const redeemArgs = {
+  token: v.string(),
+  publicKey: v.string(),
+  alg,
+  did: v.string(),
+  label: v.optional(v.string()),
+  time: v.number(),
+  proof: v.string(),
+};
+type Redeemed = { did: string; pairCode: string; name: string; until: number };
+
+/** What became of a link this person made: not opened yet, or opened by a browser now waiting with its pairing code,
+ * or approved. Setup shows that code on the laptop so the person checks it matches the browser's screen. */
+export const linkState = query({
+  args: { pass: v.string(), hash: v.string() },
   handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error };
+    const ok = 'ok' as const;
+    const link = await ctx.db.query('boardLinks').withIndex('by_hash', q => q.eq('hash', a.hash)).unique();
+    if (!link || link.pid !== c.person.pid) return { status: ok, state: 'unknown' as const };
+    if (!link.browser) return { status: ok, state: 'unused' as const, expiresAt: link.expiresAt };
+    const d = await device(ctx, link.browser);
+    if (!d) return { status: ok, state: 'unknown' as const };
+    if (d.status === 'active') return { status: ok, state: 'approved' as const, did: d.did };
+    if (d.status === 'removed') return { status: ok, state: 'gone' as const, did: d.did };
+    return { status: ok, state: 'waiting' as const, did: d.did, pairCode: await pairCode(d.publicKey), label: d.label };
+  },
+});
+
+// Anyone can knock on this door without a pass: each try is counted first (convex/limits.ts), for this link and for
+// everyone, and a refused try still counts.
+export const redeem = action({
+  args: redeemArgs,
+  handler: async (ctx, a): Promise<Redeemed> => {
+    const real: string | null = await ctx.runQuery(internal.board.realLink, { token: a.token });
+    const k = await ctx.runMutation(internal.limits.knock, real ? { door: 'redeem', subject: real } : { door: 'redeemBad' });
+    if (!k.ok) throw slowDown(k.retryAfter);
+    return ctx.runMutation(internal.board.redeemTx, a);
+  },
+});
+
+/** Whether a board link exists and is still usable (by its hash's first characters, for its own counter), or null. */
+export const realLink = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    if (token.length > 200) return null;
+    const hash = await sha256(token);
+    const link = await ctx.db.query('boardLinks').withIndex('by_hash', q => q.eq('hash', hash)).unique();
+    return link && !link.usedAt && link.expiresAt > Date.now() ? hash.slice(0, 24) : null;
+  },
+});
+
+export const redeemTx = internalMutation({
+  args: redeemArgs,
+  handler: async (ctx, a): Promise<Redeemed> => {
     if (a.token.length > 200 || a.publicKey.length > 400) throw refuse('bad-request', 'That doesn’t look like a board link');
     if (!/^d_[0-9a-f]{24}$/.test(a.did)) throw refuse('bad-request', 'Bad id');
     if (Math.abs(Date.now() - a.time) > SKEW_MS) throw refuse('stale', 'This browser’s clock is off, or the request is old');
@@ -102,14 +149,13 @@ export const redeem = mutation({
   },
 });
 
-/** A waiting browser asks whether it has been approved. It proves it holds the browser's key, and learns nothing
- * but its own status. Live: it hears the approval the moment it happens. */
+/** A waiting browser (or a laptop that just joined) asks whether it has been approved. It proves it holds its key,
+ * and learns nothing but its own status. Live: it hears the approval the moment it happens. */
 export const pairing = query({
   args: { did: v.string(), sig: v.string() },
   handler: async (ctx, a) => {
     const d = await device(ctx, a.did);
-    if (!d || d.kind !== 'browser' || !(await verifySig(d.alg, d.publicKey, waitText(a.did), a.sig)))
-      return { status: 'unknown' as const };
+    if (!d || !(await verifySig(d.alg, d.publicKey, waitText(a.did), a.sig))) return { status: 'unknown' as const };
     if (d.status === 'active') return { status: 'active' as const };
     if (d.status === 'removed') return { status: d.approvedBy ? ('cut-off' as const) : ('not-approved' as const) };
     return { status: 'pending' as const, pairCode: await pairCode(d.publicKey), until: d.until ?? 0 };

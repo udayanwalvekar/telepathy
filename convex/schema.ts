@@ -130,4 +130,11 @@ export default defineSchema({
   settings: defineTable({ key: v.string(), value: v.string() }).index('by_key', ['key']),
 
   log: defineTable({ actor: v.optional(v.string()), event: v.string(), data: v.string() }),
+
+  // Rate limits on the doors that need no pass (join, sign-in, board-link redemption): one counter per door (and per
+  // laptop or link where that matters) per fixed window. Anyone on the internet can knock on these doors, so a flood
+  // is turned away before it can use up the team's free Convex allowance.
+  limits: defineTable({ key: v.string(), start: v.number(), count: v.number() })
+    .index('by_key', ['key'])
+    .index('by_start', ['start']),
 });

@@ -1,0 +1,677 @@
+// `telepathy setup`: the team's owner sets up their board, start to finish.
+//
+//   1. Four questions: the team's name; what it's for (a starting point for its rules); who's on it; whether the
+//      owner's agent answers teammates by itself or waits for approval.
+//   2. Convex: Convex's own sign-in link and code (the person accepts Convex's terms themselves), which Convex team,
+//      then a project with a production deployment in the region nearest the owner's time zone, said out loud because
+//      it can't change later. (Or Convex's temporary no-account project, or the team's own Convex server.)
+//   3. Telepathy's functions go on the deployment; the deployment's own key makes the owner's first invite, and this
+//      laptop joins with it. The deploy key stays only on this laptop (mode 600).
+//   4. The starting point's rules and guidelines are saved, and an invite line is made for each teammate.
+//   5. The `telepathy` command, the Claude Code add-on and the Telepathy skill (Claude and Codex) are installed.
+//   6. The board opens in the browser; its pairing code is checked here and approved.
+//
+// Every step is saved as it finishes (~/.telepathy/setup.json), so running the same line again picks up where it
+// stopped: after a sign-in, after an answer an agent had to go and ask for, or after Ctrl-C.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Client, homeDir, newInviteCode } from '../client.js';
+import { sha256 } from '../crypto.js';
+import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
+import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
+import {
+  ConvexStepError,
+  acceptOptIns,
+  adminCall,
+  createDeployKey,
+  createProject,
+  deploy,
+  loginToken,
+  optIns,
+  ownerDir,
+  provisionTemporary,
+  readDeployKey,
+  regionsFor,
+  saveDeployKey,
+  siteOf,
+  startLogin,
+  stopLogin,
+  teams as convexTeams,
+  waitForLogin,
+  writeSecret,
+} from './convex.js';
+import {
+  VERSION,
+  installApp,
+  installClaudeAddon,
+  installCodexSkill,
+  installCommand,
+  npxLine,
+  openInBrowser,
+  sourceSpec,
+} from './install.js';
+import { REGIONS, regionFor } from './region.js';
+import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
+import { Need, UI, tilde } from './ui.js';
+
+const STATE = 'setup.json';
+const people = s =>
+  String(s ?? '')
+    .split(/[,\n;]+| and /)
+    .map(x => x.trim().replace(/\s+/g, ' '))
+    .filter(x => x && !/^(none|nobody|no one|just me|-)$/i.test(x));
+const slug = s =>
+  String(s)
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'team';
+
+/** `telepathy setup [flags]`. Returns the process exit code. */
+export async function runSetup(flags) {
+  const ui = new UI({ json: !!flags.json });
+  const home = homeDir();
+  let result;
+  try {
+    result = await setup(flags, ui, home);
+  } catch (e) {
+    return finish(ui, e, null, { command: setupCommand(flags, home) });
+  }
+  return finish(ui, null, result, {});
+}
+
+/** How to run setup again: the same npx line (on a first run the `telepathy` command isn't installed yet). */
+const setupCommand = (flags, home) =>
+  npxLine(sourceSpec(flags.source ?? loadState(home, STATE).source), flags.json ? 'setup --json' : 'setup');
+
+async function setup(flags, ui, home) {
+  ui.header(VERSION);
+  const [maj, min] = process.versions.node.split('.').map(Number);
+  if (maj < 22 || (maj === 22 && min < 13))
+    throw new ConvexStepError('node', `Telepathy needs Node 22.13 or newer; this is ${process.versions.node}.`);
+  const st = loadState(home, STATE);
+  st.answers ??= {};
+  st.done ??= {};
+  const save = () => saveState(home, STATE, st);
+  const A = st.answers;
+  const spec = sourceSpec(flags.source ?? st.source);
+  st.source = spec;
+  choosePlace(flags, ui, home, st, save);
+  // Answers given as flags are kept from the first run on, even when that run stops to ask something else.
+  if (flags.name) A.name = flags.name;
+  save();
+
+  // ---------- 1. The four questions ----------
+  if (!st.startedAt) {
+    st.startedAt = Date.now();
+    if (!flags.json && ui.interactive) {
+      ui.line(ui.dim('A board for your team’s agents, on your Convex. Four questions, one sign-in.'));
+      ui.line('');
+    }
+  }
+  A.team = await ui.text({
+    id: 'team',
+    question: 'What’s your team called?',
+    short: 'Team',
+    hint: 'It shows on your board. You can change it later.',
+    given: flags.team ?? A.team,
+    flag: '--team',
+    placeholder: 'e.g. Groot',
+    validate: v => (!v ? 'Give it a name' : v.length > 80 ? 'Up to 80 characters' : null),
+  });
+  save();
+  A.use = await ui.pick({
+    id: 'use',
+    question: 'What’s it for?',
+    short: 'For',
+    hint: 'This picks your starting rules. Change any of them later by asking your agent.',
+    options: USES.map(u => ({ value: u, label: STARTING_POINTS[u].label, note: STARTING_POINTS[u].note })),
+    given: flags.use ?? A.use,
+    flag: '--use',
+  });
+  save();
+  if (A.use === 'other') {
+    A.tasks = await ui.pick({
+      id: 'tasks',
+      question: 'Can teammates’ agents give each other tasks?',
+      short: 'Tasks',
+      hint: 'A task always waits for a yes before it runs.',
+      options: [
+        { value: 'none', label: 'No tasks, only notes and questions' },
+        { value: 'group', label: 'Within a group', note: 'e.g. Design to Design' },
+        { value: 'anyone', label: 'Anyone to anyone' },
+      ],
+      given: flags.tasks ?? A.tasks,
+      flag: '--tasks',
+    });
+    save();
+    A.guideline = await ui.text({
+      id: 'guideline',
+      question: 'One thing every agent on the team should keep in mind?',
+      short: 'Guideline',
+      hint: 'A sentence, like “Answer in plain words and say which file you mean.” Leave it empty for none.',
+      given: flags.guideline ?? A.guideline,
+      flag: '--guideline',
+    });
+    save();
+  }
+  if (A.use === 'solo') A.people = [];
+  else {
+    const given = flags.people ?? (A.people ? A.people.join(', ') || 'none' : undefined);
+    A.people = people(
+      await ui.text({
+        id: 'people',
+        question: 'Who’s on it?',
+        short: 'People',
+        hint: 'Their names, separated by commas. Each gets their own invite line. Leave it empty to add people later.',
+        given,
+        flag: '--people',
+        placeholder: 'e.g. Anmol, Pranav',
+      }),
+    );
+    save();
+  }
+  A.answers = await ui.pick({
+    id: 'answers',
+    question: 'When a teammate’s agent asks yours something, should it answer by itself?',
+    short: 'Your agent answers',
+    hint: 'It answers only from folders you pick, and never opens password or key files.',
+    options: [
+      { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
+      { value: 'approve', label: 'Only after I approve each answer' },
+    ],
+    given: flags.answers ?? A.answers,
+    flag: '--answers',
+  });
+  save();
+  A.name ??= flags.name ?? detectName();
+  if (flags.name) A.name = flags.name;
+  if (!A.name)
+    A.name = await ui.text({
+      id: 'name',
+      question: 'What’s your name?',
+      hint: 'Shown to your team.',
+      flag: '--name',
+      validate: v => (v ? null : 'Your name, please'),
+    });
+  save();
+
+  // ---------- 2. Where the board lives ----------
+  {
+    const c = new Client(home);
+    if (c.joined && c.identity.url !== st.convex?.url)
+      throw new ConvexStepError(
+        'other-team',
+        `This laptop is already on a Telepathy team (${c.site}). Telepathy runs one team per laptop for now.`,
+      );
+  }
+  const target = await convexTarget(flags, ui, home, st, save);
+
+  // ---------- 3. Telepathy on the deployment, and the owner's laptop joined ----------
+  const client = new Client(home);
+  try {
+    if (st.done.deployedVersion !== VERSION || st.done.deployedTo !== target.url) {
+      const s = ui.step('Putting Telepathy on your Convex project');
+      await deploy(home, target, {
+        onLine: l =>
+          /Deployed|Pushed|✔/.test(l) &&
+          s.update(`Putting Telepathy on your Convex project · ${l.replace(/^✔\s*/, '').slice(0, 60)}`),
+      });
+      s.done('Telepathy is on your Convex project');
+      st.done.deployedVersion = VERSION;
+      st.done.deployedTo = target.url;
+      save();
+    }
+    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, install: spec });
+
+    if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
+    if (!client.joined) {
+      const code = newInviteCode();
+      try {
+        await adminCall(target, 'mutation', 'auth:ownerInvite', { hash: sha256(code) });
+      } catch (e) {
+        if (e.code === 'exists')
+          throw new ConvexStepError(
+            'has-owner',
+            'That Convex project already has a Telepathy owner. Join it with an invite instead, or set up a new project.',
+          );
+        throw e;
+      }
+      const out = await client.join(target.url, code, { name: A.name, label: laptopName(), site: siteOf(target) });
+      if (out.status !== 'active')
+        throw new ConvexStepError('not-active', 'This laptop joined but isn’t active. Run setup again.');
+      ui.ok(`You’re on the board as ${A.name}, on ${laptopName()}`);
+    } else if (client.identity.url !== target.url) {
+      throw new ConvexStepError(
+        'other-team',
+        `This laptop is already on another Telepathy team (${client.identity.url}).`,
+      );
+    }
+
+    // ---------- 4. Rules, your answers, invites ----------
+    const point = settingsFor(A.use, { tasks: A.tasks, guideline: A.guideline });
+    if (st.done.settingsFor !== JSON.stringify([A.team, A.use, A.tasks, A.guideline])) {
+      await client.setSettings({
+        team: A.team,
+        startingPoint: A.use,
+        rules: point.rules,
+        guidelines: point.guidelines,
+        goals: [],
+      });
+      st.done.settingsFor = JSON.stringify([A.team, A.use, A.tasks, A.guideline]);
+      save();
+      ui.ok(`Rules set for ${STARTING_POINTS[A.use].label.toLowerCase()}`);
+    }
+    const { locks } = readLocks(home);
+    if (locks.mode !== A.answers || !fs.existsSync(path.join(home, 'locks.json')))
+      writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: A.answers });
+
+    const invites = readInvites(home);
+    for (const name of A.people) {
+      const had = invites[name];
+      if (had && had.url === target.url && had.at > Date.now() - 6.5 * 24 * 3600_000) continue;
+      const code = await client.invite({ name });
+      invites[name] = { line: client.inviteLine(code), at: Date.now(), url: target.url };
+      writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
+    }
+    if (A.people.length)
+      ui.ok(`${A.people.length === 1 ? 'An invite' : `${A.people.length} invites`} made: ${A.people.join(', ')}`);
+
+    // ---------- 5. The command, the add-on and the skill ----------
+    const installed = await installAll(ui, home, spec, st, save);
+
+    // ---------- 6. The board ----------
+    let board = null;
+    if (!flags['no-board']) board = await openBoard(ui, client, flags, st, save);
+
+    st.done.at ??= Date.now();
+    save();
+    return handover(ui, { st, A, target, invites, point, installed, board, client });
+  } finally {
+    await client.close();
+  }
+}
+
+const invitesFile = home => path.join(ownerDir(home), 'invites.json');
+function readInvites(home) {
+  try {
+    return JSON.parse(fs.readFileSync(invitesFile(home), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Where the board lives, taken from the flags at the very start of a run, so a choice given on the first run (say
+ * `--convex try`) still holds on the next one, after the agent went to ask a question. A different place than last
+ * time (a real account after trying the temporary project) starts over there, keeping the answers: the old laptop
+ * key, deploy key and invites are moved aside, not deleted.
+ */
+function choosePlace(flags, ui, home, st, save) {
+  const C0 = st.convex ?? {};
+  const wantUrl = flags['convex-url']?.replace(/\/+$/, '');
+  const wantKind = wantUrl ? 'self-hosted' : flags.convex;
+  if ((wantKind && C0.kind && wantKind !== C0.kind) || (wantUrl && C0.url && wantUrl !== C0.url)) {
+    stopLogin(home);
+    const where = moveAside(home, [
+      'identity.json',
+      'pass.json',
+      'pins.json',
+      'joining.json',
+      'owner/deploy-key',
+      'owner/admin-key',
+      'owner/invites.json',
+    ]);
+    ui.skip(`Starting over in a new place; the old board’s keys are in ${tilde(where)}`);
+    st.convex = {};
+    st.done = {};
+  }
+  const C = (st.convex ??= {});
+  if (wantKind) C.kind = wantKind;
+  if (wantUrl) C.url = wantUrl;
+  if (flags['convex-site']) C.site = flags['convex-site'].replace(/\/+$/, '');
+  const adminKey = flags['convex-admin-key'] ?? process.env.TELEPATHY_CONVEX_ADMIN_KEY;
+  if (adminKey) writeSecret(path.join(ownerDir(home), 'admin-key'), adminKey + '\n');
+  save();
+}
+
+/** Makes (or finds again) the team's Convex deployment and the key to deploy to it. */
+async function convexTarget(flags, ui, home, st, save) {
+  const C = (st.convex ??= {});
+  C.kind ??= 'account';
+  save();
+
+  if (C.kind === 'self-hosted') {
+    let adminKey = null;
+    try {
+      adminKey = fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim();
+    } catch {}
+    if (!C.url || !adminKey)
+      throw new Need({
+        id: 'convex-url',
+        question: 'Your Convex server’s address and admin key?',
+        flag: '--convex-url <address> (the key in TELEPATHY_CONVEX_ADMIN_KEY or --convex-admin-key)',
+      });
+    ui.ok(`Your board lives on your own Convex server, ${C.url}`);
+    return { kind: 'self-hosted', url: C.url, site: C.site, adminKey };
+  }
+
+  const key = readDeployKey(home);
+  if (C.url && key) return { kind: C.kind, url: C.url, site: C.site, deployKey: key, deploymentName: C.deploymentName };
+
+  if (C.kind === 'try') {
+    const s = ui.step('Making a temporary Convex project (no account needed)');
+    const t = await provisionTemporary(home);
+    saveDeployKey(home, t.deployKey);
+    Object.assign(C, { url: t.url, deploymentName: t.deploymentName, expiresAt: t.expiresAt, projectId: t.projectId });
+    save();
+    s.done(`Temporary Convex project ${t.deploymentName}`);
+    ui.para(
+      'It’s for trying Telepathy: it stops after a day and Convex deletes it after five. For a board you keep, run setup again with --convex account.',
+      { lead: `${ui.amber('!')} `, indent: '  ' },
+    );
+    return { kind: 'try', url: t.url, deployKey: t.deployKey, deploymentName: t.deploymentName };
+  }
+
+  // The owner's own Convex account.
+  let token = loginToken(home);
+  if (!token) {
+    const login = await startLogin(home, `Telepathy on ${laptopName()}`.slice(0, 60));
+    const tell = [
+      `Sign in to Convex to make your board: ${login.url}`,
+      `Convex shows this code; check it matches: ${login.code}`,
+      'New to Convex? Signing up is free, and you accept Convex’s terms there yourself.',
+      `The code lasts ${login.expires}.`,
+    ];
+    if (!ui.interactive && !flags.wait) {
+      throw new Pending({
+        status: 'waiting-for-sign-in',
+        url: login.url,
+        code: login.code,
+        tell_person: tell,
+        then: `Once they’ve signed in (or now: it waits for the sign-in), run: ${setupCommand(flags, home)} --wait`,
+      });
+    }
+    ui.line('');
+    ui.line(ui.bold('Sign in to Convex'));
+    ui.whole(`  ${ui.sky(login.url)}`);
+    ui.line(`  Code: ${ui.bold(login.code)}  ${ui.dim('Convex shows it too; check they match.')}`);
+    ui.line(ui.dim('  New to Convex? Signing up is free, and you accept its terms there yourself.'));
+    if (ui.interactive && openInBrowser(login.url, { noOpen: flags['no-open'] }))
+      ui.line(ui.dim('  Opened in your browser.'));
+    const s = ui.step('Waiting for you to sign in');
+    token = await waitForLogin(home);
+    s.done('Signed in to Convex');
+  }
+
+  const terms = await optIns(token);
+  if (terms.length) {
+    const yes = await ui.pick({
+      id: 'convex-terms',
+      question: terms.map(t => t.message).join(' '),
+      hint: 'Convex asks this of every new account: https://www.convex.dev/legal/tos',
+      options: [
+        { value: 'accept', label: 'I accept' },
+        { value: 'decline', label: 'I don’t' },
+      ],
+      given: flags['accept-convex-terms'] ? 'accept' : undefined,
+      flag: '--accept-convex-terms',
+    });
+    if (yes !== 'accept')
+      throw new ConvexStepError(
+        'terms',
+        'Convex needs its terms accepted before it makes a project. Nothing was made.',
+      );
+    await acceptOptIns(token, terms);
+  }
+
+  // A project made on an earlier run whose deploy key didn't follow: make only the key.
+  if (C.url && C.deploymentName) {
+    const deployKey = await createDeployKey(token, C.deploymentName, 'telepathy-owner');
+    saveDeployKey(home, deployKey);
+    return { kind: C.kind, url: C.url, deployKey, deploymentName: C.deploymentName };
+  }
+
+  // Which Convex team, asked before anything is made.
+  let team = null;
+  for (;;) {
+    const list = await convexTeams(token);
+    const options = [
+      ...list.map(t => ({ value: t.slug, label: t.name, note: t.slug })),
+      { value: 'new', label: 'A new team of its own', note: 'make it in Convex, then come back' },
+    ];
+    const pick = await ui.pick({
+      id: 'convex-team',
+      question: 'Which Convex team should your board go in?',
+      short: 'Convex team',
+      hint: 'A team of its own keeps its free allowance separate from your other projects.',
+      options,
+      given: flags['convex-team'] ?? C.team,
+      flag: '--convex-team',
+    });
+    if (pick !== 'new') {
+      team = list.find(t => t.slug === pick);
+      break;
+    }
+    const url = 'https://dashboard.convex.dev';
+    if (!ui.interactive)
+      throw new Need({
+        id: 'convex-team',
+        question: `Make the new team at ${url} (team menu, top left: Create team), then pick it`,
+        flag: '--convex-team',
+        options: list.map(t => t.slug),
+      });
+    openInBrowser(url, { noOpen: flags['no-open'] });
+    ui.line(`Make the team at ${url} (team menu at the top left, Create team). Then pick it here.`);
+    flags['convex-team'] = undefined;
+  }
+  C.team = team.slug;
+  save();
+
+  // The region: can't be changed later, so it's said out loud.
+  let { region, name, timeZone } = regionFor();
+  if (flags.region) {
+    region =
+      flags.region in REGIONS
+        ? flags.region
+        : (Object.keys(REGIONS).find(k => REGIONS[k].toLowerCase().includes(String(flags.region).toLowerCase())) ??
+          region);
+    name = REGIONS[region];
+  }
+  const avail = await regionsFor(token, team.id);
+  if (avail && avail.length && !avail.includes(region)) {
+    ui.warn(`${name} isn’t open to this Convex team; using ${REGIONS[avail[0]] ?? avail[0]}.`);
+    region = avail[0];
+    name = REGIONS[region] ?? region;
+  }
+  ui.ok(`Your board will live in ${name}, the nearest Convex region to ${timeZone}. This can’t be changed later.`);
+
+  const s = ui.step('Making your Convex project');
+  const p = await createProject(token, team.id, `telepathy-${slug(st.answers.team)}`, region);
+  Object.assign(C, {
+    url: p.url,
+    deploymentName: p.deploymentName,
+    project: p.project,
+    projectId: p.projectId,
+    region,
+  });
+  save();
+  const deployKey = await createDeployKey(token, p.deploymentName, 'telepathy-owner');
+  saveDeployKey(home, deployKey);
+  s.done(`Convex project ${p.project}, in ${name}`);
+  return { kind: 'account', url: p.url, deployKey, deploymentName: p.deploymentName };
+}
+
+async function installAll(ui, home, spec, st, save) {
+  const s = ui.step('Installing the telepathy command');
+  const { root } = installApp(home, spec);
+  const cmd = installCommand(home, root);
+  s.done(
+    cmd.onPath
+      ? `The telepathy command works in your terminal`
+      : `The telepathy command works in new terminals (added to ${tilde(cmd.profile)})`,
+  );
+  const claude = installClaudeAddon(root);
+  if (claude.ok) ui.ok('Claude Code add-on and Telepathy skill installed');
+  else ui.skip(`Claude Code add-on not installed: ${claude.why}`);
+  const codex = installCodexSkill(root);
+  if (codex.ok) ui.ok('Telepathy skill installed for Codex');
+  else ui.skip(`Codex skill not installed: ${codex.why}`);
+  st.done.installed = { root, command: cmd.bin, claude: claude.ok, codex: codex.ok };
+  save();
+  return { command: cmd.bin, on_path: cmd.onPath, claude_addon: claude.ok, codex_skill: codex.ok, root };
+}
+
+/** Opens the owner's board in their browser and approves it once its pairing code matches. */
+async function openBoard(ui, client, flags, st, save) {
+  if (st.done.boardApproved && !flags.board) return { approved: true, site: client.site };
+  const link = await client.boardLink();
+  const opened = openInBrowser(link.url, { noOpen: flags['no-open'] || !ui.interactive });
+  if (!ui.interactive) {
+    return {
+      approved: false,
+      link: link.url,
+      expires_at: link.expiresAt,
+      tell_person: [
+        `Open your board: ${link.url}`,
+        'It works once, for five minutes. The browser shows a six-digit code; tell me the code and I’ll approve it.',
+      ],
+      then: 'When the person reads you the code from their browser: telepathy approve <code>',
+    };
+  }
+  ui.line('');
+  ui.line(ui.bold('Your board'));
+  ui.whole(`  ${ui.sky(link.url)}`);
+  ui.line(
+    ui.dim(
+      opened
+        ? '  Opened in your browser. Press Continue there.'
+        : '  Open it in your browser (it works once, for five minutes) and press Continue.',
+    ),
+  );
+  const s = ui.step('Waiting for your browser');
+  let state = null;
+  const end = Date.now() + 5 * 60_000;
+  while (Date.now() < end) {
+    state = await client.linkState(link.hash);
+    if (state.state === 'waiting' || state.state === 'approved') break;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (state?.state === 'approved') {
+    st.done.boardApproved = true;
+    save();
+    s.done('Board open in your browser');
+    return { approved: true, site: client.site };
+  }
+  if (state?.state !== 'waiting') {
+    s.fail('The browser didn’t open the board. Ask your agent to “open my board” any time.');
+    return { approved: false, link: link.url };
+  }
+  s.done('Your browser opened the board');
+  let yes;
+  try {
+    yes = await ui.pick({
+      id: 'board-code',
+      question: `Does your browser show ${state.pairCode}?`,
+      short: 'Board code',
+      hint: 'Only approve a code you can see on your own screen.',
+      options: [
+        { value: 'yes', label: `Yes, it shows ${state.pairCode}` },
+        { value: 'no', label: 'No, it shows something else' },
+      ],
+    });
+  } catch (e) {
+    if (!(e instanceof Need)) throw e;
+    return {
+      approved: false,
+      link: link.url,
+      tell_person: [`Your browser shows a code. If it’s ${state.pairCode}, tell me and I’ll approve it.`],
+      then: `When the person confirms the code: telepathy approve ${state.pairCode}`,
+    };
+  }
+  if (yes !== 'yes') {
+    ui.warn('Not approved. That browser stays locked out; ask your agent to “open my board” for a new link.');
+    return { approved: false };
+  }
+  await client.approve(state.did);
+  st.done.boardApproved = true;
+  save();
+  ui.ok('Board open in your browser');
+  return { approved: true, site: client.site };
+}
+
+function handover(ui, { st, A, target, invites, point, installed, board, client }) {
+  const lines = A.people.map(n => ({ name: n, line: invites[n]?.line }));
+  ui.line('');
+  ui.line(`${ui.mark()}  ${ui.bold(`${A.team} is set up`)}`);
+  ui.line('');
+  ui.line(ui.bold('The rules, in plain words'));
+  for (const p of point.plain) ui.para(p, { lead: `  ${ui.dim('·')} `, indent: '    ' });
+  ui.para(
+    A.answers === 'send'
+      ? 'Your agent answers teammates by itself; you see each answer after.'
+      : 'Your agent’s answers wait for your approval.',
+    { lead: `  ${ui.dim('·')} `, indent: '    ' },
+  );
+  ui.para('Change any of it by asking your agent, like “let Design give tasks to Product”.', {
+    lead: '  ',
+    indent: '  ',
+    style: ui.dim,
+  });
+  if (lines.length) {
+    ui.line('');
+    ui.line(ui.bold('Send each person their own line'));
+    ui.para('They paste it into their Claude. It works once, for seven days, and only after you approve their code.', {
+      lead: '  ',
+      indent: '  ',
+      style: ui.dim,
+    });
+    for (const l of lines) {
+      ui.line(`  ${l.name}:`);
+      ui.whole(`    ${ui.sky(l.line)}`);
+    }
+  }
+  if (st.convex.kind === 'try') {
+    ui.line('');
+    ui.para('This board is on a temporary Convex project, for trying Telepathy: it stops after a day.', {
+      lead: `${ui.amber('!')} `,
+      indent: '  ',
+    });
+  }
+  ui.line('');
+  ui.para('Restart Claude Code once (or run /reload-plugins) to see teammates’ notes above your prompt.', {
+    style: ui.dim,
+  });
+  return {
+    status: 'done',
+    team: A.team,
+    starting_point: A.use,
+    you: A.name,
+    board: {
+      site: client.site,
+      approved: !!board?.approved,
+      ...(board?.link ? { link: board.link, expires_at: board.expires_at } : {}),
+    },
+    convex: {
+      kind: st.convex.kind,
+      url: target.url,
+      deployment: st.convex.deploymentName ?? null,
+      region: st.convex.region ?? null,
+      ...(st.convex.expiresAt ? { expires_at: st.convex.expiresAt } : {}),
+    },
+    rules: point.plain,
+    answers: A.answers,
+    invites: lines,
+    installed,
+    tell_person: [
+      ...(lines.length ? ['Send each teammate their own invite line (below); they paste it into their Claude.'] : []),
+      ...(board?.tell_person ?? []),
+      'Restart Claude Code once (or /reload-plugins) to see teammates’ notes above the prompt.',
+    ],
+    ...(board?.then ? { then: board.then } : {}),
+  };
+}
+
+export { slug, people as parsePeople };
