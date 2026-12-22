@@ -1,11 +1,14 @@
-// The owner's Touch ID, for the one thing on this laptop that takes it: switching Code Red on (src/touch-id.js runs
-// this, convex/codeRed.ts checks what it signs). The key is made inside this Mac's Secure Enclave and can't leave it:
+// A person's Touch ID, for the two things on this laptop that take it: switching Code Red on (convex/codeRed.ts checks what
+// it signs) and letting tasks run by themselves here (src/runner.js checks it). src/touch-id.js runs this. The key is made inside this Mac's Secure Enclave and can't leave it:
 // the file on disk is only a handle this one chip can use, and the chip signs only after a finger on the sensor, never
 // for the Mac's password.
 //
 //   Telepathy key <dir>                                            the key's public half; made the first time
 //   Telepathy on  <dir> <board> <team> <version> <activation>      asks for the finger, then signs that this board's
 //                                                                  switch, as it is now, goes on
+//   Telepathy runs <dir> <laptop> <tools>                          asks for the finger, then signs that tasks may run by
+//                                                                  themselves on this laptop, with these connected tools
+//                                                                  (a JSON list; the window names them)
 //
 // It answers in one line of JSON. Exit 2: this Mac can't use Touch ID now. Exit 3: the person didn't agree.
 // Named "Telepathy" when it's compiled, because the window shows the program's name.
@@ -23,7 +26,12 @@ func answer(_ body: [String: Any]) throws {
 }
 
 let words = CommandLine.arguments
-guard words.count == 3 && words[1] == "key" || words.count == 7 && words[1] == "on" else { end(1, "usage: key <dir> | on <dir> <board> <team> <version> <activation>") }
+guard words.count == 3 && words[1] == "key" || words.count == 7 && words[1] == "on" || words.count == 5 && words[1] == "runs"
+else { end(1, "usage: key <dir> | on <dir> <board> <team> <version> <activation> | runs <dir> <laptop> <tools>") }
+/// A name as the window shows it: no control characters, and not too long.
+func plain(_ name: String, _ most: Int) -> String {
+    String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(most).map(Character.init))
+}
 let file = URL(fileURLWithPath: words[2], isDirectory: true).appendingPathComponent("key")
 let finger = LAContext()
 finger.localizedFallbackTitle = "" // no "use password" button: only a finger will do
@@ -47,10 +55,20 @@ do {
         }
         try answer(["public_key": key.publicKey.derRepresentation.base64EncodedString()])
     } else {
-        let team = String(words[4].unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(80).map(Character.init))
+        let reason: String, signed: [String]
+        if words[1] == "on" {
+            let team = plain(words[4], 80)
+            reason = "switch Code Red ON for \(team)"
+            signed = ["TP-CODE-RED-ON-1", words[3], words[5], words[6]] // codeRedOnText in src/crypto.js
+        } else {
+            guard let tools = try? JSONDecoder().decode([String].self, from: Data(words[4].utf8)) else { end(1, "the tools aren't a list") }
+            let named = tools.map { plain($0, 40) }.joined(separator: ", ")
+            reason = "let teammates’ tasks run by themselves on this Mac" + (tools.isEmpty ? "" : ", with your \(named)")
+            signed = ["TP-RUNS-ON-1", words[3], words[4]] // runsOnText in src/crypto.js
+        }
         let answered = DispatchSemaphore(value: 0)
         var yes = false
-        finger.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "switch Code Red ON for \(team)") { ok, _ in
+        finger.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, _ in
             yes = ok
             answered.signal()
         }
@@ -65,7 +83,7 @@ do {
         guard yes else { end(3, "not agreed") }
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(contentsOf: file), authenticationContext: finger)
         let at = Int(Date().timeIntervalSince1970 * 1000) // stamped after the finger, so a slow one isn't an old one
-        let text = ["TP-CODE-RED-ON-1", words[3], words[5], words[6], String(at)].joined(separator: "\n") // codeRedOnText in src/crypto.js
+        let text = (signed + [String(at)]).joined(separator: "\n")
         try answer(["at": at, "sig": key.signature(for: Data(text.utf8)).rawRepresentation.base64EncodedString()])
     }
 } catch {

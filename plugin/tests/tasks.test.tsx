@@ -235,3 +235,35 @@ test('a task of mine that ended with nobody’s word shows whole, as the board�
     await ui.unmount()
   }
 })
+
+test('a task that could have run by itself says why it’s a card: a few words on the card, all of it in Read', async ($, on) => {
+  const NOTES = [
+    ['Code Red is on, but you paused tasks on this laptop, so it didn’t run.', 'didn’t run by itself'],
+    ['It waits its turn: two tasks are running on this laptop. It starts by itself when one ends.', 'waits its turn'],
+    ['Your laptop was doing this and stopped before it finished: Code Red went off. Its sender knows. Some of it may be done already.', 'your laptop tried it'],
+  ] as const
+  let shown = { ...TASK, run_note: undefined as string | undefined }
+  on('clock.now', () => ({ value: NOW }))
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'notes'
+      ? { value: { value: { shape: 'notes-2', value: [shown] }, version: 1 } }
+      : e.plugin === 'telepathy' && e.key === 'reading'
+        ? { value: { value: TASK.id, version: 1 } }
+        : next(e),
+  )
+  for (const [note, short] of NOTES) {
+    shown = { ...TASK, run_note: note }
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: new RegExp(short) }))?.text).toBe(` · ${short}`)
+    // It's still a task to take: every button is there.
+    for (const key of [`read-${TASK.id}`, `reply-${TASK.id}`, `ask-${TASK.id}`, `later-${TASK.id}`]) expect((await ui.find({ key }))?.key).toBe(key)
+    await ui.unmount()
+    const pane = await $.ui.mount({ plugin: 'telepathy', component: 'Pane', requestId: 'telepathy-note', props: {}, surface: 'terminal' } as never)
+    expect((await pane.find({ type: 'Text', text: new RegExp(note.slice(0, 40)) }))?.text).toBe(note)
+    await pane.unmount()
+  }
+  shown = { ...TASK, run_note: undefined }
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /by itself|waits its turn|tried it/ })).toBe(undefined)
+  await ui.unmount()
+})

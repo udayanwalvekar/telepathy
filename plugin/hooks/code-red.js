@@ -6,8 +6,8 @@
 // laptops_total, and for the owner not_yet (the names of whose laptops haven't answered).
 import { ago, cleanName } from './core.js';
 
-/** Said wherever it's switched on, for as long as it's true. */
-export const NOTHING_RUNS = 'Nothing runs on it yet: that part comes later.';
+/** What it means, said wherever it's on. */
+export const WHILE_ON = 'Tasks run by themselves on laptops that were turned on for it.';
 export const CANT_TELL = 'I can’t tell whether Code Red is on: the team’s board didn’t answer. It may still be on.';
 
 const who = s => (s.by_me ? 'You' : s.key ? `The key “${cleanName(s.key)}”` : s.by ? cleanName(s.by) : 'Someone');

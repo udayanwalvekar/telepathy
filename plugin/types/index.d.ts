@@ -24,6 +24,8 @@ export type CardNote = {
   refused?: { tool: string; path: string; why: string; pattern?: string }[]
   /** A question the answerer tried and couldn't answer: why. */
   answer_error?: string
+  /** A task that could have run by itself: why it's a card although Code Red is on, or that this laptop tried it. */
+  run_note?: string
   /** A line the board wrote itself ('joined': someone joined with an invite you made), not a message from anyone; or
    * 'trace': Telepathy's own words on this laptop about the traces it keeps. */
   board_line?: string

@@ -41,6 +41,9 @@ export const sweep = internalMutation({
       await ctx.db.delete('traceLinks', l._id);
     for (const r of await ctx.db.query('traceRuns').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
       await ctx.db.delete('traceRuns', r._id);
+    // Tasks laptops ran by themselves: a week. How each ended stays with its task.
+    for (const r of await ctx.db.query('runs').withIndex('by_creation_time', q => q.lt('_creationTime', now - 7 * 86_400_000)).take(500))
+      await ctx.db.delete('runs', r._id);
     const old = await ctx.db.query('messages').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500);
     for (const m of old) {
       await ctx.db.delete('messages', m._id);

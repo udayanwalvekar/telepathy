@@ -173,7 +173,7 @@ test('on says a Touch ID window is coming, and goes only through the command, ne
   await c.type('on')
   await c.until(() => c.toasts.length >= 8)
   expect(c.toasts[5]).toBe('If you’re the owner, a window will ask for your Touch ID to switch Code Red on.')
-  expect(c.toasts[6]).toMatch(/^Code Red is on\. You switched it on just now\. Nothing runs on it yet/)
+  expect(c.toasts[6]).toMatch(/^Code Red is on\. You switched it on just now\. Tasks run by themselves on laptops that were turned on for it\.$/)
   expect(c.runs.map(r => r.slice(5))).toEqual([['code-red', 'on', '--json']])
   expect(c.asked.length).toBe(0)
   // Off goes whoever asks.
@@ -198,7 +198,7 @@ test('a chat opened while it’s on says so once; one opened while it’s off sa
   c.say({ type: 'code-red', ...STATE })
   await later(30)
   expect(c.toasts.length).toBe(1)
-  expect(c.toasts[0]).toMatch(/^Code Red is on\. .* Nothing runs on it yet/)
+  expect(c.toasts[0]).toMatch(/^Code Red is on\. .* Tasks run by themselves on laptops/)
   expect(c.toasts[0]!.length <= 160).toBe(true)
 })
 

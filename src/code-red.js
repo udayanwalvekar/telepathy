@@ -1,5 +1,6 @@
 // Code Red on this laptop: following the team's one switch live, changing it, and `telepathy code-red`. The switch
-// itself, and who may change it, is the team's board's (convex/codeRed.ts). Nothing runs on it yet.
+// itself, and who may change it, is the team's board's (convex/codeRed.ts). What runs while it's
+// on is in src/runner.js.
 //
 //   - Only what the board says counts. A read that fails says nothing at all, and is never taken for "off".
 //   - This laptop keeps the last word it heard (~/.telepathy/code-red.json), dated by the board's clock: an older one
@@ -13,7 +14,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
-import { CANT_TELL, NOTHING_RUNS, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
+import { CANT_TELL, WHILE_ON, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
 import { TelepathyError, hiddenError } from './client.js';
 import { sha256 } from './crypto.js';
 import { hasTouchKey, registerTouch, touchKey, touchOn } from './touch-id.js';
@@ -256,7 +257,7 @@ export async function codeRedCommand(c, pos, { out, json, names }) {
   async function show() {
     const [r, name] = await Promise.all([readCodeRed(c), names()]);
     const s = asCodeRed(r, { me, name });
-    const words = [codeRedWords(s, Date.now()), heardWords(s), s.on ? NOTHING_RUNS : null].filter(Boolean).join(' ');
+    const words = [codeRedWords(s, Date.now()), heardWords(s), s.on ? WHILE_ON : null].filter(Boolean).join(' ');
     const extra = r.off_list
       ? {
           off_list: r.off_list.map(p => cleanName(name(p.id) ?? p.name)),
@@ -286,7 +287,7 @@ export async function codeRedCommand(c, pos, { out, json, names }) {
     const words = r.changed
       ? `Code Red is ${on ? 'on' : 'off'} for the whole team.`
       : `Code Red was already ${on ? 'on' : 'off'}.${first.version ? ` ${codeRedWords(first, Date.now()).replace(/^Code Red is \w+\. /, '')}` : ''}`;
-    const tail = on ? ` ${NOTHING_RUNS}` : '';
+    const tail = on ? ` ${WHILE_ON}` : '';
     if (!json) console.log(words + tail);
     const after = await (r.changed ? heardBy(c, r.state.version) : readCodeRed(c)).catch(() => null);
     const s = { ...(after ? asCodeRed(after, { me, name }) : first), changed: r.changed };

@@ -13,6 +13,29 @@ export const taskState = v.union(
   v.literal('expired'),
 );
 
+/** Where a run is: a task one laptop does by itself while Code Red is on (convex/runs.ts). */
+export const runState = v.union(
+  v.literal('running'),
+  v.literal('stopping'), // told to stop; the laptop hasn't said yet that nothing of it is left
+  v.literal('done'),
+  v.literal('blocked'),
+  v.literal('failed'),
+  v.literal('stopped'),
+  v.literal('unknown'), // nobody knows how it ended, or whether all of it ended
+);
+/** Why a run stopped, in fixed words. */
+export const runWhy = v.union(
+  v.literal('code-red-off'),
+  v.literal('cancelled'),
+  v.literal('person'),
+  v.literal('lease'),
+  v.literal('time'),
+  v.literal('helper-stopped'),
+  v.literal('not-agreed'),
+  v.literal('run-lost'),
+  v.literal('other'),
+);
+
 // One Convex project = one team's board. Ids are Telepathy's own (p_, d_, m_), because each message's proof
 // covers them and laptops pin keys by them.
 export default defineSchema({
@@ -146,8 +169,10 @@ export default defineSchema({
     taskAt: v.optional(v.number()), // when it last changed
     taskBy: v.optional(v.string()), // the laptop that has it, or ended it
     taskChat: v.optional(v.string()), // which chat on that laptop has it (never shown to the sender)
-    taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'))),
-    taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'))), // an end nobody wrote
+    // 'laptop': its person's laptop runs it by itself (runs.ts), and taskChat is the run's id.
+    taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'), v.literal('laptop'))),
+    // An end nobody wrote. 'stopped': the laptop's run was stopped before it finished; 'run-lost': nobody knows how it ended.
+    taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'), v.literal('stopped'), v.literal('run-lost'))),
     taskResult: v.optional(v.string()), // the message that ended it
   })
     .index('by_mid', ['mid'])
@@ -270,6 +295,30 @@ export default defineSchema({
     .index('by_hash', ['hash']),
   // Which change each laptop last said it heard: one row per laptop, so laptops answering at once never wait on each other.
   codeRedHeard: defineTable({ did: v.string(), version: v.number(), at: v.number() }).index('by_did', ['did']),
+
+  // Tasks a laptop ran by itself while Code Red was on, one row per run (convex/runs.ts). No one's words: ids, states and
+  // times only.
+  runs: defineTable({
+    rid: v.string(), // 'r_' + 24 hex, made by the laptop
+    mid: v.string(), // the task
+    from: v.string(), // who sent it
+    pid: v.string(), // whose laptop runs it, and which
+    did: v.string(),
+    activation: v.string(), // the Code Red it started under; it goes on only while that one is on
+    state: runState,
+    startedAt: v.number(),
+    leaseUntil: v.number(), // the board's yes lasts until then, unless the laptop asks again
+    renewedAt: v.number(),
+    endedAt: v.optional(v.number()),
+    why: v.optional(runWhy),
+  })
+    .index('by_rid', ['rid'])
+    // One laptop's own limits: how many it started lately, and how many it has now.
+    .index('by_did_startedAt', ['did', 'startedAt'])
+    .index('by_did_state', ['did', 'state'])
+    // What an off has to stop.
+    .index('by_activation_state', ['activation', 'state'])
+    .index('by_pid_startedAt', ['pid', 'startedAt']),
 
   // Rate limits on the doors that need no pass (join, sign-in, board-link redemption): one counter per door (and per
   // laptop or link where that matters) per fixed window. Anyone on the internet can knock on these doors, so a flood

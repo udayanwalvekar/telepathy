@@ -17,6 +17,8 @@
 //     a new key), and when Telepathy's own code changes on disk (an update), once no answer is running. Asked to stop
 //     (`daemon --stop`, SIGTERM), it lets a running answer finish for up to 30 s; any other stop, or one that waited
 //     that long, stops the answer: its Claude run killed, its folder removed, nothing sent, the question a card.
+//   - On a laptop that runs teammates' tasks while Code Red is on (`telepathy runs on`, src/runner.js) it stays with no
+//     chat open, and a login job starts it again after a restart (src/login-job.js).
 //   - Its environment keeps nothing of the chat that started it (helperEnv in src/relay.js): no Claude Code session
 //     variables, no login token, no launcher settings. Answers get an even smaller one (runEnv in src/answerer.js).
 //
@@ -103,7 +105,7 @@ export async function runDaemon({
   home = homeDir(),
   idleMs = Number(process.env.TELEPATHY_HELPER_IDLE_MS) || IDLE_MS,
   tickMs = 2000,
-  makeHub = h => new LineHub({ home: h }),
+  makeHub = h => new LineHub({ home: h, runnerOptions: { log } }), // what runs, by id: no one's words
   log = line => process.stderr.write(`${new Date().toISOString()} [${process.pid}] ${line}\n`),
   exit = code => process.exit(code),
   watchCode = true,
@@ -207,11 +209,21 @@ export async function runDaemon({
     if (watchCode && !hub.busy && codeStamp() !== code) return stop('Telepathy was updated');
     if (hub.chats.size) idleSince = 0;
     else if (!idleSince) idleSince = Date.now();
-    else if (Date.now() - idleSince >= idleMs && !hub.busy) return stop('no chat open');
+    else if (Date.now() - idleSince >= idleMs && !hub.busy && !hub.staysUp) return stop('no chat open');
     updates?.tick(busy);
     tell();
   }, tickMs);
   tick.unref?.();
+
+  /** `telepathy runs`: how this laptop's runs stand, stopping them, or its settings changed on disk. */
+  async function runsOp(m) {
+    const { runner } = hub;
+    if (!runner) return { ok: false, error: 'This laptop hasn’t joined a team' };
+    if (m.do === 'stop') return { ok: true, ...(await runner.stopRuns(m.rid)), ...runner.status() };
+    if (m.do === 'reload') runner.reload();
+    else if (m.do !== 'status') return { ok: false, error: 'Ask for status, stop or reload' };
+    return { ok: true, ...runner.status() };
+  }
 
   function onConnection(conn) {
     conns.add(conn);
@@ -263,6 +275,13 @@ export async function runDaemon({
         send({ type: 'result', req: m.req, ...r });
         conn.end();
         if (r.ok) updates.onApplied(r);
+        return false;
+      }
+      if (m?.op === 'runs') {
+        void runsOp(m).then(r => {
+          send({ type: 'runs', req: m.req, ...r });
+          conn.end();
+        });
         return false;
       }
       const refuse = error => {

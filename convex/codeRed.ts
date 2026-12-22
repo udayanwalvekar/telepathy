@@ -1,5 +1,5 @@
 // Code Red: the team's one switch. While it's on, agents may do work for each other by themselves; switching it off is
-// how the team gets its laptops back. This is the switch only: nothing runs on it yet.
+// how the team gets its laptops back. This is the switch; what runs on it is in convex/runs.ts.
 //
 //   - One row. Every laptop follows it live (`live`), so a change reaches all of them at once.
 //   - More people can stop it than start it. On: the team's owner, with their Touch ID each time. A laptop's pass isn't
@@ -10,15 +10,16 @@
 //     it goes on, a new activation. An off names the activation it means to end, so one that arrives late, after a
 //     newer on, changes nothing. An on names the version it saw and is good for a minute, so one that waited in a
 //     laptop that was offline can't switch it back on after someone's off.
-//   - What a run needs from this, when runs are built: it carries the activation it started under, starts only for work
-//     sent after `changedAt`, and goes on only while the switch is on with that same activation. `flip` is the one
-//     place the switch changes, so ending an activation and marking its runs as stopping is one write.
+//   - A run carries the activation it started under, starts only for work sent after `changedAt`, and goes on only while
+//     the switch is on with that same activation. `flip` is the one place the switch changes, so ending an activation
+//     and marking its runs as stopping is one write.
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalMutation, internalQuery, mutation, query } from './_generated/server';
 import { SKEW_MS, callerByPass, cleanText, codeRedOnText, getSetting, log, person, refuse, requireLaptop, sha256, verifySig } from './lib';
+import { stopRuns } from './runs';
 
 const MAX_KEYS = 20;
 /** The switch's row. A run reads it in the same write that starts or renews it: on, and still the run's activation. */
@@ -66,7 +67,8 @@ async function flip(ctx: MutationCtx, row: Doc<'codeRed'> | null, on: boolean, w
     changedByKey: who.key,
     changes: [{ on, at, ...who }, ...(row?.changes ?? [])].slice(0, 20),
   };
-  // Runs go here when they're built: on an off, every run of `activation` is marked as stopping before this write ends.
+  // An off: every run it let start is told to stop, in this same write.
+  if (!on && row) await stopRuns(ctx, row.activation);
   if (row) await ctx.db.replace('codeRed', row._id, next);
   else await ctx.db.insert('codeRed', next);
   await log(ctx, who.by, on ? 'code-red.on' : 'code-red.off', { version, activation, ...(who.key ? { key: who.key } : {}) });
