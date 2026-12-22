@@ -692,8 +692,9 @@ describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn
       const card = await until(() => me.cards().find(n => n.kind === 'settled'), 'the end', 50_000);
       assert.deepEqual([card.settled, card.text], [true, 'Kabir fixes it.']);
       assert.match(me.runs[1].prompt, /│ Kabir owns it\./);
-      const cards = await until(() => hub.inbox.view().length === 2 && hub.inbox.view(), 'their two cards');
-      assert.deepEqual(cards.map(n => n.kind).sort(), ['answered', 'note']);
+      const view = () => hub.inbox.view().filter(n => !n.board_line);
+      const cards = await until(() => view().some(n => n.kind === 'note') && view(), 'how it ended, as a note');
+      assert.deepEqual(cards.map(n => n.kind).sort(), ['answered', 'note'], 'and the answer that went, as always');
       assert.match(cards.find(n => n.kind === 'note').text, /^Settled, as Udayan's agent understood it/);
     } finally {
       await quiet();
