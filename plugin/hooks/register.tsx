@@ -37,6 +37,7 @@ import {
   helloFor,
   relayArgv,
   relayRetry,
+  updatedWords,
 } from './core.js'
 import type { CodeRed, CodeRedAnswer } from './code-red.js'
 import {
@@ -157,6 +158,10 @@ async function handle($: $, raw: string) {
     done?.({ ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red })
   } else if (ev.type === 'code-red') {
     await heardCodeRed($, ev)
+  } else if (ev.type === 'updated') {
+    // Telepathy updated itself: said once, in the first chat the new helper hears from.
+    const words = updatedWords(ev.version)
+    if (words) $.ui.toast(words)
   }
 }
 

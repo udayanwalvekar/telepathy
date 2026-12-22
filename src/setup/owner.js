@@ -17,15 +17,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, homeDir, newInviteCode, parseToken } from '../client.js';
+import { newer } from '../releases.js';
+import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
-import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
+import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import {
   ConvexStepError,
   DEPLOY_ACTIONS,
   acceptOptIns,
   adminCall,
+  boardVersion,
   createDeployKey,
   forgetLogin,
   createProject,
@@ -44,6 +47,7 @@ import {
   waitForLogin,
   writeSecret,
 } from './convex.js';
+import { dropWaiting, stopIfOlder } from './older.js';
 import {
   VERSION,
   installApp,
@@ -53,7 +57,7 @@ import {
   isOfficial,
   npxLine,
   openInBrowser,
-  sourceSpec,
+  sourceFor,
 } from './install.js';
 import { nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
@@ -90,7 +94,7 @@ export async function runSetup(flags) {
 
 /** How to run setup again: the same npx line (on a first run the `telepathy` command isn't installed yet). */
 const setupCommand = (flags, home) =>
-  npxLine(sourceSpec(flags.source ?? loadState(home, STATE).source), flags.json ? 'setup --json' : 'setup');
+  npxLine(sourceFor(flags.source, loadState(home, STATE).source), flags.json ? 'setup --json' : 'setup');
 
 async function setup(flags, ui, home) {
   ui.header(VERSION);
@@ -102,7 +106,8 @@ async function setup(flags, ui, home) {
   st.done ??= {};
   const save = () => saveState(home, STATE, st);
   const A = st.answers;
-  const spec = sourceSpec(flags.source ?? st.source);
+  const spec = sourceFor(flags.source, st.source);
+  const back = stopIfOlder(home, { spec, allow: flags['allow-older'], again: `telepathy setup${flags.json ? ' --json' : ''}`, board: true });
   st.source = spec;
   // What teammates are told to install (the invite page's line). Only the official package at an exact version or
   // the official repo at a full commit: never a folder on this laptop, which wouldn't exist on theirs.
@@ -241,19 +246,33 @@ async function setup(flags, ui, home) {
   // ---------- 3. Telepathy on the deployment, and the owner's laptop joined ----------
   const client = new Client(home);
   try {
-    if (st.done.deployedVersion !== VERSION || st.done.deployedTo !== target.url) {
+    // Older functions never go over newer ones by themselves. The board is asked, not only this laptop: another one of
+    // the owner's may have moved it on.
+    const known = st.done.deployedTo === target.url;
+    const there = await boardVersion(target, { known });
+    const ahead = [there, known ? st.done.deployedVersion : null].find(v => newer(v, VERSION));
+    const kept =
+      ahead && !flags['allow-older']
+        ? `The team’s board runs Telepathy ${ahead}, newer than this ${VERSION}, so it was left as it is. To put ${VERSION} on it on purpose, run this again with --allow-older: what came after ${VERSION} then stops working for the whole team.`
+        : null;
+    if (kept) ui.skip(kept);
+    else if (ahead || !known || st.done.deployedVersion !== VERSION) {
       const s = ui.step('Putting Telepathy on your Convex project');
-      await deploy(home, target, {
-        onLine: l =>
-          /Deployed|Pushed|✔/.test(l) &&
-          s.update(`Putting Telepathy on your Convex project · ${l.replace(/^✔\s*/, '').slice(0, 60)}`),
-      });
+      await alone(home, () =>
+        deploy(home, target, {
+          onLine: l =>
+            /Deployed|Pushed|✔/.test(l) &&
+            s.update(`Putting Telepathy on your Convex project · ${l.replace(/^✔\s*/, '').slice(0, 60)}`),
+        }),
+      );
       s.done('Telepathy is on your Convex project');
+      // A newer version went up: teammates are told to install that one too, unless this run says otherwise.
+      if (st.done.deployedVersion && !flags['team-source'] && isOfficial(spec) && isOfficial(st.teamSource)) st.teamSource = spec;
       st.done.deployedVersion = VERSION;
       st.done.deployedTo = target.url;
       save();
     }
-    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, install: st.teamSource });
+    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, ...(kept && !flags['team-source'] ? {} : { install: st.teamSource }) });
 
     if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
     if (!client.joined) {
@@ -314,7 +333,7 @@ async function setup(flags, ui, home) {
       ui.ok(`${A.people.length === 1 ? 'An invite' : `${A.people.length} invites`} made: ${A.people.join(', ')}`);
 
     // ---------- 5. The command, the add-on and the skill ----------
-    const installed = await installAll(ui, home, spec, st, save);
+    const installed = await installAll(ui, home, spec, st, save, back);
 
     const noTouch = await touch;
     if (!noTouch) ui.ok('Telepathy asks for your Touch ID on this Mac each time it switches Code Red on. SETUP.md says what that doesn’t stop');
@@ -327,7 +346,9 @@ async function setup(flags, ui, home) {
 
     st.done.at ??= Date.now();
     save();
-    return handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
+    if (back) showOlder(home);
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
+    return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();
   }
@@ -600,9 +621,12 @@ async function convexTarget(flags, ui, home, st, save) {
   return { kind: 'account', url: p.url, deployKey, deploymentName: p.deploymentName };
 }
 
-async function installAll(ui, home, spec, st, save) {
+async function installAll(ui, home, spec, st, save, back) {
   const s = ui.step('Installing the telepathy command');
-  const { root } = installApp(home, spec);
+  const { root } = await alone(home, () => {
+    if (back) dropWaiting(home);
+    return installApp(home, spec, { older: back });
+  });
   const cmd = installCommand(home, root, {
     onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
   });

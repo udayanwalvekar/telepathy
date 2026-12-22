@@ -244,7 +244,8 @@ export const RELAY_SCRIPT = [
 /** What the add-on starts for one chat: the relay, from this copy's cli.js (or the installed command), nc or node. */
 export const relayArgv = (cli = '', { node = false } = {}) => ['/bin/sh', '-c', RELAY_SCRIPT, 'telepathy-relay', cli ?? '', node ? 'node' : ''];
 
-/** The hello the add-on sends when its relay says which chat it is; null for any other line. */
+/** The hello the add-on sends when its relay says which chat it is; null for any other line. `can` names what this add-on
+ * knows how to show beyond cards: 'updated', the one line after Telepathy updated itself. */
 export function helloFor(raw) {
   let ev;
   try {
@@ -253,8 +254,12 @@ export function helloFor(raw) {
     return null;
   }
   const pid = ev?.type === 'chat' ? Number(ev.pid) : NaN;
-  return Number.isInteger(pid) && pid > 1 ? JSON.stringify({ op: 'hello', chat: pid }) + '\n' : null;
+  return Number.isInteger(pid) && pid > 1 ? JSON.stringify({ op: 'hello', chat: pid, can: ['updated'] }) + '\n' : null;
 }
+
+/** The one quiet line after Telepathy updated itself, for a plain version number; null for anything else. */
+export const updatedWords = version =>
+  /^\d{1,6}(\.\d{1,6}){2}$/.test(String(version ?? '')) ? `Telepathy updated to ${version}` : null;
 
 /** Relays in a row that ended without reaching a helper, after which a chat stops trying until it's opened again. */
 export const RELAY_GIVE_UP = 5;
