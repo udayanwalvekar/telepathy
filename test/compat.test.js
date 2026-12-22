@@ -123,36 +123,36 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
   });
 
   it('joins in at once with a 0.1.2 invite, sends, listens and opens the board', async () => {
-    const pranav = new Old(tmpHome());
-    clients.push(pranav);
-    const out = await pranav.join(team.url, await owner.invite({ name: 'Pranav' }), { label: 'Pranav’s laptop' });
+    const tara = new Old(tmpHome());
+    clients.push(tara);
+    const out = await tara.join(team.url, await owner.invite({ name: 'Tara' }), { label: 'Tara’s laptop' });
     assert.equal(out.status, 'active');
     // The 0.1.2 owner's board shows the line; the 0.1.1 laptop had nothing to send for it.
     const got = [];
     let ready = false;
     const stop = owner.connect(m => got.push(m), { onReady: () => (ready = true) });
     await waitFor(() => ready);
-    await waitFor(() => got.some(m => m.board_line === 'joined' && m.from === pranav.identity.pid));
-    await pranav.people();
-    const sent = await pranav.send('Udayan', 'Hello from 0.1.1');
+    await waitFor(() => got.some(m => m.board_line === 'joined' && m.from === tara.identity.pid));
+    await tara.people();
+    const sent = await tara.send('Udayan', 'Hello from 0.1.1');
     await waitFor(() => got.some(m => m.id === sent.id));
     stop();
     assert.equal(got.find(m => m.id === sent.id).verified, true);
     // It hears a 0.1.2 note, with the proof checked.
     const heard = [];
-    const stop2 = pranav.connect(m => heard.push(m));
-    const back = await owner.send('Pranav', 'Hello back from 0.1.2');
+    const stop2 = tara.connect(m => heard.push(m));
+    const back = await owner.send('Tara', 'Hello back from 0.1.2');
     await waitFor(() => heard.some(m => m.id === back.id));
     stop2();
     assert.equal(heard.find(m => m.id === back.id).verified, true);
-    // Its board link opens the board as Pranav, with no code.
-    const { url } = await pranav.boardLink();
+    // Its board link opens the board as Tara, with no code.
+    const { url } = await tara.boardLink();
     const convex = new ConvexClient(team.url, { unsavedChangesWarning: false });
     try {
       const s = new BoardSession(convex, await newBrowserKey());
       assert.equal((await s.redeem(tokenFrom(new URL(url).hash), 'Test browser')).status, 'active');
       await s.signIn();
-      assert.equal((await s.read('board:start')).me.name, 'Pranav');
+      assert.equal((await s.read('board:start')).me.name, 'Tara');
       s.close();
     } finally {
       await convex.close();
@@ -160,17 +160,17 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
   });
 
   it('what a 0.1.1 laptop invites keeps the terms its screen promised: seven days, and a code to approve', async () => {
-    const pranav = new Old(tmpHome());
-    clients.push(pranav);
-    await pranav.join(team.url, await owner.invite({ name: 'Ravi' }));
+    const tara = new Old(tmpHome());
+    clients.push(tara);
+    await tara.join(team.url, await owner.invite({ name: 'Ravi' }));
     await takeBoardLines(owner);
     // 0.1.1 says: "it works once, for seven days, and only after you approve their code".
-    const code = await pranav.invite({ kind: 'laptop' });
+    const code = await tara.invite({ kind: 'laptop' });
     const second = new Old(tmpHome());
     clients.push(second);
     const out = await second.join(team.url, code);
     assert.equal(out.status, 'pending');
-    await pranav.approve(out.pairCode);
+    await tara.approve(out.pairCode);
     assert.equal((await second.me()).person.name, 'Ravi');
     // A 0.1.2 teammate sees that laptop as new: nobody vouched for it.
     const q = await second.send('Udayan', 'from my other laptop', { kind: 'question' });
