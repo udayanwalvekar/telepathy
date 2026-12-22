@@ -1,6 +1,6 @@
 {
   "name": "telepathy",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "A teammate's Telepathy note shows as a card above where you type. Nothing reaches Claude unless you press Ask Claude, and then Claude can't run a tool until you type your own next message.",
   "author": { "name": "Udayan Walvekar" },
   "license": "PolyForm-Strict-1.0.0",
