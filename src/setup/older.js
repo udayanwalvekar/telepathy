@@ -17,17 +17,19 @@ const versionIn = dir => {
 };
 
 /** The version a source holds, asked before it's installed; null when npm can't say. */
-export function versionOf(spec) {
+export function versionOf(spec, { npm = npmCommand() } = {}) {
   if (!process.env.TELEPATHY_SOURCE && spec === sourceSpec()) return VERSION; // the copy that's running
   const named = spec.startsWith(`${PKG.name}@`) && spec.slice(PKG.name.length + 1);
   if (/^\d+\.\d+\.\d+/.test(named || '')) return named;
   if (path.isAbsolute(spec) && fs.existsSync(path.join(spec, 'package.json'))) return versionIn(spec);
-  const npm = npmCommand();
-  const r = spawnSync(npm.cmd, [...npm.args, 'pack', '--dry-run', '--json', '--ignore-scripts', '--loglevel=error', '--', spec], {
-    encoding: 'utf8',
-    env: { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter), npm_config_update_notifier: 'false' },
-    timeout: 5 * 60_000,
-  });
+  const ask = through =>
+    spawnSync(npm.cmd, [...npm.args, ...through, 'pack', '--dry-run', '--json', '--ignore-scripts', '--loglevel=error', '--', spec], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter), npm_config_update_notifier: 'false' },
+      timeout: 5 * 60_000,
+    });
+  let r = ask([]);
+  if (r.status !== 0 && spec.startsWith('github:')) r = ask(['exec', '--yes', '--', 'npm@11']); // npm 10 can't
   try {
     return JSON.parse(r.stdout)[0].version ?? null;
   } catch {

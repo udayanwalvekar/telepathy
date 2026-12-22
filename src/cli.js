@@ -9,10 +9,12 @@ import { codeRedWords } from '../plugin/hooks/code-red.js';
 import { clean, cleanName, receiptWords } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
+import { cleanEmail } from '../convex/permissions.js';
 import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
+import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
 import { SPEAK_UP_HELP, runSpeakUp } from './speak-up-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
@@ -20,8 +22,8 @@ import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
-import { traceForSend } from './trace.js';
-import { isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
+import { heardTeam, traceForSend } from './trace.js';
+import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
 import { traceOf } from './crypto.js';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -32,6 +34,7 @@ const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] ==
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
 const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
+for (const w of ['agree', 'email-ok', 'not-my-email']) BOOL.add(w); // telepathy permissions, and join's question about it
 for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
 BOOL.add('allow-older'); // telepathy setup | join
 function parse(words) {
@@ -92,11 +95,14 @@ const seenWords = (how, name) => {
   const who = String(name ?? 'They').split(' ')[0];
   return how === 'replied' ? `${who} replied` : how === 'claude' ? `${who} handed it to Claude` : `${who} read it`;
 };
-/** Reading someone else's conversations is the team owner's: the board refuses anyone else, and this says so plainly. */
-async function ownerOnly(read) {
+/** Reading someone else's conversations is the team owner's, where the people in them allow it: the board refuses anyone
+ * else, and this says so plainly. */
+async function ownerOnly(read, c = null) {
   try {
     return await read();
   } catch (e) {
+    if (e?.code === 'forbidden' && c && (await c.me()).person.role === 'owner')
+      fail('One of them doesn’t let you read their conversations, so the board doesn’t show it. Who allows what: telepathy permissions everyone', 'forbidden');
     if (e?.code === 'forbidden')
       fail('Only the team’s owner can read conversations they aren’t in. You can read your own: telepathy read <who>.', 'forbidden');
     throw e;
@@ -154,21 +160,23 @@ Talk:
   Someone has read your note once they deal with it in Claude (Read, Reply or Ask Claude on its card); the chat you
   sent it from hears "Kabir read your note". Looking at the board marks nothing as read.
 
-The owner (they read every conversation on the team):
+The owner (they can read every conversation on the team, except those of anyone who says no to that):
   telepathy inbox --everyone                             every conversation on the team, newest first
   telepathy read <who> --with <who> [--text]             the messages between two teammates
 
 The team:
   telepathy people | whoami | devices                    who's on it; laptops and browsers
-  telepathy invite <name> [--role member|admin] [--group Product]   an invite line for someone (owner or admin):
-                                                         it works once, for a day, and they're in when they use it
+  telepathy invite <name> [--email <email>] [--role member|admin] [--group Product]   an invite line for someone (owner
+                                                         or admin): it works once, for a day, and they're in when they
+                                                         use it. With the team's own email, one OK is all they're asked
   telepathy invite --laptop | --agent <name>             another laptop of yours, or an agent of yours
   telepathy trust <pairing code | who>                   trust a teammate's new laptop that no laptop of theirs vouched for
                                                          (after checking its code with them)
   telepathy pending | approve <pairing code> [--for <name>]   a laptop that joined before your board's 0.1.2 and still waits
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
   telepathy code-red                                     the team's one switch for agents working by themselves: is it on,
-                                                         who changed it and when (nothing runs on it yet)
+                                                         who changed it and when. While it's on, tasks run by themselves
+                                                         on laptops that were turned on for it (telepathy runs)
   telepathy code-red off | on                            off: the owner and the off list. On: the owner's Touch ID
   telepathy code-red off-list [add <who> | remove <who>]   who can switch it off besides the owner (the owner decides)
   telepathy code-red keys [add <tool> | remove <tool>]   a key for another tool that can only switch it off (the owner)
@@ -176,7 +184,18 @@ The team:
   telepathy settings                                     the team's rules, guidelines and goals
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
 
+${PERMISSIONS_HELP}
+
 ${TASKS_HELP}
+
+Tasks that run by themselves on this laptop, once you turn it on, and only while Code Red is on:
+  telepathy runs                                         is this laptop turned on, what's running, how the last ones ended
+  telepathy runs on [--tools <name,...>]                 turn this laptop on (on a Mac, with your Touch ID)
+  telepathy runs off                                     turn it off, and stop what's running
+  telepathy runs pause | resume                          take no new tasks for a while; what's running goes on
+  telepathy runs stop [<run>]                            stop what's running now
+  A run works as you, with your access. It gets none of your connected tools (MCP servers), like a signed-in browser or
+  your email, unless you name them with --tools. At most two at once, ten an hour, and two hours each.
 
 ${SPEAK_UP_HELP}
 
@@ -185,10 +204,15 @@ Answering for you (your locks live only on this laptop):
   telepathy locks folders add <folder>... | folders remove <folder>...
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
-  telepathy locks model <model> | claude <command...> | claude default | login | off
+  telepathy locks model <model> | claude <command...> | claude default | off
+  telepathy locks login                                  a Claude login of its own, for answers and for tasks that run by
+                                                         themselves
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
-  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
+  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: also
+                                                         that of everyone who lets them see it)
+  telepathy trace today | yesterday                      the owner's day: what didn't finish, the slowest steps, what's new
+  telepathy trace team on | off | status                 whether the whole team keeps traces (the owner changes it)
 
 Keeping up to date (it updates itself, about once a day, when nothing is running):
   telepathy update                                       update now
@@ -196,7 +220,27 @@ Keeping up to date (it updates itself, about once a day, when nothing is running
 
 Every command takes --json for agents.`;
 
+// ---------- Inside a run ----------
+// A task that runs by itself (src/runner.js) has TELEPATHY_RUN set. The switches that control it are its person's, so the
+// command doesn't change them from there, and doesn't read teammates' words in (nothing would switch that run's tools
+// off). This isn't a wall: a run works as the person, and a program that clears its environment gets past this. What
+// stops a run is Code Red, its lease and its guard. Looking at where things stand and sending a note go on as always.
+function refuseInRun() {
+  const no = words => fail(`${words} This is a task running by itself, and only its person can do that. Nothing changed.`, 'in-a-run');
+  if (flags.text) fail('A task that runs by itself can’t read teammates’ words in. Without --text this shows who sent what.', 'in-a-run');
+  if (cmd === 'code-red' && pos[0] === 'on') no('Code Red can’t be switched on from here.');
+  if (cmd === 'code-red' && ['off-list', 'keys'].includes(pos[0]) && pos[1]) no('Who can switch Code Red off can’t be changed from here.');
+  if (cmd === 'tasks' && pos[0] === 'from' && pos[1]) no('Who may give tasks can’t be changed from here.');
+  if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
+  // Looking only: the list, everyone's (the owner), what goes by itself. Any answer, in words or as a flag, is a change.
+  const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
+  if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
+  if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && pos.length) no('The team’s rules and words can’t be changed from here.');
+  if (['line', 'runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
+}
+
 async function main() {
+  if (process.env.TELEPATHY_RUN) refuseInRun();
   if (cmd === 'version') return out({ version: PKG_VERSION }, `telepathy ${PKG_VERSION}`);
   if (!cmd || cmd === 'help' || flags.help) return say(HELP);
   if (cmd === 'line') {
@@ -208,7 +252,8 @@ async function main() {
   }
   if (cmd === 'daemon') {
     // This laptop's one helper for every open chat (src/daemon.js). Started by the chats themselves; the flags are for
-    // the add-on's relay (--ensure), tests and a new install (--stop), and a look (--status).
+    // the add-on's relay and the login job (--ensure: start it if none runs, then end), tests and a new install (--stop),
+    // and a look (--status).
     const relay = await import('./relay.js');
     if (flags.ensure) {
       // The add-on's relay connects to the socket this prints: the one of the Telepathy folder this command uses (the
@@ -275,6 +320,10 @@ async function main() {
     process.exitCode = await runJoin(pos, flags);
     return;
   }
+  if (cmd === 'runs') {
+    const { runsCommand } = await import('./runs-cli.js');
+    return await runsCommand(pos, { home: homeDir(), out, fail, json: JSON_OUT, tools: 'tools' in flags ? (flags.tools ?? '') : undefined });
+  }
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
   if (cmd === 'trace' && isTraceSwitch(pos[0])) return traceSwitch(pos[0], { home: homeDir(), out });
   const c = new Client();
@@ -325,6 +374,10 @@ async function main() {
       case 'invite': {
         const opts = flags.laptop ? { kind: 'laptop' } : flag('agent') ? { kind: 'agent', name: flag('agent') } : { name: pos.join(' ').trim(), role: flag('role'), group: flag('group') };
         if (!opts.kind && !opts.name) fail('Say who the invite is for: telepathy invite <name>');
+        if (flag('email') !== undefined) {
+          if (opts.kind) fail('An email goes on a teammate’s invite: another laptop or agent of yours follows what you allow.', 'bad-request');
+          opts.email = cleanEmail(flag('email')) ?? fail(`“${cleanName(flag('email'))}” isn’t an email address. No invite made.`, 'bad-request');
+        }
         // A guest would need a board they open in a browser only, with the conversations they're added to: not built.
         if (opts.role === 'guest') fail('Guests aren’t ready yet: invite them as a member, or not yet.', 'not-built');
         const made = await c.makeInvite(opts);
@@ -337,7 +390,7 @@ async function main() {
             `Send this line to ${who} (your team's board is older than 0.1.2: it works once, for seven days, and only after you approve their code):\n\n  ${line}\n\nThey paste it into their Claude. Their laptop then shows a six-digit code: once it matches, approve it with  telepathy approve <code>`,
           );
         return out(
-          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 1, needs_approval: false },
+          { line, for: who, kind: opts.kind ?? 'person', ...(opts.email ? { email: opts.email } : {}), expires_in_days: 1, needs_approval: false },
           opts.kind === 'laptop'
             ? `Paste this whole line into Claude on your other laptop. It works once, for a day:\n\n  ${line}\n\nThat laptop is in as soon as it's used. Teammates on Telepathy 0.1.2 or newer trust it by themselves, because this laptop vouched for it (for as long as this laptop stays on the team).`
             : `Send this line to ${who} only, any way you like. It works once, for a day:\n\n  ${line}\n\nThey paste it into their Claude and they're in. Your board shows you when they join. If someone else uses it first, they're on the team as ${who} until you remove them (telepathy remove-person ${who}), and ${who} sees "already used".`,
@@ -427,6 +480,8 @@ async function main() {
       case 'team-name':
         await c.setSettings({ team: pos.join(' ') });
         return out({ ok: true }, 'Team name saved.');
+      case 'permissions':
+        return await permissionsCommand(c, pos, { flags, out, fail, json: JSON_OUT, nameOf, home: homeDir() });
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
@@ -480,7 +535,7 @@ async function main() {
         return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName, trace: m.trace }, `Replied to ${toName}.`);
       }
       case 'trace':
-        return await traceCommand(c, { pos, out, fail, nameOf, when, terminal: TERMINAL });
+        return await traceCommand(c, { pos, out, fail, nameOf, when, home: homeDir(), terminal: TERMINAL });
       case 'inbox': {
         const name = await nameOf();
         if (flags.everyone) {
@@ -539,7 +594,7 @@ async function main() {
         const others = x !== me && y !== me;
         const name = await nameOf();
         const text = wantText();
-        const { messages } = await ownerOnly(() => c.history([x, y].sort().join('|')));
+        const { messages } = await ownerOnly(() => c.history([x, y].sort().join('|')), c);
         const who = { id: p.id, name: name(p.id) };
         const between = q ? { between: [who, { id: q.id, name: name(q.id) }] } : { with: who };
         const label = q ? `${name(x)} and ${name(y)}` : `you and ${who.name}`;
@@ -610,6 +665,7 @@ async function main() {
           },
         });
         // Steps are kept only once the person has been told: here, in the terminal they read (an agent's output isn't).
+        if (words && !JSON_OUT) await askTeam(c, homeDir());
         const notice = words && !JSON_OUT ? traceNotice(homeDir()) : null;
         answerer.tracer.recover();
         if (notice) say(notice);
@@ -652,15 +708,18 @@ async function main() {
               void answerer.tracer.flush();
             },
             onReceipt: receipt,
-            also: () =>
-              followCodeRed(c, state => {
+            also: () => {
+              const quiet = c.followTraces(on => on !== null && heardTeam(homeDir(), on));
+              const stop = followCodeRed(c, state => {
                 // The switch as it is when this starts only when it's on; every change after that.
                 const news = codeRed === undefined ? state.on : state.changed_at !== codeRed;
                 codeRed = state.changed_at;
                 if (!news) return;
                 const s = asCodeRed({ state }, { me: c.identity.pid, name });
                 say(JSON_OUT ? JSON.stringify({ type: 'code-red', on: s.on, changed_at: s.changed_at, by: s.by, key: s.key }) : `\n${codeRedWords(s, Date.now())}`);
-              }),
+              });
+              return () => (quiet(), stop());
+            },
             // A task you gave changed: where it stands, in the board's own words.
             onTask: t => {
               if (t.from !== c.identity.pid || t.to === t.from || t.state === 'waiting') return;
@@ -683,7 +742,9 @@ async function main() {
           const rec = await a.sendDraft(pos[1], flag('edit'));
           // Its record is on its way: a moment for it (if it can't go now, the helper or the next listen sends it).
           for (let i = 0; i < 60 && a.tracer.flushing; i++) await new Promise(r => setTimeout(r, 50));
-          return out({ ok: true, to: rec.from_name }, `Sent to ${rec.from_name}.`);
+          // The second yes in a row to the same teammate: once, whether the next ones may go by themselves (src/auto.js).
+          const next = rec.ask ? askAfterSend(rec.ask, cleanName(rec.from_name)) : null;
+          return out({ ok: true, to: rec.from_name, ...(next ? { ask: next.ask } : {}) }, `Sent to ${rec.from_name}.${next ? `\n\n${next.words}` : ''}`);
         }
         if (pos[0] === 'drop') {
           const rec = a.dropDraft(pos[1]);
@@ -745,11 +806,24 @@ async function locksCommand(words) {
   if (problem) say(`Your locks file had a problem (${problem}); starting from the safe defaults.`);
   const l = { ...DEFAULT_LOCKS, ...current, ask: { ...current.ask } };
   const [what, verb, ...rest] = words;
-  const save = () => {
-    writeLocks(home, l);
-    say(`Saved.\n${describeLocks(l)}`);
+  // People are kept by id: their names are the board's. Out of reach, the ids show, and the change is saved all the same.
+  const inWords = async () => {
+    const c = new Client(home);
+    try {
+      const ids = [...(l.ask.people ?? []), ...(l.auto ?? []).map(r => r.from)];
+      const names = c.joined && ids.length ? displayNames((await c.people()).people) : {};
+      return describeLocks(l, Object.fromEntries(Object.entries(names).map(([id, n]) => [id, cleanName(n)])));
+    } catch {
+      return describeLocks(l);
+    } finally {
+      await c.close();
+    }
   };
-  if (!what) return say(describeLocks(l));
+  const save = async () => {
+    writeLocks(home, l);
+    say(`Saved.\n${await inWords()}`);
+  };
+  if (!what) return say(await inWords());
   if (what === 'folders' && verb === 'add') {
     for (const f of rest) {
       const real = checkFolder(f, l.never_read);

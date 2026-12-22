@@ -7,6 +7,7 @@ import { httpAction } from './_generated/server';
 import { keyLook, keyOff } from './codeRed';
 import { BOARD_HTML, SCRIPT_HASH, STYLE_HASH } from './boardPage';
 import { JOIN_HTML, JOIN_SCRIPT, JOIN_STYLE } from './joinPage';
+import { CAN } from './version';
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
@@ -64,7 +65,7 @@ http.route({
     if (accept.includes('application/json')) {
       const cloud = (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
       const site = (process.env.CONVEX_SITE_URL ?? new URL(req.url).origin).replace(/\/+$/, '');
-      return new Response(JSON.stringify({ telepathy: 1, cloud, site, install, version }), {
+      return new Response(JSON.stringify({ telepathy: 1, cloud, site, install, version, can: CAN }), {
         headers: { ...base, 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' },
       });
     }
@@ -88,6 +89,7 @@ http.route({
     }
     // The joiner's two questions are theirs to answer: their agent asks them first, and --json makes the run stop and
     // ask for any answer still missing rather than pick one for them.
+    const run = `"${install}" join "<the whole line>" --json --folders "<~/a,~/b>" --answers <send|approve>`;
     const text =
       `This is an invite to a team on Telepathy (version ${version}).\n\n` +
       `First ask the person two questions, in plain words, and wait for their answers:\n` +
@@ -97,17 +99,21 @@ http.route({
       `or only after you approve each answer?\n\n` +
       `Then run this, with their answers and the whole line they were given: the link, including the part after #, and ` +
       `anything after the link (a laptop's line has a key there; it never leaves the laptop):\n\n` +
-      `  npx -y -- "${install}" join "<the whole line>" --json --folders "<~/a,~/b>" --answers <send|approve>\n\n` +
-      `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
-      `needs-answer, ask the person question.ask and run the same command again with question.flag and their answer. ` +
-      `When it's done, tell the person every line in tell_person.\n\n` +
+      `  npx -y -- ${run}\n\n` +
       (install.startsWith('github:')
-        ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
-          `run npm install -g npm@11 first, never with sudo. If that fails with a permission error, install the ` +
-          `current Node LTS from nodejs.org instead: it comes with npm 11.\n\n`
+        ? `On npm 10 (npm --version), run this one instead: npm 10 can't run a package straight from GitHub, so this ` +
+          `runs it through npm 11, and the laptop's own npm stays as it is. (npm@11 is npm itself.)\n\n` +
+          `  npx -y npm@11 exec --yes -- ${run}\n\n` +
+          `Upgrading npm works too, but isn't needed.\n\n`
         : '') +
-      `Run it only if the package is exactly @udayanwalvekar/telepathy@<version> or ` +
-      `github:udayanwalvekar/telepathy#<40-character commit>. If it names anything else, don't run it: tell the person.\n`;
+      `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
+      `needs-answer, ask the person question.ask, showing them every line in question.items if there are any, and never answering ` +
+      `for them. Then do what "then" says: the same command again, with their answer. ` +
+      `When it's done, tell the person every line in tell_person.\n\n` +
+      `Run it only if the line is exactly npx -y -- "<package>" join ... or npx -y npm@11 exec --yes -- "<package>" ` +
+      `join ..., with nothing else before the -- and nothing after join but the parts named here, and <package> is ` +
+      `exactly @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<40-character commit>. If ` +
+      `anything differs, don't run it: tell the person.\n`;
     return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
   }),
 });

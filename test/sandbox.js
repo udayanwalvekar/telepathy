@@ -91,6 +91,18 @@ export function person(name, { root = fs.mkdtempSync(path.join(SANDBOXES, `tp-${
   };
 }
 
+/**
+ * Joins as someone who allows everything the team asks for: a laptop's `run` (or `installed`) with these join arguments,
+ * then what a person says once their agent has shown them the list. On a board that doesn't ask, one run.
+ */
+export async function joinAllowing(run, args) {
+  const r = await run(args);
+  const q = r.json?.question;
+  if (q?.id !== 'permissions') return r;
+  const again = args.filter((a, i) => i !== 1 || a.startsWith('--')); // the invite line has been used
+  return run([...again, '--allow', q.items.map(i => i.id).join(), '--dont-allow', '', ...(q.email ? ['--email-ok'] : [])]);
+}
+
 /** Every file under a folder (for "this secret is nowhere in that home" checks). */
 export function allFiles(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

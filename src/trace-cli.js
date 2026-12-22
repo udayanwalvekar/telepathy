@@ -4,7 +4,8 @@
 // ("Kabir’s laptop"), because an agent may be reading.
 import { cleanName } from '../plugin/hooks/core.js';
 import { endWords, isTrace, span, stepWords, timeline, whyWords } from '../convex/spans.js';
-import { TRACE_NOTICE, markTold, setTrace, traceState } from './trace.js';
+import { TRACE_NOTICE, heardTeam, markTold, setTrace, traceState } from './trace.js';
+import { dayFacts, dayText, readDay } from './trace-day.js';
 
 const MID = /^m_[0-9a-f]{24}$/;
 export const isTraceRef = id => MID.test(id ?? '') || isTrace(id);
@@ -15,9 +16,22 @@ const MAX_ROWS = 60; // steps printed under one piece of work; --json has them a
  * it counts as told. Everyone else sees it on a card in Claude Code (src/line.js). */
 export function traceNotice(home) {
   const s = traceState(home);
-  if (!s.on || s.told) return null;
+  if (!s.on || !s.team || s.told) return null;
   markTold(home);
   return TRACE_NOTICE;
+}
+
+/** Asks the board whether the team keeps traces at all, before anyone is told that they do. No answer in a few seconds
+ * changes nothing. */
+export async function askTeam(c, home, ms = 4000) {
+  let timer;
+  try {
+    const s = await Promise.race([c.traceTeam(), new Promise(r => (timer = setTimeout(r, ms)))]);
+    if (s) heardTeam(home, s.on !== false);
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The same event reads the same here and on the board page (board/trace.js, which isn't part of the installed command, so
@@ -32,7 +46,7 @@ const num = n => Number(n).toLocaleString('en-GB');
 export function sayer(view, { me = null, name }) {
   const many = {};
   for (const l of Object.values(view.laptops ?? {})) many[l.person] = (many[l.person] ?? 0) + 1;
-  const whose = id => (id === me ? 'your' : `${name(id)}’s`);
+  const whose = id => (id === me ? 'your' : `${name(id).replace(/ \([^()]*\)$/, '')}’s`); // "Alfred’s laptop", as on the board page
   return {
     who: id => (id === me ? 'You' : name(id)),
     whom: (id, from) => (id !== me ? (id === from ? 'another of their laptops' : name(id)) : id === from ? 'yourself' : 'you'),
@@ -118,6 +132,7 @@ export function traceFacts(view, name) {
       };
     }),
     more: !!view.more,
+    recording: view.recording !== false,
   };
 }
 
@@ -168,33 +183,85 @@ export function traceText(view, { name, me = null, ui = PLAIN, cols = Infinity, 
     if (i.steps.length > MAX_ROWS) row('', `  … ${num(i.steps.length - MAX_ROWS)} more steps (--json shows them all)`, ui.dim);
   }
   if (view.more) out.push('', ui.dim('This trace is long: only its first part is here.'));
+  if (view.recording === false) out.push('', ui.dim('Traces are off for the whole team, so no new steps are kept.'));
   return out.join('\n');
 }
 
 const STATUS = {
   off: 'Traces are off on this laptop: it keeps no steps of the work it does for you. On again: telepathy trace on',
   on: 'Traces are on. This laptop keeps each step of the work it does for you, never any words. Off: telepathy trace off',
+  team: 'Your team’s owner has traces off for the whole team, so this laptop keeps none.',
   untold: 'Traces are on, but nothing is kept yet: it starts once you’ve seen the note about it in Claude Code, or run: telepathy trace on',
 };
 
-/** `telepathy trace on | off | status`: this laptop's own switch, on this laptop only (no board needed). */
+/** `telepathy trace on | off | status`: this laptop's own switch, on this laptop only (no board needed; what the board
+ * last said about the team's is in its folder). */
 export function traceSwitch(word, { home, out }) {
   if (word === 'off') setTrace(home, false);
-  if (word === 'on') {
-    setTrace(home, true);
-    markTold(home);
-  }
-  const { on, told, recording } = traceState(home);
-  const words = !on ? STATUS.off : recording ? STATUS.on : STATUS.untold;
-  return out({ on, told: !!told, recording }, word === 'on' ? `Traces are on.\n${TRACE_NOTICE}` : words);
+  if (word === 'on') setTrace(home, true);
+  const { on, team, told, recording } = traceState(home);
+  const words = !on ? STATUS.off : !team ? STATUS.team : recording ? STATUS.on : STATUS.untold;
+  const turnedOn = team ? `Traces are on.\n${TRACE_NOTICE}` : `This laptop will keep them again once they’re on for the team. ${STATUS.team}`;
+  return out({ on, team_on: team, told: !!told, recording }, word === 'on' ? turnedOn : words);
 }
 export const isTraceSwitch = word => ['on', 'off', 'status'].includes(word);
 
 const NOT_YOURS = 'No trace with that id in your conversations.';
-const USAGE = 'Say which one: telepathy trace <message id or trace id>  (telepathy read <who> lists message ids)';
+const USAGE = 'Say which one: telepathy trace <message id or trace id>  (telepathy read <who> lists message ids). The owner’s day: telepathy trace today';
+const OWNERS_DAY = 'Only the team’s owner can see everyone’s day. For one question or task: telepathy trace <message id>';
+const TEAM = {
+  on: 'Traces are on for the team. When someone’s agent works for a teammate, their laptop keeps each step, never any words, once they’ve been told. Off for everyone: telepathy trace team off',
+  off: 'Traces are off for the whole team. The board keeps no new steps, and each laptop stops keeping them once it hears. What the board has already goes when its messages do. On again: telepathy trace team on',
+};
 
-/** `telepathy trace <id>` and `telepathy trace forget <id>`, with the board. */
-export async function traceCommand(c, { pos, out, fail, nameOf, when, terminal = false }) {
+/** What a terminal can show: colours that only repeat the words, and its width. */
+async function screen(terminal) {
+  if (!terminal) return { ui: PLAIN, cols: Infinity };
+  const { UI } = await import('./setup/ui.js');
+  const ui = new UI();
+  return { ui, cols: ui.cols };
+}
+
+/** `telepathy trace today | yesterday`: the team's day, for its owner. */
+async function traceDay(c, word, { out, fail, nameOf, terminal }) {
+  let r;
+  try {
+    r = await readDay((from, to) => c.traceDay(from, to), word);
+  } catch (e) {
+    if (e?.code === 'forbidden') return fail(OWNERS_DAY, 'forbidden');
+    throw e;
+  }
+  const { on } = await c.traceTeam();
+  const name = await nameOf();
+  const { ui } = await screen(terminal);
+  return out({ ...dayFacts(r, name), recording: on }, () => `${dayText(r, { name, me: c.identity.pid, ui })}${on ? '' : `\n\n${TEAM.off}`}`);
+}
+
+/** `telepathy trace team [on | off]`: the owner's switch for everyone. Anyone can look. */
+async function traceTeam(c, word, { out, fail, nameOf, when, home }) {
+  if (word !== undefined && !isTraceSwitch(word)) return fail('Say: telepathy trace team off  (or on; status says which)', 'bad-request');
+  let s;
+  try {
+    s = word === 'on' || word === 'off' ? await c.setTraceTeam(word === 'on') : await c.traceTeam();
+  } catch (e) {
+    if (e?.code === 'forbidden') return fail(`${e.message}. On your own laptop: telepathy trace off`, 'forbidden');
+    throw e;
+  }
+  heardTeam(home, s.on);
+  const by = s.by ? cleanName((await nameOf())(s.by)) : null;
+  const changed = word === undefined || word === 'status' ? (by ? `\nLast changed by ${by}, ${when(s.changed_at)}.` : '') : '';
+  return out({ on: s.on, changed_at: s.changed_at, by: s.by, by_name: by }, `${s.on ? TEAM.on : TEAM.off}${changed}`);
+}
+
+/** `telepathy trace <id>`, `trace forget <id>`, `trace today | yesterday` and `trace team`, with the board. */
+export async function traceCommand(c, { pos, out, fail, nameOf, when, home, terminal = false }) {
+  try {
+    if (pos[0] === 'today' || pos[0] === 'yesterday') return await traceDay(c, pos[0], { out, fail, nameOf, terminal });
+    if (pos[0] === 'team') return await traceTeam(c, pos[1], { out, fail, nameOf, when, home });
+  } catch (e) {
+    if (e?.code === 'old-board') return fail(e.message, 'old-board');
+    throw e;
+  }
   const forget = pos[0] === 'forget';
   const id = String(pos[forget ? 1 : 0] ?? '').toLowerCase();
   if (!isTraceRef(id)) return fail(USAGE, 'bad-request');
@@ -217,12 +284,6 @@ export async function traceCommand(c, { pos, out, fail, nameOf, when, terminal =
   const view = await ask(() => c.trace(id));
   if (!view || view.status !== 'ok') return fail(NOT_YOURS, 'not-found');
   const name = await nameOf();
-  let ui = PLAIN;
-  let cols = Infinity;
-  if (terminal) {
-    const { UI } = await import('./setup/ui.js');
-    ui = new UI();
-    cols = ui.cols;
-  }
+  const { ui, cols } = await screen(terminal);
   return out(traceFacts(view, id => cleanName(name(id))), () => traceText(view, { name: id => cleanName(name(id)), me: c.identity.pid, ui, cols, when }));
 }

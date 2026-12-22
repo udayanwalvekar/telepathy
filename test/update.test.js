@@ -99,7 +99,7 @@ async function stopHelper(p) {
     } catch {}
 }
 /** Everything an update that's refused must leave exactly as it was: every file's place, mode and bytes. */
-function fingerprint(p) {
+function fingerprint(p, parts = ['app', 'bin', 'identity.json', 'locks.json']) {
   const h = createHash('sha256');
   const walk = f => {
     const st = fs.lstatSync(f);
@@ -108,7 +108,7 @@ function fingerprint(p) {
     else if (st.isDirectory()) for (const n of fs.readdirSync(f).sort()) walk(path.join(f, n));
     else h.update(fs.readFileSync(f));
   };
-  for (const n of ['app', 'bin', 'identity.json', 'locks.json']) walk(path.join(p.tp, n));
+  for (const n of parts) walk(path.join(p.tp, n));
   return h.digest('hex');
 }
 function ownFiles(p) {
@@ -385,13 +385,9 @@ describe('a release that doesn’t work here', () => {
     assert.deepEqual(await hello(p, ['updated']), []);
   });
 
-  const fingerprintApp = p => {
-    ownFiles(p);
-    const h = fingerprint(p);
-    fs.rmSync(path.join(p.tp, 'identity.json')); // these laptops haven't joined a team: their helpers stay offline
-    fs.rmSync(path.join(p.tp, 'locks.json'));
-    return h;
-  };
+  // These laptops haven't joined a team, and a helper may be running: no key goes in their folder, even for a moment, or
+  // the helper sees it at its next look and stops ("this laptop joined a team").
+  const fingerprintApp = p => fingerprint(p, ['app', 'bin']);
 });
 
 describe('an update that’s stopped halfway', () => {
@@ -713,9 +709,9 @@ describe('the switch, and what an update leaves alone', () => {
     const r = await p.installed(['update', '--json']);
     assert.equal(r.json.code, 'node', r.stdout);
     // The telepathy command names its Node, so a new one counts only once setup or join has been run with it.
-    assert.match(r.json.message, /needs Node 99\.1 or newer, and this laptop’s Telepathy runs on \d+\.\d+\.\d+\. Install Node 99\.1 or newer, then run your join line again, for the version you have: npx -y -- "github:udayanwalvekar\/telepathy#[0-9a-f]{40}" join$/);
+    assert.match(r.json.message, /needs Node 99\.1 or newer, and this laptop’s Telepathy runs on \d+\.\d+\.\d+\. Install Node 99\.1 or newer, then run your join line again, for the version you have: npx -y npm@11 exec --yes -- "github:udayanwalvekar\/telepathy#[0-9a-f]{40}" join$/);
     fs.writeFileSync(path.join(p.tp, 'setup.json'), JSON.stringify({ done: { at: 1 } }));
-    assert.match((await p.installed(['update', '--json'])).json.message, /run your setup line again, for the version you have: npx -y -- "[^"]+" setup$/);
+    assert.match((await p.installed(['update', '--json'])).json.message, /run your setup line again, for the version you have: npx -y npm@11 exec --yes -- "[^"]+" setup$/);
     assert.equal(fingerprint(p), was);
     for (const [have, want, ok] of [
       ['v22.13.0', '>=22.13', true],
@@ -757,6 +753,11 @@ describe('the switch, and what an update leaves alone', () => {
     assert.throws(() => ask(path.join(older, 'nothing-here')), /Couldn’t tell which version of Telepathy .* so nothing was changed/);
     assert.equal(stopIfOlder(box(), { spec: older, again: '' }), false, 'a laptop with no Telepathy yet');
     assert.equal(versionOf(older), '98.0.0');
+    // npm 10 can't read a package straight from GitHub, so npm 11 is asked through it; for others there's no second try.
+    const npm10 = path.join(box(), 'npm');
+    fs.writeFileSync(npm10, '#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "exec --yes -- npm@11 pack" ] || { echo "GitFetcher requires an Arborist constructor" >&2; exit 1; }\necho \'[{"version":"97.2.0"}]\'\n', { mode: 0o755 });
+    assert.equal(versionOf(`github:udayanwalvekar/telepathy#${'b'.repeat(40)}`, { npm: { cmd: npm10, args: [] } }), '97.2.0');
+    assert.equal(versionOf('file:nowhere', { npm: { cmd: npm10, args: [] } }), null);
   });
 
   it('a finished setup keeps its board’s address where setups from before self-updates don’t look; an older copy put back finds it again', () => {

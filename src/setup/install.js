@@ -135,8 +135,11 @@ export function sourceFor(given, saved, first = sourceSpec) {
 export const OFFICIAL_INSTALL = /^(?:@udayanwalvekar\/telepathy@\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?|github:udayanwalvekar\/telepathy#[0-9a-f]{40})$/;
 export const isOfficial = spec => typeof spec === 'string' && OFFICIAL_INSTALL.test(spec);
 
-/** The npx line that runs a command from this source (`--` first: a source can never be read as a flag). */
-export const npxLine = (spec, rest) => `npx -y -- "${spec}" ${rest}`;
+/**
+ * The npx line that runs a command from this source (`--` first: a source can never be read as a flag). npm 10 can't run
+ * a package straight from GitHub, so for one the line goes through npm 11, which works on any npm and installs nothing.
+ */
+export const npxLine = (spec, rest) => `npx -y ${spec.startsWith('github:') ? 'npm@11 exec --yes ' : ''}-- "${spec}" ${rest}`;
 
 const appDir = home => path.join(home, 'app');
 export const binDir = home => path.join(home, 'bin');

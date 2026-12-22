@@ -4,7 +4,9 @@
 //   - a board still running 0.1.1: it joins and invites the old way (codes to approve, no vouches), and says plainly
 //     that the board has no read receipts and no Code Red yet;
 //   - a board running 0.1.2: invites go the new way, and receipts and Code Red are said to be missing, never "can't
-//     tell" or a receipt kept trying for ever.
+//     tell" or a receipt kept trying for ever;
+//   - a board from just before people were asked what they allow (MAIN): there's nothing to choose, and joining, inviting
+//     with an email and answering go on as they did.
 // The older boards' code comes from this repo's own history; skipped where that or Convex's backend isn't here.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,6 +27,7 @@ const hiddenError = client.hiddenError ?? (e => /\bServer Error\s*(?:Called by c
 
 const V011 = '5acf0d3a1954ce4e035e02d9139dd94f90174c2f';
 const V012 = 'ca3599dbc742cd464bc516efa8c8c14572340932';
+const MAIN = '1d9c802bc2d9b9666205953e03163801bc5fafb7';
 const have = c => spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${c}^{commit}`]).status === 0;
 const skip = !(have(V011) && have(V012)) ? 'no 0.1.1 or 0.1.2 in this copy’s history' : !backendBinary() ? 'no Convex backend binary cached' : false;
 
@@ -144,7 +147,7 @@ describe('today’s board in production, updated since this laptop last asked it
     assert.equal(r.json?.status, 'done', r.stdout.slice(-2000) + r.stderr.slice(-2000));
     c = new Client(owner.tp);
     // What the laptop heard before the owner updated the board, still within its ten minutes.
-    c._boardVersion = { at: Date.now(), version: Promise.resolve('0.1.2') };
+    c._boardVersion = { at: Date.now(), board: Promise.resolve({ version: '0.1.2' }) };
   });
   after(async () => {
     await c?.close().catch(() => {});
@@ -160,11 +163,93 @@ describe('today’s board in production, updated since this laptop last asked it
   });
 
   it('nor on Code Red: it says it can’t tell, never that the board has no Code Red', async () => {
-    c._boardVersion = { at: Date.now(), version: Promise.resolve('0.1.2') };
+    c._boardVersion = { at: Date.now(), board: Promise.resolve({ version: '0.1.2' }) };
     // The same laptop, its calls made wrong so the board refuses them (hidden, as in production).
     const wrong = Object.create(c, { call: { value: (kind, fn, args) => c.call(kind, fn, { ...args, nonsense: 1 }) } });
     const e = await readCodeRed(wrong, 8000).catch(x => x);
     assert.notEqual(e?.code, 'old-board', String(e?.message));
     assert.equal(e?.code, 'no-answer');
+  });
+});
+
+describe('today’s laptop on a production board that doesn’t ask people what they allow yet', { skip: skip || (have(MAIN) ? false : 'not in this copy’s history') }, () => {
+  let board, owner, nina;
+  const clients = [];
+  before(async () => {
+    board = await olderBoard(MAIN, '0.1.7');
+    owner = new Client(board.owner.tp); // the owner's laptop is today's; the board isn't updated yet
+    clients.push(board.ownerClient, owner);
+  });
+  after(async () => {
+    for (const c of clients) await c.close().catch(() => {});
+    board?.owner.cleanup();
+    await board?.backend.stop();
+    if (board) fs.rmSync(board.dir, { recursive: true, force: true });
+  });
+
+  it('it joins as before, and there’s nothing to choose: null, never an error', async () => {
+    nina = new Client(tmpHome());
+    clients.push(nina);
+    const out = await nina.join(board.backend.url, await board.ownerClient.invite({ name: 'Nina' }), { label: 'Nina’s laptop' });
+    assert.equal(out.status, 'active');
+    assert.equal(await nina.permissions(), null);
+    assert.equal(await owner.permissions(), null);
+    assert.equal(await owner.everyonesPermissions(), null);
+  });
+
+  it('an invite with an email is still made, in at once, without the email that board can’t keep', async () => {
+    const made = await owner.makeInvite({ name: 'Ravi', email: 'ravi@acme.com' });
+    assert.equal(made.instant, true);
+    const ravi = new Client(tmpHome());
+    clients.push(ravi);
+    assert.equal((await ravi.join(board.backend.url, made.token, { label: 'Ravi’s laptop' })).status, 'active');
+    assert.equal((await ravi.me()).person.name, 'Ravi');
+  });
+
+  it('an answer is claimed as before, by itself or as a draft, once', async () => {
+    await owner.people();
+    for (const draft of [false, true]) {
+      const q = await owner.send('Nina', 'When is launch?', { kind: 'question' });
+      assert.equal(await nina.claimAnswer(q.id, { draft }), true, `draft: ${draft}`);
+    }
+    await owner.send('Nina', 'Fix the coupon test', { kind: 'task' });
+  });
+
+  it('its owner updates it: what this laptop remembers of the old board never passes for the new one', async () => {
+    // The laptop's memory says "older, doesn't ask people"; the board that answers is today's.
+    const old = () => (nina._boardVersion = { at: Date.now(), board: Promise.resolve({ version: '0.1.7', can: [] }) });
+    const [call, board] = [nina.call, nina.board];
+    const sent = [];
+    try {
+      nina.board = function ({ fresh = false } = {}) {
+        return fresh ? Promise.resolve({ version: '99.0.0', can: ['permissions'] }) : (this._boardVersion ?? { board: Promise.resolve({ version: '99.0.0', can: ['permissions'] }) }).board;
+      };
+      old();
+      nina.call = async () => {
+        throw Object.assign(new Error('[CONVEX Q(consent:mine)] Server Error'), { code: 'error' });
+      };
+      await assert.rejects(nina.permissions(), /Server Error/, 'a fault on the new board isn’t “nothing to ask”');
+      old();
+      nina.call = async (type, fn, args) => {
+        sent.push(args);
+        if (!args.draft) throw Object.assign(new Error('You don’t let your agent answer by itself'), { code: 'not-agreed' });
+        return { ok: true };
+      };
+      assert.equal(await nina.claimAnswer('m_' + '0'.repeat(24), { draft: true }), true);
+      assert.deepEqual(sent.map(a => a.draft), [undefined, true]);
+      sent.length = 0;
+      old();
+      await assert.rejects(nina.claimAnswer('m_' + '0'.repeat(24)), e => e.code === 'not-agreed');
+      assert.equal(sent.length, 1, 'one that would go by itself is never turned into a draft behind anyone’s back');
+    } finally {
+      Object.assign(nina, { call, _boardVersion: null });
+      delete nina.board;
+      delete nina.call;
+    }
+  });
+
+  it('a choice sent to it anyway fails and says so, rather than looking kept', async () => {
+    await assert.rejects(nina.setPermissions({ how: 'change', terms: 0, no: ['answers'] }));
+    await assert.rejects(owner.setTeamPermissions({ off: ['answers'] }));
   });
 });

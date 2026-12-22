@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
-import { boardHas, readBoardVersion } from './board-version.js';
+import { boardCan, boardHas, readBoard } from './board-version.js';
 import { joinText, messageText, newId, newKeyPair, newTraceparent, newVouchSecret, pairCodeOf, sha256, signInText, signText, traceMid, traceOf, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
@@ -156,7 +156,9 @@ const SPOILED = '!spoiled';
  * title, an agent's command output): fixed words and the name from the team's list, never the laptop's label, which
  * the joiner typed. The label shows on the board page and with --text. */
 export function boardWords(m, nameOf) {
-  if (m.system !== 'joined' && m.board_line !== 'joined') return 'The board wrote a line';
+  const line = m.system ?? m.board_line;
+  if (line === 'permissions') return `${nameOf(m.from)} changed what they allow`;
+  if (line !== 'joined') return 'The board wrote a line';
   return m.from === m.to ? 'A new laptop of yours joined' : `A new laptop joined for ${nameOf(m.from)}`;
 }
 
@@ -344,7 +346,7 @@ export class Client {
 
   /** Joins a team with an invite. The key pair is made here, and the private half never leaves this laptop. `site` is
    * where the team's project serves its pages (the board, invites), when it isn't the usual next door to `url`. */
-  async join(url, invite, { name, label = os.hostname(), site, version } = {}) {
+  async join(url, invite, { name, label = os.hostname(), site, version, can } = {}) {
     // The key and ids are kept before asking, so if the answer is lost on the way back (the join went through), the
     // next try finds this laptop already on the team instead of being locked out by its own used invite.
     const pendingFile = file(this.dir, 'joining.json');
@@ -365,24 +367,33 @@ export class Client {
       const vk = vouchKeyFrom(secret);
       vouchProof = signText(vk.privateKey, vouchedText({ did: j.did, publicKey: j.publicKey, key: vk.publicKey }));
     }
-    // A board older than 0.1.2 doesn't know vouches: it's joined the old way. Its version says which (`version`, from
-    // its invite page, else asked here); when it can't be asked, an error that names the field, or a production board's
-    // bare "Server Error", says the same.
-    const has = vouchProof ? boardHas(version !== undefined ? version : await readBoardVersion(site ?? siteFor(url)), 'invites') : false;
-    const vouching = !!vouchProof && has !== false;
+    // A board older than 0.1.2 doesn't know vouches: it's joined the old way. Its version says which (`version` and `can`,
+    // from its invite page, else asked here); when it can't be asked, an error that names the field, or a production
+    // board's bare "Server Error", says the same.
+    const board = version !== undefined && can !== undefined ? { version, can } : await readBoard(site ?? siteFor(url));
+    const has = vouchProof ? boardHas(version !== undefined ? version : board?.version, 'invites') : false;
+    let vouching = !!vouchProof && has !== false;
+    // Whether this laptop can ask its person what they let the team do (permissions, below), and this board keeps it.
+    let asking = boardCan(board, 'permissions') !== false;
     const c = new ConvexClient(url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
     const args = { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did };
     let out;
     try {
-      try {
-        out = await c.action(api.auth.join, vouching ? { ...args, vouchProof } : args);
-      } catch (e) {
-        // Couldn't ask its version before: asked again now. Only a vouch is lost going the old way (teammates then
-        // check the laptop's code by hand), so a board that still can't say is joined the old way too.
-        const older = olderBoard(e, 'vouchProof') || (has === null && hiddenError(e) && boardHas(await readBoardVersion(site ?? siteFor(url)), 'invites') !== true);
-        if (!vouching || !older) throw e;
-        out = await c.action(api.auth.join, args);
-      }
+      // Each thing a board may not know is left out once it says so: its error names it, or it's a production board's bare
+      // "Server Error" and what it is couldn't be asked before (it's asked again now). Only a vouch or the question is lost
+      // going the old way: teammates check the laptop's code by hand, and its person is asked later.
+      for (;;)
+        try {
+          out = await c.action(api.auth.join, { ...args, ...(vouching ? { vouchProof } : {}), ...(asking ? { asks: true } : {}) });
+          break;
+        } catch (e) {
+          const now = hiddenError(e) && (vouching || asking) ? await readBoard(site ?? siteFor(url)) : null;
+          const noVouch = vouching && (olderBoard(e, 'vouchProof') || (now !== null && has === null && boardHas(now?.version, 'invites') !== true));
+          const noAsk = asking && (olderBoard(e, 'asks') || (now !== null && !board && boardCan(now, 'permissions') !== true));
+          if (!noVouch && !noAsk) throw e;
+          if (noVouch) vouching = false;
+          if (noAsk) asking = false;
+        }
     } catch (e) {
       const err = wrap(e);
       if (err.code === 'bad-invite' || err.code === 'exists') {
@@ -663,14 +674,18 @@ export class Client {
   }
 
   /** The board's version, read once per connection (again after ten minutes): src/board-version.js. */
-  boardVersion({ fresh = false } = {}) {
+  board({ fresh = false } = {}) {
     if (fresh || !this._boardVersion || this._boardVersion.at < Date.now() - 600_000)
-      this._boardVersion = { at: Date.now(), version: readBoardVersion(this.site) };
-    return this._boardVersion.version;
+      this._boardVersion = { at: Date.now(), board: readBoard(this.site) };
+    return this._boardVersion.board;
   }
   /** Whether the team's board has a feature (FEATURE_SINCE): true, false, or null when it couldn't be asked. */
   async boardHas(feature, opts) {
-    return boardHas(await this.boardVersion(opts), feature);
+    return boardHas((await this.board(opts))?.version, feature);
+  }
+  /** Whether the board says it can do something (convex/version.ts CAN): true, false, or null when it couldn't be asked. */
+  async boardCan(what, opts) {
+    return boardCan(await this.board(opts), what);
   }
 
   /** Where a live read of this laptop's (receipts, tasks) reached: the board's time of the last one taken here. */
@@ -745,10 +760,60 @@ export class Client {
     } catch {}
   }
 
-  /** Claims the answering of a question for this laptop: true for exactly one of a person's laptops. */
-  async claimAnswer(id) {
-    const r = await this.call('mutation', api.messages.claimAnswer, { id });
+  /** Claims the answering of a question for this laptop: true for exactly one of a person's laptops. `draft` says the
+   * answer will wait for its person's Send, which the board needs to hear from someone who doesn't let their agent
+   * answer by itself (it refuses otherwise). */
+  async claimAnswer(id, { draft = false } = {}) {
+    // Without `draft` a claim says the answer may go by itself, so it's left out only for a board that's known not to ask
+    // people: never on a guess.
+    const say = draft && (await this.boardCan('permissions')) !== false;
+    let r;
+    try {
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(say ? { draft: true } : {}) });
+    } catch (e) {
+      const since = draft && !say && e?.code === 'not-agreed'; // the board was updated since it was last asked what it can do
+      if (!since && !(say && olderBoard(e, 'draft'))) throw e;
+      if (since) this._boardVersion = null;
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}) });
+    }
     return !!r?.ok;
+  }
+
+  // ---------- What I let the team do (convex/consent.ts) ----------
+
+  /** What applies to me and whether I still have to be asked, or null on a board that doesn't ask people. */
+  permissions() {
+    return this._ifAsked(api.consent.mine);
+  }
+  async _ifAsked(fn) {
+    try {
+      return await this.call('query', fn);
+    } catch (e) {
+      if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && (await this.boardCan('permissions', { fresh: true })) === false)) return null; // asked afresh: its owner may just have updated it
+      throw e;
+    }
+  }
+  /** Keeps what I said: `how` is summary, checklist, news or change (consent.set). */
+  setPermissions({ how, terms, yes, no, emailOk }) {
+    return this.call('mutation', api.consent.set, {
+      how,
+      terms,
+      ...(yes?.length ? { yes } : {}),
+      ...(no?.length ? { no } : {}),
+      ...(emailOk !== undefined ? { emailOk } : {}),
+    });
+  }
+  /** The owner: per person, what they don't allow. Null on a board that doesn't ask people. */
+  everyonesPermissions() {
+    return this._ifAsked(api.consent.everyone);
+  }
+  /** The owner: what the team asks people for (on, off), and its email endings (the whole list). */
+  setTeamPermissions({ on, off, domains }) {
+    return this.call('mutation', api.consent.setTeam, { ...(on?.length ? { on } : {}), ...(off?.length ? { off } : {}), ...(domains ? { domains } : {}) });
+  }
+  /** Someone's email, from the owner or an admin. */
+  setEmail(id, email) {
+    return this.call('mutation', api.consent.setEmail, { id, email });
   }
 
   /**
@@ -760,7 +825,7 @@ export class Client {
    * wouldn't help. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
    * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, onTask, also, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, onTask, onPermissions, also, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
     // Live reads that follow this person's own records from where this laptop left off: receipts for what they sent
@@ -770,6 +835,22 @@ export class Client {
       onReceipt && follower(this, api.messages.receipts, 'receipts', 'receipts', r => r.id, onReceipt, () => stopped),
       onTask && follower(this, api.tasks.updates, 'tasks', 'tasks', t => `${t.id}:${t.state}:${t.at}`, onTask, () => stopped),
     ].filter(Boolean);
+    // What this person lets the team do (consent.mine), each time it changes. A board that doesn't ask people never says.
+    let closePermissions = null;
+    const openPermissions = () => {
+      if (!onPermissions || stopped) return;
+      closePermissions = this.convex.onUpdate(
+        api.consent.mine,
+        { pass: this.pass },
+        r => {
+          if (stopped || r?.status !== 'ok') return;
+          try {
+            onPermissions(r);
+          } catch {}
+        },
+        () => {},
+      );
+    };
     let wait = minWait;
     let timer = null;
     let signedInAt = 0;
@@ -861,10 +942,13 @@ export class Client {
           closed = true;
           sub();
           for (const f of follows) f.close();
+          closePermissions?.();
+          closePermissions = null;
           closeAlso?.();
         }
       };
       for (const f of follows) f.open();
+      openPermissions();
     };
     this.seen.prune();
     pruneSent(this.dir);
@@ -882,7 +966,7 @@ export class Client {
    * another laptop of mine also the vouch secret after it). On a 0.1.2 board the line lets its user in at once, for a
    * day; a board older than that keeps its old terms (seven days, and their code to approve): `instant` says which.
    */
-  async makeInvite({ kind = 'person', name, role, group, replaces } = {}) {
+  async makeInvite({ kind = 'person', name, role, group, email, replaces } = {}) {
     const code = newInviteCode();
     // Another laptop of mine: this laptop vouches for whichever laptop joins with this line (see vouchHolds). The
     // secret stays in the line; only the one-time key's public half goes to the team.
@@ -901,7 +985,15 @@ export class Client {
     let out;
     try {
       if (has === false) throw Object.assign(new Error('older board'), { older: true });
-      out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}), ...(replaces ? { replaces } : {}) });
+      const make = withEmail => this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}), ...(replaces ? { replaces } : {}), ...(withEmail ? { email } : {}) });
+      // A board that doesn't ask people what they allow takes no email either.
+      const can = email ? await this.boardCan('permissions') : false;
+      try {
+        out = await make(can !== false);
+      } catch (e) {
+        if (can === false || !(olderBoard(e, 'email') || (can === null && hiddenError(e)))) throw e;
+        out = await make(false);
+      }
     } catch (e) {
       // A bare "Server Error" when the version couldn't be asked: asked again. A board that says it's older goes the old
       // way. One that still can't say does too, unless this line replaces another: the old way can't end that one.
@@ -1012,6 +1104,33 @@ export class Client {
       deleted += r.deleted;
       if (!r.more) return { ok: true, deleted };
     }
+  }
+  /** The team's switch for traces: { on, changed_at, by }. */
+  traceTeam() {
+    return this.callTraces('query', api.traces.team, {});
+  }
+  /** Turns traces on or off for the whole team (the owner only). */
+  setTraceTeam(on) {
+    return this.callTraces('mutation', api.traces.setTeam, { on });
+  }
+  /** Hears the team's switch now and whenever it changes: onState(on). A board that couldn't say (older ones have none):
+   * onState(null), which changes nothing this laptop heard before. */
+  followTraces(onState) {
+    let open = true;
+    const say = on => open && onState(on);
+    const stop = this.convex.onUpdate(api.traces.team, { pass: this.pass }, r => r?.status === 'ok' && say(r.on !== false), () => say(null));
+    return () => {
+      open = false;
+      stop();
+    };
+  }
+  /** What the team's laptops did between two times, added up (the owner only). */
+  traceDay(from, to) {
+    return this.callTraces('query', api.traces.day, { from, to, fresh: Math.random() });
+  }
+  /** Whether this laptop is the one that shows the owner the card about a day ('2026-12-21'). */
+  takeTraceDay(day) {
+    return this.callTraces('mutation', api.traces.takeDay, { day });
   }
   /** A board from before traces can't find these, and in production doesn't say so. */
   async callTraces(kind, fn, args) {

@@ -182,12 +182,12 @@ describe('this laptop’s own switch', () => {
 
   it('nothing is kept until the person was told; on tells them, off stops it; no team needed', async () => {
     const h = home();
-    assert.deepEqual((await cli(h, ['trace', 'status', '--json'])).json, { on: true, told: false, recording: false });
+    assert.deepEqual((await cli(h, ['trace', 'status', '--json'])).json, { on: true, team_on: true, told: false, recording: false });
     assert.match((await cli(h, ['trace', 'status'])).stdout, /nothing is kept yet/);
     const on = await cli(h, ['trace', 'on']);
     assert.ok(on.stdout.includes(TRACE_NOTICE), on.stdout);
     assert.equal(traceState(h).recording, true);
-    assert.deepEqual((await cli(h, ['trace', 'off', '--json'])).json, { on: false, told: true, recording: false });
+    assert.deepEqual((await cli(h, ['trace', 'off', '--json'])).json, { on: false, team_on: true, told: true, recording: false });
     assert.match((await cli(h, ['trace', 'status'])).stdout, /Traces are off on this laptop/);
     assert.equal(traceState(h).recording, false);
   });
@@ -205,7 +205,7 @@ describe('this laptop’s own switch', () => {
 
   it('help names the commands', async () => {
     const { stdout } = await cli(home(), ['help']);
-    for (const s of ['telepathy trace <message id | trace id>', 'telepathy trace on | off | status', 'telepathy trace forget']) assert.ok(stdout.includes(s), s);
+    for (const s of ['telepathy trace <message id | trace id>', 'telepathy trace on | off | status', 'telepathy trace forget', 'telepathy trace today | yesterday', 'telepathy trace team on | off | status']) assert.ok(stdout.includes(s), s);
   });
 });
 
