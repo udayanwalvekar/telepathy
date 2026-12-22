@@ -14,7 +14,7 @@ import { openBackend } from '../src/backend.js';
 import { Client } from '../src/client.js';
 import { LineHub } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
-import { newTalkId, readStep, readTalk, saveTalk, settlePrompt, talkPrompt } from '../src/talks.js';
+import { leaveHeard, newTalkId, readStep, readTalk, saveTalk, settlePrompt, talkPrompt } from '../src/talks.js';
 import { markTold } from '../src/trace.js';
 import { admin, allowAll, freshTeam } from './convex-helpers.js';
 import { startStandin, toolResults } from './standin-model.js';
@@ -93,16 +93,23 @@ async function quiet() {
   await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: {} } });
 }
 
-before(async () => {
+/** A team of its own for each group of tests: a laptop may sign in 60 times a minute, and here it does so every few seconds. */
+async function newTeam() {
+  await noTeam();
   team = await freshTeam();
   udayan = team.owner;
   await allowAll(udayan);
   kabir = await team.add('Kabir');
   riya = await team.add('Riya');
-});
-after(async () => {
+}
+async function noTeam() {
   for (const x of open.splice(0)) await x();
-  await team.cleanup([udayan, kabir, riya]);
+  if (team) await team.cleanup([udayan, kabir, riya]);
+  team = null;
+}
+before(newTeam);
+after(async () => {
+  await noTeam();
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -170,10 +177,10 @@ describe('two agents settle something', () => {
     assert.equal(theirs.text, "Not settled: Udayan's agent has stopped asking. There's nothing you need to do.");
   });
 
-  it('what only their person can say waits for them, and it goes on from their reply', async () => {
+  it('what only their person can say waits for them, also when their agent wraps the word in others, and it goes on from their reply', async () => {
     await quiet();
     const me = laptop(udayan, (x, n) => ['ASK\nMay I use your slot on Friday?', 'SETTLED\nThe slot is Udayan’s on Friday.'][n - 1]);
-    const them = laptop(kabir, () => 'NEEDS-PERSON');
+    const them = laptop(kabir, () => 'This needs Kabir’s own decision, so I’m passing it on.\n\nNEEDS-PERSON');
     const { id } = await settle(udayan, kabir);
     const card = await until(() => them.cards().find(n => n.kind === 'question'), 'the question as a card');
     assert.equal(card.run_note, NEEDS_YOU);
@@ -194,6 +201,7 @@ describe('two agents settle something', () => {
 });
 
 describe('it can’t go on and on', () => {
+  before(newTeam);
   it('the board refuses one question more than the team allows, whatever the laptop does', async () => {
     await quiet();
     await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talk_questions: 2 } } });
@@ -207,7 +215,9 @@ describe('it can’t go on and on', () => {
     assert.equal(them.runs.length, 2);
     assert.equal((await words(udayan, id)).filter(m => m.kind === 'question').length, 2);
 
-    const again = await settle(udayan, riya);
+    // Started on the board only, so no helper asks in it: whatever a laptop does, two is all.
+    const again = { id: newTalkId() };
+    await udayan.startTalk(again.id, riya.identity.pid);
     const ask = () => udayan.send(riya.identity.pid, 'One more?', { kind: 'question', talk: { id: again.id } });
     await ask();
     await ask();
@@ -262,9 +272,172 @@ describe('it can’t go on and on', () => {
     await settled(200);
     assert.equal(me.runs.length, 3);
   });
+
+  it('given up on after they answered: their answer is on my card, and I can reply to it', async () => {
+    await quiet();
+    const me = laptop(udayan, (x, n) => (n === 1 ? 'ASK\nWho owns it?' : { ...said(''), failed: 'it ran out of time' }));
+    laptop(kabir, () => 'Kabir owns it.');
+    const { id } = await settle(udayan, kabir);
+    for (let n = 2; n <= 4; n++) {
+      await until(() => me.runs.length === n && !me.hub.talker.working, `try ${n - 1}`);
+      me.hub.talker.next.clear();
+    }
+    const card = await isOver(me);
+    assert.match(card.text, /ran out of time/);
+    assert.match(card.said.at(-1).text, /Kabir owns it\./);
+    assert.equal(card.question_id, (await words(udayan, id)).at(-1).id);
+  });
+
+  it('a board that forgets what was asked, or says open and refuses, gets no more than three tries', async () => {
+    for (const lie of [r => ({ ...r, talk: { ...r.talk, turns: 0 }, messages: [] }), null]) {
+      await quiet();
+      const me = laptop(udayan, () => 'ASK\nWho owns it?');
+      let asked = 0;
+      const [talk, send] = [me.backend.talk, me.backend.send];
+      me.backend.send = async (...a) => {
+        asked++;
+        if (!lie) throw Object.assign(new Error('over'), { code: 'talk-ended' });
+        return send(...a);
+      };
+      if (lie) me.backend.talk = async id => lie(await talk(id));
+      await settle(udayan, kabir);
+      for (let n = 0; n < 60 && !me.cards().length; n++) (me.hub.talker.next.clear(), await settled(50));
+      assert.match((await isOver(me)).text, lie ? /doesn’t show what it asked/ : /didn’t reach the board/);
+      assert.deepEqual([asked, me.runs.length], lie ? [1, 1] : [3, 3]);
+    }
+  });
+
+  it('starting over again and again has an end, kept on this laptop', async () => {
+    await quiet();
+    const { id } = await settle(udayan, kabir);
+    saveTalk(udayan.dir, { ...readTalk(udayan.dir, id), max: 6, runs: 28 });
+    const me = laptop(udayan, () => 'ASK\nMore?');
+    assert.match((await isOver(me)).text, /kept starting over/);
+    assert.equal(me.runs.length, 0);
+  });
+
+  it('two helpers on one laptop, one taking over from the other: one of them asks', async () => {
+    await quiet();
+    let go;
+    const slow = laptop(udayan, () => new Promise(r => (go = () => r('ASK\nWho owns it?'))));
+    const { id } = await settle(udayan, kabir);
+    await until(() => go, 'the first to think');
+    const next = laptop(udayan, () => 'ASK\nWho owns it, again?', { folders: [slow.folder] });
+    await settled(300);
+    assert.equal(next.runs.length, 0);
+    go();
+    await until(async () => (await words(udayan, id)).length, 'the question');
+    await settled(300);
+    assert.deepEqual([(await words(udayan, id)).length, next.runs.length], [1, 0]);
+  });
+});
+
+describe('nothing said in it gets lost', () => {
+  before(newTeam);
+  it('what they add while my agent thinks is read before it says how it ended', async () => {
+    await quiet();
+    let go;
+    const me = laptop(udayan, (x, n) => (n === 1 ? 'ASK\nCan you do Friday?' : n === 2 ? new Promise(r => (go = () => r('SETTLED\nKabir does it on Friday.'))) : 'SETTLED\nKabir does it on Monday.'));
+    const them = laptop(kabir, () => 'Friday works.');
+    await settle(udayan, kabir);
+    await until(() => go, 'my agent to think');
+    const card = await until(() => them.cards().find(n => n.kind === 'answered'), 'their card');
+    assert.equal((await them.press('reply', { id: card.id, text: 'Not Friday, I’m away. Monday.' })).ok, true);
+    go();
+    const mine = await isOver(me);
+    assert.equal(mine.text, 'Kabir does it on Monday.');
+    assert.match(me.runs[2].prompt, /│ Not Friday, I’m away\. Monday\./);
+    assert.equal(me.cards().length, 1);
+  });
+
+  it('what comes at the very last moment is a card of its own', async () => {
+    await quiet();
+    const me = laptop(udayan, (x, n) => ['ASK\nCan you do Friday?', 'SETTLED\nFriday.'][n - 1]);
+    laptop(kabir, () => 'Friday works.');
+    const send = me.backend.send;
+    me.backend.send = async (to, text, o) => {
+      if (o.talk?.ends) {
+        await kabir.send(udayan.identity.pid, 'Wait, not Friday.', { kind: 'note', replyTo: o.replyTo ? (await words(udayan, o.talk.id))[0].id : null });
+        await until(() => me.hub.talker.unread.get(o.talk.id)?.length, 'it to arrive');
+      }
+      return send(to, text, o);
+    };
+    await settle(udayan, kabir);
+    await isOver(me);
+    assert.equal((await until(() => me.cards().find(n => n.kind === 'note'), 'the late note')).text, 'Wait, not Friday.');
+  });
+
+  it('how it ended comes with everything their own agent said, read and was refused, whatever my agent writes', async () => {
+    await quiet();
+    laptop(udayan, (x, n) => ['ASK\nOne?', 'ASK\nTwo?', 'STUCK\nLeave it.'][n - 1]);
+    const them = laptop(kabir, (x, n) => ({ ...said(`Answer ${n}.`), reads: [{ ok: true, tool: 'read', used: `kabir/${n}.md` }, { ok: false, tool: 'read', path: `/secret-${n}`, why: 'outside' }] }));
+    await settle(udayan, kabir);
+    const card = await until(() => them.cards().find(n => n.kind === 'note'), 'how it ended');
+    assert.equal(them.cards().length, 1);
+    assert.deepEqual(card.said.filter(m => m.mine).map(m => m.text), ['Answer 1.', 'Answer 2.']);
+    assert.deepEqual(card.files, ['kabir/1.md', 'kabir/2.md']);
+    assert.deepEqual(card.refused.map(x => x.path), ['/secret-1', '/secret-2']);
+  });
+
+  it('an answer `telepathy listen` took on this laptop is still my agent’s to read', async () => {
+    await quiet();
+    const { id } = await settle(udayan, kabir);
+    const q = await udayan.send(kabir.identity.pid, 'Who?', { kind: 'question', talk: { id } });
+    const me = laptop(udayan, () => 'SETTLED\nKabir does it.');
+    await until(() => !me.hub.talker.working && me.hub.talker.next.size, 'it to wait');
+    const heard = me.hub.talker.heard;
+    let deaf = true; // the listener has it, so the line never gives it to the helper
+    me.hub.talker.heard = m => (deaf ? true : heard.call(me.hub.talker, m));
+    const a = await kabir.send(udayan.identity.pid, 'Kabir.', { kind: 'result', replyTo: q.id });
+    await settled(250);
+    assert.equal(me.runs.length, 0);
+    deaf = false;
+    assert.equal(leaveHeard(udayan.dir, { id: a.id, from: kabir.identity.pid, talk: { id }, verified: true }), true);
+    assert.equal((await isOver(me)).text, 'Kabir does it.');
+    assert.equal(leaveHeard(udayan.dir, { id: a.id, from: kabir.identity.pid, talk: { id }, verified: true }), false, 'over: it’s a card');
+    assert.deepEqual(fs.readdirSync(path.join(udayan.dir, 'talks')).filter(f => !f.endsWith('.json')), []);
+  });
+});
+
+describe('what I take back while it thinks', () => {
+  const all = { everyone: true, people: [], groups: [] };
+  const run = async (locks, change) => {
+    await quiet();
+    let go;
+    const me = laptop(udayan, (x, n) => (n === 1 ? new Promise(r => ((go = () => r('ASK\nHere is what your folder says?')), x.signal.addEventListener('abort', () => r({ ...said(''), failed: 'stopped' })))) : 'STUCK\nenough'), locks);
+    const { id } = await settle(udayan, kabir);
+    await until(() => go, 'it to think');
+    await change(me);
+    go();
+    await until(() => !me.hub.talker.working && me.runs.length, 'it to end');
+    return { me, id, sent: (await words(udayan, id)).filter(m => m.kind === 'question').length };
+  };
+  it('my rule for this teammate', async () => {
+    const f = tmp();
+    const locks = { mode: 'approve', ask: all, folders: [f] };
+    const rule = { id: `answer_${kabir.identity.pid}`, kind: 'answer', from: kabir.identity.pid, folders: [f], at: Date.now() };
+    const { me, sent } = await run({ ...locks, auto: [rule] }, () => writeLocks(udayan.dir, { ...DEFAULT_LOCKS, ...locks, auto: [] }));
+    assert.deepEqual([me.runs[0].folders.length, sent], [1, 0]);
+  });
+  it('my yes to answers', async () => {
+    const { sent } = await run({}, async me => (me.hub.answerer.whyNot = async () => 'not any more'));
+    assert.equal(sent, 0);
+  });
+  it('a folder: its run is ended at once, and it thinks again without it', async () => {
+    let at;
+    const { me, sent } = await run({}, async me => {
+      writeLocks(udayan.dir, { ...DEFAULT_LOCKS, mode: 'send', ask: all, folders: [] });
+      await until(() => me.runs[0].signal.aborted, 'the run to be ended', 3000);
+      at = me.runs[0].signal.reason;
+    });
+    assert.deepEqual([at, sent], ['your locks changed', 0]);
+    await isOver(me);
+    assert.equal(me.runs[1].folders.length, 0);
+  });
 });
 
 describe('either of us can stop it', () => {
+  before(newTeam);
   it('stopped by them while their agent writes: that answer never goes, and I’m told', async () => {
     await quiet();
     let go;
@@ -276,7 +449,7 @@ describe('either of us can stop it', () => {
     go();
     await until(() => !them.hub.answerer.working, 'it to end');
     assert.deepEqual((await words(udayan, id)).map(m => m.kind), ['question']);
-    assert.deepEqual(them.cards(), []);
+    assert.deepEqual(them.cards().filter(n => n.talk === id || n.kind !== 'note'), []);
     me.hub.talker.next.clear();
     assert.equal((await isOver(me)).text, 'Kabir stopped it.');
     assert.equal((await kabir.stopTalk(id)).first, false, 'said twice, nothing more happens');
@@ -300,7 +473,7 @@ describe('either of us can stop it', () => {
     const { id } = await settle(udayan, kabir);
     await until(() => me.runs.length, 'it to think');
     const out = await cli(udayan, ['talks', 'stop', id]);
-    assert.match(out.stdout, /Stopped\. Neither agent sends anything more/);
+    assert.match(out.stdout, /^Stopped\. Nothing more is asked in it\./);
     await until(() => stopped && !me.hub.talker.working, 'the run to end');
     await settled(200);
     assert.equal((await words(udayan, id)).length, 0);
@@ -320,10 +493,28 @@ describe('either of us can stop it', () => {
     assert.match(card.run_note, /waited a day/);
     assert.deepEqual([me.runs.length, them.runs.length], [0, 0]);
     await assert.rejects(udayan.send(kabir.identity.pid, 'Still?', { kind: 'question', talk: { id } }), { code: 'talk-ended' });
+    // A laptop from before talks only claims: it hears why in words, which it shows with the question.
+    await assert.rejects(kabir.claimAnswer(card.id), { code: 'not-agreed', message: /waited a day/ });
+  });
+
+  it('it was my laptop that was closed for a day: I’m told that, with their answer', async () => {
+    for (const answered of [true, false]) {
+      await quiet();
+      const { id } = await settle(udayan, kabir);
+      if (answered) {
+        const q = await udayan.send(kabir.identity.pid, 'Who?', { kind: 'question', talk: { id } });
+        await kabir.send(udayan.identity.pid, 'Kabir.', { kind: 'result', replyTo: q.id });
+      }
+      await admin().mutation(anyApi.devtools.ageTalk, { tid: id, ms: 25 * 3600_000 });
+      const card = await isOver(laptop(udayan, () => 'ASK\nno'));
+      assert.match(card.text, answered ? /^Kabir answered, but no Claude Code chat was open on this laptop/ : /so your agent never asked/);
+      assert.equal(card.said.length, answered ? 2 : 0);
+    }
   });
 });
 
 describe('what the agents may read and trust', () => {
+  before(newTeam);
   it('a message changed on the board: neither agent reads on, and both people are told', async () => {
     await quiet();
     const { id } = await settle(udayan, kabir);
@@ -428,7 +619,8 @@ describe('the words the agents get', () => {
     assert.deepEqual(readStep('ASK\nWho?'), { act: 'ask', text: 'Who?' });
     assert.deepEqual(readStep('**SETTLED**\n\nDone.'), { act: 'settled', text: 'Done.' });
     assert.deepEqual(readStep('STUCK: he has to decide'), { act: 'stuck', text: 'he has to decide' });
-    for (const t of ['', 'ASK', 'ask them who', 'ASKED\nx', 'We are SETTLED\nx']) assert.equal(readStep(t), null, t);
+    assert.deepEqual(readStep('**ASK:** Who?'), { act: 'ask', text: 'Who?' });
+    for (const t of ['', 'ASK', 'ask them who', 'ASKED\nx', 'We are SETTLED\nx', 'SETTLED isn’t possible yet: Kabir has to ask Meera first.', 'STUCK here']) assert.equal(readStep(t), null, t);
   });
 });
 

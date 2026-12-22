@@ -29,7 +29,7 @@ const ENDED = {
   settled: 'This talk is over: it was settled',
   'not-settled': 'This talk is over: it wasn’t settled',
   stopped: 'This talk was stopped',
-  expired: 'This talk is over: nobody answered for a day',
+  expired: 'This talk is over: nothing was said in it for a day',
 };
 const over = (t: Talk, now = Date.now()) => {
   const s = talkState(t, now);
@@ -111,11 +111,13 @@ export async function answered(ctx: MutationCtx, tid: string, now = Date.now()) 
   if (t && talkState(t, now) === 'open') await ctx.db.patch('talks', t._id, { lastAt: now });
 }
 
-/** Whether a question may still be answered by an agent: not once its talk is over. */
+/** Whether a question may still be answered by an agent: null while its talk goes on (or it's in none), else how it ended. */
 export async function talkOver(ctx: QueryCtx, tid: string | undefined) {
-  if (!tid) return false;
+  if (!tid) return null;
   const t = await talkById(ctx, tid);
-  return !t || talkState(t) !== 'open';
+  if (!t) return 'stopped' as const;
+  const s = talkState(t);
+  return s === 'open' ? null : s;
 }
 
 /** What a message says about its talk, for the two laptops: which one, whose laptop asks in it, whether it's still going,

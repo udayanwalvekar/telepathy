@@ -275,8 +275,11 @@ export const claimAnswer = mutation({
     const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
     if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
-    // Its talk was stopped, or is over: no agent answers it any more. (A person still can.)
-    if (await talkOver(ctx, m.talk)) return { ok: false, why: 'talk-ended' as const };
+    // Its talk was stopped, or is over: no agent answers it any more. (A person still can.) One that waited a day is a
+    // question its person never saw: refused in words, which older laptops too turn into a card.
+    const ended = await talkOver(ctx, m.talk);
+    if (ended === 'expired') throw refuse('not-agreed', 'Their agent waited a day for this and has stopped asking, so it’s yours to answer');
+    if (ended) return { ok: false, why: 'talk-ended' as const };
     const off = draft ? null : await whyOff(ctx, me.pid, 'answers');
     if (off)
       throw refuse(

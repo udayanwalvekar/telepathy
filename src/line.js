@@ -127,14 +127,28 @@ export function answerCard(rec, m) {
   // In a talk, one card for all of its answers: the newest.
   const id = rec.talk ? `k_${rec.talk}` : `a_${rec.qid}`;
   const base = { from: rec.from, from_name: rec.from_name, trace: rec.trace, reply_to: null, verified: true, question: rec.question, question_id: rec.qid, files: rec.files ?? [], refused: rec.refused ?? [] };
-  if (rec.status === 'sent') return { ...base, id, ...(rec.talk ? { talk: rec.talk } : {}), kind: 'answered', text: rec.answer, sent_at: rec.sent_at, ...(rec.auto ? { auto: rec.auto } : {}) };
+  if (rec.status === 'sent') return { ...base, id, ...(rec.talk ? { talk: rec.talk, said: [{ mine: false, text: rec.question }, { mine: true, text: rec.answer }] } : {}), kind: 'answered', text: rec.answer, sent_at: rec.sent_at, ...(rec.auto ? { auto: rec.auto } : {}) };
   if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at, ...(rec.note ? { run_note: rec.note } : {}) };
   return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, trace: m?.trace ?? rec.trace, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
 }
 
 /** Puts up the card of an answer that went, or waits. In a talk it takes the place of the one before, and comes back if
- * that one was dealt with: something new went out for the person. */
-export const putAnswer = (inbox, card) => (card.talk && inbox.note(card.id) ? inbox.again(card) : inbox.add(card));
+ * that one was dealt with: something new went out for the person. It keeps every answer of the talk, and what was read or
+ * refused for each. */
+export function putAnswer(inbox, card) {
+  const was = card.talk ? inbox.note(card.id) : null;
+  if (!was) return inbox.add(card);
+  const files = [...new Set([...(was.files ?? []), ...card.files])];
+  return inbox.again({ ...card, said: [...(was.said ?? []), ...(card.said ?? [])], files, refused: [...(was.refused ?? []), ...card.refused] });
+}
+
+/** The note that says how a talk ended, as the one card for it. Everything this person's agent answered in it is on it: the
+ * words of the note are the other side's, and may leave that out. */
+export function endTalk(inbox, m, card) {
+  const was = inbox.note(`k_${m.talk.id}`);
+  for (const n of inbox.view()) if (n.talk === m.talk.id && n.from === m.from) inbox.close(n.id, 'talk-ended');
+  return inbox.add({ ...card, ...(was?.from === m.from ? { said: was.said ?? [], files: was.files ?? [], refused: was.refused ?? [] } : {}) });
+}
 
 /**
  * The message a card stands for and how the person dealt with it, for the board and its sender to hear; null when
@@ -260,6 +274,10 @@ export class LineHub {
           this.inbox.add(card);
           this.showAll();
         },
+        onLate: m => {
+          this.addCard(m);
+          this.showAll();
+        },
       });
 
     this.setLine({ type: 'line', state: 'connecting', me: backend.me });
@@ -340,14 +358,13 @@ export class LineHub {
       this.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
   }
 
-  /** A message in a talk, not a question. True when it needs no card: an answer this laptop's agent reads now, or another
-   * laptop of this person's does. The note that says how a talk ended is a card, in place of the ones before it. */
+  /** A message in a talk, not a question. True when it needs no card of its own: an answer this laptop's agent reads now, or
+   * another laptop of this person's does, and the note that says how a talk ended, which takes the place of the cards before it. */
   heardTalk(m) {
     const ok = m.verified === true && !m.new_device;
     if (m.talk.ends) {
-      if (ok)
-        for (const n of this.inbox.view()) if (n.talk === m.talk.id && n.from === m.from) this.inbox.close(n.id, 'talk-ended');
-      return false;
+      if (ok) endTalk(this.inbox, m, this.asCard(m));
+      return ok;
     }
     if (m.talk.did === this.backend.did) return !!this.talker?.heard(m);
     return ok && m.talk.open === true;

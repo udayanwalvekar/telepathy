@@ -16,7 +16,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second, or waits until they next open Claude Code. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
-| **Settle something** | Your agent goes back and forth with a teammate's agent until it's settled, or until one of you has to decide. You both get one card with how it ended. | "Settle with Kabir's agent who fixes the login test, and by when." |
+| **Settle something** | Your agent goes back and forth with a teammate's agent until it's settled, or until one of you has to decide. You get one card with how it ended. Your teammate gets one too when it's settled or your agent gives up. | "Settle with Kabir's agent who fixes the login test, and by when." |
 | **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
 | **See the team's day** | For the owner: a card in the morning about yesterday's work, if there was any. What didn't finish and on whose laptop, what was slow, and what's new since the day before. It covers the people who let the owner see that, and the owner's own questions. | "What went wrong today?" |
 | **Tell** | A note to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |

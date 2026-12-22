@@ -7,7 +7,7 @@ import { ping } from './relay.js';
 import { MAX_GOAL, newTalkId, readTalk, saveTalk } from './talks.js';
 
 export const TALKS_HELP = `Settle something with a teammate's agent (yours asks, reads the answer and asks again, then stops):
-  telepathy settle <who> "<what to settle>"              you both get a card with how it ended. Your words stay on this laptop
+  telepathy settle <who> "<what to settle>"              you get a card with how it ended. Your words stay on this laptop
   telepathy talks                                        what's being settled, by whom, and how the last ones ended
   telepathy talks stop <id>                              stop one; either of the two can`;
 
@@ -16,7 +16,7 @@ const STATE = {
   settled: 'settled',
   'not-settled': 'not settled',
   stopped: 'stopped',
-  expired: 'over: nothing came back for a day',
+  expired: 'over: nothing new in it for a day',
 };
 
 export async function settleCommand(c, pos, { home, out, fail, nameOf }) {
@@ -34,7 +34,7 @@ export async function settleCommand(c, pos, { home, out, fail, nameOf }) {
   const id = newTalkId();
   const { max } = await c.startTalk(id, person.id);
   try {
-    saveTalk(home, { id, to: person.id, to_name: name, goal, at: Date.now(), state: 'open', tries: 0 });
+    saveTalk(home, { id, to: person.id, to_name: name, goal, at: Date.now(), max, state: 'open', tries: 0 });
   } catch (e) {
     await c.stopTalk(id).catch(() => {});
     throw e;
@@ -63,7 +63,7 @@ export async function talksCommand(c, pos, { home, out, fail, nameOf }) {
       if (mine?.state === 'open' && e?.code !== 'not-found') saveTalk(home, mine);
       throw e;
     }
-    return out({ ok: true, id: pos[1], stopped: r.first, state: r.talk.state }, r.first ? 'Stopped. Neither agent sends anything more in it.' : `It was already over: ${STATE[r.talk.state]}.`);
+    return out({ ok: true, id: pos[1], stopped: r.first, state: r.talk.state }, r.first ? 'Stopped. Nothing more is asked in it.' : `It was already over: ${STATE[r.talk.state]}.`);
   }
   if (pos.length) fail('Usage: telepathy talks | telepathy talks stop <id>', 'usage');
   const name = await nameOf();

@@ -50,3 +50,16 @@ test('Read shows what I asked for and all that was said, hidden characters out',
     expect((await ui.find({ type: 'Text', text: new RegExp(`^${text.replace(/[?.]/g, '\\$&')}$`) }))?.text).toBe(text)
   await ui.unmount()
 })
+
+test('the teammate’s side: how it ended, with everything their agent answered and what was refused', async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  const note = { ...done, id: 'm_000000000000000000000009', kind: 'note', settled: undefined, question: undefined, question_id: undefined, text: "Settled, as Udayan's agent understood it. Udayan didn't write this.\n\nKabir does it.", from_name: 'Udayan', said: [{ mine: false, text: 'Who owns it?' }, { mine: true, text: 'Kabir owns it.' }], files: ['kabir/owners.md'], refused: [{ tool: 'read', path: '/secret', why: 'outside' }] }
+  state(on, { notes: { shape: 'notes-2', value: [note] }, reading: note.id })
+  const ui = await $.ui.mount({ plugin: 'telepathy', component: 'Pane', requestId: 'telepathy-note', surface: 'terminal', props: {} } as any)
+  for (const text of ['What your agent answered for you in it:', 'Udayan’s agent', 'Who owns it?', 'Your agent', 'Kabir owns it.', 'Your files used: kabir/owners.md', '  /secret  (outside your folders)'])
+    expect((await ui.find({ type: 'Text', text: new RegExp(`^${text.replace(/[?.()]/g, '\\$&')}$`) }))?.text).toBe(text)
+  await ui.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.find({ type: 'Text', text: /1 read refused by your locks/ }))?.text).toBe(' · 1 read refused by your locks')
+  await band.unmount()
+})

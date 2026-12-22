@@ -36,7 +36,7 @@ export type CardNote = {
   /** Its sender's agent sent it by itself, as a heads-up. */
   heads_up?: boolean
   /** How something this person's agent was settling ended ('settled' cards; `question` is what they asked for): whether it was
-   * settled, and the whole talk, oldest first. */
+   * settled, and the whole talk, oldest first. On the teammate's cards for it, `said` is what they were asked and answered. */
   settled?: boolean
   said?: { mine: boolean; text: string }[]
   /** The talk a question, an answer or a note is part of (src/talks.js). */

@@ -992,6 +992,7 @@ export const register: Register = on => {
         n.verified && n.new_device && 'new laptop',
         n.answer_error && (/telepathy locks login/.test(n.answer_error) ? 'not answered: your agent needs a Claude login' : 'not answered for you'),
         n.run_note && runNoteShort(n.run_note, n.kind),
+        n.refused?.length && `${n.refused.length} read${n.refused.length === 1 ? '' : 's'} refused by your locks`,
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
       const header = (
@@ -1294,9 +1295,28 @@ export const register: Register = on => {
     if (!n) return <Text dimColor>This note was dealt with, here or in another chat.</Text>
     const { text, removed } = clean(n.text)
     const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+    const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
+    const refusedLines = (n: CardNote) =>
+      (n.refused?.length ?? 0) > 0 && (
+        <Box flexDirection="column">
+          <Text color="warning">Refused by your locks while answering:</Text>
+          {n.refused!.map(r => (
+            <Text color="warning" wrap="truncate-end">{`  ${r.path}  (${r.why === 'never-read' ? `never-read: ${r.pattern ?? ''}` : r.why === 'outside' ? 'outside your folders' : r.why === 'dot-dot' ? 'uses ..' : r.why})`}</Text>
+          ))}
+        </Box>
+      )
+    // What was said in a talk, oldest first: the two agents settling something.
+    const talkLines = (n: CardNote) => {
+      const theirs = n.kind === 'settled' ? `${cleanName(n.from_name)}’s side` : `${cleanName(n.from_name)}’s agent`
+      return (n.said ?? []).map(m => (
+        <Box flexDirection="column">
+          <Text bold>{m.mine ? 'Your agent' : theirs}</Text>
+          {lines(m.text)}
+        </Box>
+      ))
+    }
     if (n.kind === 'settled') {
       const name = cleanName(n.from_name)
-      const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
       return (
         <Box flexDirection="column" gap={1}>
           <Box flexDirection="column">
@@ -1310,12 +1330,7 @@ export const register: Register = on => {
             <Text bold>You asked it to settle</Text>
             {lines(n.question ?? '')}
           </Box>
-          {(n.said ?? []).map(m => (
-            <Box flexDirection="column">
-              <Text bold>{m.mine ? 'Your agent' : `${name}’s side`}</Text>
-              {lines(m.text)}
-            </Box>
-          ))}
+          {talkLines(n)}
           <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
           <Text dimColor>{n.question_id ? 'Reply or Done on the card. Esc closes this.' : 'Done on the card. Esc closes this.'}</Text>
         </Box>
@@ -1324,7 +1339,6 @@ export const register: Register = on => {
     if (n.kind === 'answered' || n.kind === 'draft') {
       const draft = n.kind === 'draft'
       const stopped = await read($, autoOff)
-      const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
       return (
         <Box flexDirection="column" gap={1}>
           <Box flexDirection="column">
@@ -1336,23 +1350,22 @@ export const register: Register = on => {
             </Text>
             {draft && n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
           </Box>
-          <Box flexDirection="column">
-            <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
-            {lines(n.question ?? '')}
-          </Box>
-          <Box flexDirection="column">
-            <Text bold>{draft ? 'Draft answer' : 'Answer as sent'}</Text>
-            {lines(n.text)}
-          </Box>
-          <Text dimColor>{`Files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
-          {(n.refused?.length ?? 0) > 0 && (
-            <Box flexDirection="column">
-              <Text color="warning">Refused by your locks while answering:</Text>
-              {n.refused!.map(r => (
-                <Text color="warning" wrap="truncate-end">{`  ${r.path}  (${r.why === 'never-read' ? `never-read: ${r.pattern ?? ''}` : r.why === 'outside' ? 'outside your folders' : r.why === 'dot-dot' ? 'uses ..' : r.why})`}</Text>
-              ))}
+          {n.said?.length ? (
+            talkLines(n)
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              <Box flexDirection="column">
+                <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
+                {lines(n.question ?? '')}
+              </Box>
+              <Box flexDirection="column">
+                <Text bold>{draft ? 'Draft answer' : 'Answer as sent'}</Text>
+                {lines(n.text)}
+              </Box>
             </Box>
           )}
+          <Text dimColor>{`Files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+          {refusedLines(n)}
           <Text dimColor>{draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : n.auto && !stopped.includes(n.auto) ? 'Reply, Done or Stop doing this on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.'}</Text>
         </Box>
       )
@@ -1392,6 +1405,14 @@ export const register: Register = on => {
             <Text wrap="wrap">{l || ' '}</Text>
           ))}
         </Box>
+        {(n.said?.length ?? 0) > 0 && (
+          <Box flexDirection="column" gap={1}>
+            <Text dimColor>{'What your agent answered for you in it:'}</Text>
+            {talkLines(n)}
+            <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+            {refusedLines(n)}
+          </Box>
+        )}
         <Text dimColor>
           {n.verified ? 'Reply, Ask Claude, Later or Done on the card. Esc closes this.' : 'Dismiss it on the card. Esc closes this.'}
         </Text>

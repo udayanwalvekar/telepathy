@@ -1,7 +1,7 @@
 // Settling something with a teammate's agent (`telepathy settle`). The person says what to settle; a separate, locked
 // Claude on this laptop asks the teammate's agent, reads the answer and asks again, until it's settled or it can't be.
 // It's the answerer's own locked run (src/answerer.js `locked`): the reader's three tools, the person's folders, nothing
-// else. The person gets one card at the end, and so does the teammate.
+// else. The person gets one card at the end. So does the teammate, when it was settled or this side gave up.
 //
 //   - who drives:  only this side asks. The other side answers questions, as it always does, so nothing goes round by
 //                  itself; and the board counts the questions and refuses one too many (convex/talks.ts).
@@ -12,13 +12,16 @@
 //                  none, unless a rule of theirs for this teammate covers them (src/auto.js); none either for a teammate who
 //                  may not ask it. So nothing they haven't agreed to goes out.
 //   - where it is: the board's messages say, never this laptop's memory, so a helper that stopped halfway asks nothing
-//                  twice. The file here holds the goal and how it ended.
+//                  twice. The file here holds the goal, what it asked, how often it ran and how it ended: the board can't
+//                  make it ask or run more than it may.
+//   - late words:  what the teammate says while it thinks is read before anything goes. What comes too late for that is a card.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { clean, cleanName, ownLine } from '../plugin/hooks/core.js';
 import { asData, checkedTalk, locksSig, quoted } from './answerer.js';
 import { mayAsk, readLocks } from './locks.js';
+import { ownsLockFile, takeLockFile } from './proc.js';
 import { scrub } from './scrub.js';
 import { traceOf } from './crypto.js';
 
@@ -28,6 +31,7 @@ const KEEP_MS = 30 * 86_400_000; // an ended talk's file
 const LOOK_MS = 5 * 60_000; // how often a talk that waits looks whether the other side stopped it, or its day is over
 const AGAIN_MS = 60_000; // after something broke
 const TRIES = 3; // a step that broke is tried again this often, then the person hears
+const MOST = 50; // questions a team can allow at all (convex/rules.ts)
 const isTalk = t => TID.test(t?.id ?? '');
 export const newTalkId = () => 't_' + randomBytes(12).toString('hex');
 export const talksDir = home => path.join(home, 'talks');
@@ -39,7 +43,7 @@ const readJson = f => {
     return null;
   }
 };
-/** Keeps a talk of this laptop's: { id, to, to_name, goal, at, state: 'open' | how it ended, tries }. */
+/** Keeps a talk of this laptop's: { id, to, to_name, goal, at, max, state: 'open' | how it ended, tries, runs, asked }. */
 export function saveTalk(home, t) {
   if (!isTalk(t)) throw new Error('Not a talk');
   fs.mkdirSync(talksDir(home), { recursive: true, mode: 0o700 });
@@ -54,6 +58,16 @@ export function talksHere(home) {
   } catch {
     return [];
   }
+}
+
+/** `telepathy listen` took an answer in a talk of this laptop's: the helper hears it from here. False when it's a card. */
+export function leaveHeard(home, m) {
+  const t = readTalk(home, m.talk?.id);
+  if (!t || t.state !== 'open' || t.to !== m.from || !/^m_[0-9a-f]+$/.test(m.id)) return false;
+  const f = path.join(talksDir(home), `${t.id}.${m.id}.heard`);
+  fs.writeFileSync(`${f}.tmp`, JSON.stringify(m), { mode: 0o600 });
+  fs.renameSync(`${f}.tmp`, f);
+  return true;
 }
 
 /** What the asking agent is told. The goal is its person's; everything a teammate wrote comes quoted, in the prompt. */
@@ -75,6 +89,7 @@ export function settlePrompt({ owner, them, folders, left, guidelines, goals }) 
     '- Say only what the teammate needs to answer. Never pass on a limit, a reason or anything private from the person’s words or files, unless the person said you may.',
     '- Never agree to more than the person’s own words allow. If it needs their decision, stop there and say what they have to decide.',
     '- Never quote passwords, keys or tokens.',
+    '- Plain sentences: no bold, no lists. Call the teammate by name or “they”.',
     `- Questions you may still ask: ${left}.${left ? '' : ' So end it now.'}`,
     '',
     'Your answer starts with one of these words, alone on the first line. The rest is the message:',
@@ -101,9 +116,10 @@ export function talkPrompt({ goal, said, me, owner, them }) {
   ].join('\n');
 }
 
-/** The agent's answer taken apart: { act: 'ask' | 'settled' | 'stuck', text }, or null when it isn't one. */
+/** The agent's answer taken apart: { act: 'ask' | 'settled' | 'stuck', text }, or null when it isn't one. The word stands
+ * alone on its line, or before a colon: "SETTLED isn't possible yet" settles nothing. */
 export function readStep(answer) {
-  const m = /^\s*[*_`#\s]*(ASK|SETTLED|STUCK)\b[*_`:]*[ \t]*\n?([\s\S]*)$/.exec(clean(answer).text);
+  const m = /^\s*[*_`#\s]*(ASK|SETTLED|STUCK)[*_`]*[ \t]*(?:\n|:[*_`]*)([\s\S]*)$/.exec(clean(answer).text);
   const text = m?.[2].trim();
   return text ? { act: m[1].toLowerCase(), text } : null;
 }
@@ -116,19 +132,32 @@ const WHY = {
   limit: () => 'Your agent used all the questions your team allows before it was settled.',
   words: () => 'Your agent didn’t say clearly what comes next, so it stopped.',
   gone: () => 'Your team’s board doesn’t have this talk any more.',
+  runs: () => 'Your agent kept starting over and got no further, so it stopped.',
 };
+/** A day with nothing new in it: whose side was away. */
+function whyExpired(them, asked, answered) {
+  if (!asked) return 'No Claude Code chat was open on this laptop for a day, so your agent never asked.';
+  if (answered) return `${them} answered, but no Claude Code chat was open on this laptop for a day after that, so your agent stopped.`;
+  return WHY.expired(them);
+}
 
-/** One laptop's talks. `answerer` lends its locked run and its two places; onEnd(card) puts the end in front of the person. */
+/** One laptop's talks. `answerer` lends its locked run and its two places; onEnd(card) puts the end in front of the person,
+ * and onLate(m) an answer that came too late for their agent to read. */
 export class Talker {
-  constructor({ home, backend, answerer, onEnd = () => {}, now = Date.now }) {
-    Object.assign(this, { home, backend, answerer, onEnd, now });
+  constructor({ home, backend, answerer, onEnd = () => {}, onLate = () => {}, now = Date.now }) {
+    Object.assign(this, { home, backend, answerer, onEnd, onLate, now });
     this.runs = new Map(); // talk -> what stops the step it's on
+    this.unread = new Map(); // talk -> answers that came and its agent hasn't read yet
     this.next = new Map(); // talk -> when to look at it again, if nothing is heard before
     fs.mkdirSync(talksDir(home), { recursive: true, mode: 0o700 });
     for (const t of talksHere(home)) if (t.state !== 'open' && (t.ended_at ?? t.at) < now() - KEEP_MS) fs.rmSync(path.join(talksDir(home), `${t.id}.json`), { force: true });
-    // `telepathy settle` and `telepathy talks stop` write there.
-    this.watcher = fs.watch(talksDir(home), () => void this.pump());
+    // `telepathy settle`, `telepathy talks stop` and `telepathy listen` write there.
+    this.watcher = fs.watch(talksDir(home), (_, f) => {
+      if (!f || f.endsWith('.heard')) this.takeHeard();
+      void this.pump();
+    });
     this.watcher.unref?.();
+    this.takeHeard();
   }
 
   /** A step is being worked on here right now. */
@@ -143,9 +172,22 @@ export class Talker {
   heard(m) {
     const t = readTalk(this.home, m.talk?.id);
     if (!t || t.state !== 'open' || t.to !== m.from) return false;
+    // One that fails its proof is never read, so it doesn't hurry anything either.
+    if (m.verified !== true) return false;
+    const read = !m.new_device;
+    if (read) this.unread.set(t.id, [...(this.unread.get(t.id) ?? []), m]);
     this.next.delete(t.id);
     void this.pump();
-    return m.verified === true && !m.new_device;
+    return read;
+  }
+
+  /** Answers `telepathy listen` took on this laptop. */
+  takeHeard() {
+    for (const f of fs.readdirSync(talksDir(this.home)).filter(x => x.endsWith('.heard'))) {
+      const m = readJson(path.join(talksDir(this.home), f));
+      fs.rmSync(path.join(talksDir(this.home), f), { force: true });
+      if (m && !this.heard(m)) this.onLate(m);
+    }
   }
 
   /** Every open talk that may have something to do. Called when an answer came, a talk was started, and on the tick. */
@@ -163,7 +205,7 @@ export class Talker {
           this.next.set(t.id, this.now() + LOOK_MS);
           let again = false;
           try {
-            again = (await this.step(t, stop.signal)) === true;
+            again = (await this.alone(t, stop)) === true;
           } catch (e) {
             this.answerer.log('talk-error', { talk: t.id, error: String(e?.message ?? e).slice(0, 200) });
             this.next.set(t.id, this.now() + AGAIN_MS); // the board away
@@ -178,8 +220,21 @@ export class Talker {
     );
   }
 
+  /** One helper at a time on each talk: while a new one takes over, the one before may still be thinking. */
+  async alone(t, stop) {
+    const f = path.join(this.answerer.slotDir, t.id);
+    const mine = await takeLockFile(f);
+    if (!mine) return void this.next.delete(t.id); // looked at again on the next tick
+    try {
+      const now = readTalk(this.home, t.id); // as the helper before left it
+      return now?.state === 'open' ? await this.step(now, stop) : false;
+    } finally {
+      if (ownsLockFile(f, mine)) fs.rmSync(f, { force: true });
+    }
+  }
+
   /** Looks where a talk stands on the board, and does the next thing if it's this side's turn. True to look again now. */
-  async step(t, signal) {
+  async step(t, stop) {
     let r;
     try {
       r = await this.backend.talk(t.id);
@@ -190,24 +245,26 @@ export class Talker {
     const { talk } = r;
     const me = this.backend.meId;
     const said = await checkedTalk(this.backend, r.messages, { me, them: t.to });
+    const asked = said?.findLast(m => m.from === me && m.kind === 'question');
+    const last = said?.findLast(m => m.from === t.to && m.reply_to === asked?.id);
     if (talk.state === 'stopped' && talk.ended_by === me) return this.end(t, 'by-me');
     if (talk.state !== 'open') {
       // Ended by this laptop just before its helper stopped: the card says what was sent then.
       const own = talk.state === 'settled' ? said?.at(-1) : null;
-      return this.end(t, talk.state, { said: own ? said.slice(0, -1) : (said ?? []), last: said?.findLast(m => m.from === t.to), ...(own?.from === me ? { text: own.text.split('\n').slice(2).join('\n') } : {}) });
+      return this.end(t, talk.state, { said: own ? said.slice(0, -1) : (said ?? []), last: said?.findLast(m => m.from === t.to), ...(own?.from === me ? { text: own.text.split('\n').slice(2).join('\n') } : {}), ...(said && talk.state === 'expired' ? { text: whyExpired(cleanName(t.to_name), asked, last) } : {}) });
     }
     if (!said) {
       await this.backend.stopTalk(t.id).catch(() => {});
       return this.end(t, 'proof');
     }
+    // What it asked is kept here too. A board that shows less than that would have it ask the same thing again.
+    if ((t.asked ?? []).some(id => !said.some(m => m.id === id))) return this.broke(t, 'your team’s board doesn’t show what it asked', { last, said });
     // Asked, and no answer to that yet: it waits.
-    const asked = said.findLast(m => m.from === me);
-    const last = said.findLast(m => m.from === t.to && m.reply_to === asked?.id);
     if (asked && !last) return false;
     const slot = this.answerer.takeSlot(t.id);
     if (!slot) return void this.next.delete(t.id); // two runs already on this laptop: the next tick
     try {
-      return await this.think(t, talk, said, last, signal);
+      return await this.think(t, talk, said, last, stop);
     } finally {
       fs.rmSync(slot, { force: true });
     }
@@ -223,11 +280,18 @@ export class Talker {
     return locks.folders.filter(f => rule?.folders?.includes(f));
   }
 
-  async think(t, talk, said, last, signal) {
+  async think(t, talk, said, last, stop) {
     const { locks, problem } = readLocks(this.home);
-    if (problem) return this.broke(t, `your locks can’t be read: ${problem}`);
+    if (problem) return this.broke(t, `your locks can’t be read: ${problem}`, { last, said });
     const folders = await this.folders(t, locks);
-    const left = Math.max(0, talk.max - talk.turns);
+    // The board counts, and so does this laptop: the lower one holds. The runs too, whatever makes it start over.
+    const max = Math.min(t.max ?? talk.max, MOST);
+    const left = Math.max(0, Math.min(talk.max - talk.turns, max - (t.asked ?? []).length));
+    if ((t.runs ?? 0) >= 4 * (max + 1)) return this.finish(t, 'runs', { last, said });
+    t = { ...t, runs: (t.runs ?? 0) + 1 };
+    this.save(t);
+    this.unread.set(t.id, (this.unread.get(t.id) ?? []).filter(m => !said.some(s => s.id === m.id)));
+    const { signal } = stop;
     const them = cleanName(t.to_name);
     const owner = this.backend.me;
     let settings = {};
@@ -236,31 +300,48 @@ export class Talker {
     } catch {}
     const trace = last ? this.answerer.tracer.start({ mid: last.id, trace: traceOf(last), work: 'settle', hold: true }) : null;
     trace?.step('start');
+    // Watched like an answer: a folder closed while it reads ends the run (Answerer.watchLocks).
     const sig = locksSig(locks);
-    const ran = await this.answerer.locked({
-      what: { talk: t.id },
-      locks,
-      folders,
-      system: settlePrompt({ owner, them, folders, left, guidelines: settings.guidelines, goals: settings.goals }),
-      prompt: talkPrompt({ goal: t.goal, said, me: this.backend.meId, owner, them }),
-      trace,
-      signal,
-    });
+    this.answerer.running.set(t.id, { stop, sig });
+    this.answerer.watchLocks();
+    let ran;
+    try {
+      ran = await this.answerer.locked({
+        what: { talk: t.id },
+        locks,
+        folders,
+        system: settlePrompt({ owner, them, folders, left, guidelines: settings.guidelines, goals: settings.goals }),
+        prompt: talkPrompt({ goal: t.goal, said, me: this.backend.meId, owner, them }),
+        trace,
+        signal,
+      });
+    } finally {
+      this.answerer.running.delete(t.id);
+    }
     trace?.readerLog(ran.reads);
     if (signal.aborted) {
-      // The helper is stopping (the next one goes on from the board), or its person stopped it. Nothing goes.
+      // The helper is stopping (the next one goes on from the board), its person stopped it, or their locks changed (it
+      // thinks again, with the new ones). Nothing goes.
       trace?.finish('stopped', { why: this.quiet ? 'helper-stopped' : 'stopped' });
       return true;
     }
     if (ran.failed) {
       trace?.finish(ran.out.killed ? 'timeout' : 'error', { why: ran.out.killed ? 'timeout' : 'claude' });
-      return this.broke(t, ran.failed);
+      return this.broke(t, ran.failed, { last, said });
     }
-    // The person's locks changed while it thought: what it wrote may hold what they just closed. It thinks again.
-    const now = readLocks(this.home);
-    if (now.problem || locksSig(now.locks) !== sig) {
+    // Before anything goes: did the teammate say more meanwhile, or is it over? Then this is out of date.
+    const fresh = await this.backend.talk(t.id).catch(() => null);
+    if (fresh && (fresh.talk.state !== 'open' || fresh.messages.some(m => m.from === t.to && !said.some(s => s.id === m.id)))) {
       trace?.finish('stopped', { why: 'stopped' });
-      return this.broke(t, 'your locks changed while it worked');
+      return true;
+    }
+    // And does the person still allow what it read? Their locks, their rule for this teammate, and answers at all.
+    const then = readLocks(this.home);
+    const may = then.problem ? [] : await this.folders(t, then.locks).catch(() => []);
+    const now = readLocks(this.home);
+    if (!fresh || now.problem || locksSig(now.locks) !== sig || folders.some(f => !may.includes(f))) {
+      trace?.finish('stopped', { why: 'stopped' });
+      return this.broke(t, fresh ? 'what you let it read changed while it worked' : 'the board didn’t answer', { last, said });
     }
     const used = ran.reads.filter(r => r.ok).flatMap(r => (Array.isArray(r.used) ? r.used : r.used ? [r.used] : []));
     const kept = { ...t, files: [...new Set([...(t.files ?? []), ...used])] };
@@ -273,10 +354,11 @@ export class Talker {
     } catch (e) {
       send?.end('error');
       trace?.finish('error', { why: 'other' });
-      if (e?.code === 'talk-ended') return true; // over on the board since: looked at again, and that says how
+      // Over on the board since: looked at again, and that says how. A board that says both is tried again like any break.
+      if (e?.code === 'talk-ended' && (await this.backend.talk(t.id).catch(() => null))?.talk.state !== 'open') return true;
       if (e?.code === 'talk-limit') return this.finish(kept, 'limit', { last, said });
       if (['rules', 'secret', 'no-person', 'limit', 'bad-request'].includes(e?.code)) return this.finish(kept, 'refused', { last, said, text: `Its next message didn’t go. ${e.message}` });
-      return this.broke(kept, 'its message didn’t reach the board');
+      return this.broke(kept, 'its message didn’t reach the board', { last, said });
     }
   }
 
@@ -286,8 +368,8 @@ export class Talker {
     const say = (what, text, opts) => this.backend.send(t.to, text ? `${ownLine(what, owner)}\n\n${text}` : ownLine(what, owner), { replyTo: last?.id ?? null, ...(last ? { trace: traceOf(last) } : {}), ...opts });
     if (step.act === 'ask') {
       if (!left) return this.finish(t, 'limit', { last, said });
-      await say('asks', step.text, { kind: 'question', talk: { id: t.id } });
-      this.save({ ...t, tries: 0 });
+      const sent = await say('asks', step.text, { kind: 'question', talk: { id: t.id } });
+      this.save({ ...t, tries: 0, asked: [...(t.asked ?? []), sent.id] });
       return false;
     }
     if (step.act === 'settled' && last) {
@@ -308,7 +390,7 @@ export class Talker {
   }
 
   /** A step that didn't work: tried again in a minute, then given up on. */
-  async broke(t, why) {
+  async broke(t, why, { last, said } = {}) {
     const tries = (t.tries ?? 0) + 1;
     this.answerer.log('talk-broke', { talk: t.id, tries, error: why });
     if (tries < TRIES) {
@@ -317,7 +399,7 @@ export class Talker {
       return false;
     }
     await this.backend.stopTalk(t.id).catch(() => {});
-    return this.end(t, 'broke', { text: `Your agent couldn’t go on: ${why}.` });
+    return this.end(t, 'broke', { last, said, text: `Your agent couldn’t go on: ${why}.` });
   }
 
   /** Kept as it is now, unless its person stopped it meanwhile: that stays. */
@@ -332,6 +414,10 @@ export class Talker {
     const quiet = how === 'by-me' || readTalk(this.home, t.id)?.state !== 'open';
     this.save({ ...t, state: how, ended_at: at });
     this.next.delete(t.id);
+    // What came and nobody read, neither its agent nor the card below: the person's, as a card of its own.
+    const late = (this.unread.get(t.id) ?? []).filter(m => !said.some(s => s.id === m.id));
+    this.unread.delete(t.id);
+    for (const m of late) this.onLate(m);
     if (quiet) return false;
     this.onEnd({
       id: `s_${t.id}`,

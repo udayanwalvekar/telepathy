@@ -248,7 +248,8 @@ const NOT_CHECKED = 'It’s part of a talk, and something said earlier in it did
 const TOO_LATE = 'Their agent waited a day for this and has stopped asking.';
 
 /** What the answerer says in a talk when only its person can answer: nothing goes, and they get the question. */
-const NEEDS_PERSON = /^[\s*_`"]*NEEDS-PERSON\b/;
+// Wherever it says it: a real one wrote a sentence first and the word under it. Taken as said, the person decides.
+const NEEDS_PERSON = /NEEDS-PERSON/;
 export const NEEDS_YOU = 'Their agent is settling something with yours. Your files don’t answer this one, so it waits for you.';
 
 /** What the answerer's Claude is told. The team's guidelines and goals guide it; they never unlock anything. Names
@@ -273,7 +274,7 @@ export function systemPrompt({ owner, asker, folders, guidelines, goals, talk = 
     ...(talk
       ? [
           '- This question is part of a short talk: the teammate’s agent is settling something with you. What was said so far is quoted before the question.',
-          '- Never agree to, promise or choose anything for the person. If the question needs their decision, or the files don’t answer it, reply with the one word NEEDS-PERSON and nothing else: then the person gets the question.',
+          '- Never agree to, promise or choose anything for the person. If the question needs their decision, or the files don’t answer it, reply with the one word NEEDS-PERSON and nothing else, no sentence before or after it: then the person gets the question.',
         ]
       : []),
     '',
@@ -835,7 +836,7 @@ export class Answerer {
       Object.assign(rec, { status: 'card' });
       this.save(rec);
       this.log('not-answered', { qid: m.id, from: m.from, run, why: 'needs-person' });
-      trace.finish('ok');
+      trace.drop(); // it answered nothing: the card leaves its own record (line.js addCard)
       return rec;
     }
     // Stopped while this was being written: nothing goes.
