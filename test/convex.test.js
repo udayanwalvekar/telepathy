@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { ConvexHttpClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
-import { Client } from '../src/client.js';
+import { Client, newInviteCode } from '../src/client.js';
 import { sha256, signInText, signText } from '../src/crypto.js';
 import { admin, freshTeam, tmpHome, waitFor } from './convex-helpers.js';
 
@@ -144,23 +144,68 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     assert.equal(changed.verified, false);
   });
 
-  it('the invite is the key: whoever uses it is in at once, and its maker gets a note saying who joined from where', async () => {
+  it('the invite is the key: whoever uses it is in at once, and the board itself tells its maker who joined from where', async () => {
     const code = await owner.invite({ name: 'Priya' });
     const priya = new Client(tmpHome());
     clients.push(priya);
+    const got = [];
+    let ready = false;
+    const stop = owner.connect(m => got.push(m), { onReady: () => (ready = true) });
+    await waitFor(() => ready);
     const out = await priya.join(team.url, code, { label: 'Priya’s MacBook Air' });
     assert.equal(out.status, 'active');
+    assert.equal(out.told, true);
     assert.deepEqual(out.invitedBy, { id: owner.identity.pid, name: 'Udayan' });
     assert.equal((await priya.me()).person.name, 'Priya');
     assert.ok((await owner.people()).people.some(p => p.name === 'Priya'), 'on the team at once');
-    const got = [];
-    const stop = owner.connect(m => got.push(m));
-    assert.equal(await priya.announceJoined({ ...out, label: 'Priya’s MacBook Air' }), true);
+    // Written by the board with the admission: Priya's program sent nothing, and it isn't a message from her.
     await waitFor(() => got.some(m => m.from === priya.identity.pid));
     stop();
-    const note = got.find(m => m.from === priya.identity.pid);
-    assert.equal(note.text, 'Priya joined the team from Priya’s MacBook Air.');
-    assert.equal(note.verified, true);
+    const line = got.find(m => m.from === priya.identity.pid);
+    assert.equal(line.text, 'Priya joined from Priya’s MacBook Air');
+    assert.equal(line.board_line, 'joined');
+    assert.equal(line.verified, false, 'no one’s proof');
+    assert.equal(line.sig, '');
+    assert.equal(got.filter(m => m.from === priya.identity.pid).length, 1, 'one line, no second note');
+  });
+
+  it('the board’s joined line can’t be blocked by the team’s rules, and only an invite from 0.1.2 makes one', async () => {
+    const { rules } = await owner.settings();
+    // Nobody may write to anyone.
+    await owner.setSettings({ rules: { ...rules, messaging: [] } });
+    try {
+      const code = await owner.invite({ name: 'Omar' });
+      const omar = new Client(tmpHome());
+      clients.push(omar);
+      const out = await omar.join(team.url, code, { label: 'Omar’s laptop' });
+      assert.equal(out.told, true);
+      const { messages } = await owner.between(omar.identity.pid);
+      assert.deepEqual(messages.map(m => [m.system, m.text]), [['joined', 'Omar joined from Omar’s laptop']]);
+      await assert.rejects(omar.send('Udayan', 'hello'), e => e.code === 'rules', 'his own messages still follow the rules');
+    } finally {
+      await owner.setSettings({ rules });
+    }
+  });
+
+  it('a laptop invite: the person’s other laptops see the board’s line, the new laptop doesn’t', async () => {
+    const token = await kabir.invite({ kind: 'laptop' });
+    const second = new Client(tmpHome());
+    clients.push(second);
+    const out = await second.join(team.url, token, { label: 'Kabir’s Mac mini' });
+    assert.equal(out.told, true);
+    const one = [];
+    const stop1 = kabir.connect(m => one.push(m));
+    await waitFor(() => one.some(m => m.from_device === second.identity.did));
+    stop1();
+    const l = one.find(m => m.from_device === second.identity.did);
+    assert.deepEqual([l.board_line, l.text, l.to], ['joined', '“Kabir’s Mac mini” joined as another laptop of yours', kabir.identity.pid]);
+    const two = [];
+    let ready = false;
+    const stop2 = second.connect(m => two.push(m), { onReady: () => (ready = true) });
+    await waitFor(() => ready);
+    await new Promise(r => setTimeout(r, 800));
+    stop2();
+    assert.ok(!two.some(m => m.board_line), 'the new laptop starts after it');
   });
 
   it('an invite works once, for a day; a used or old one says so and names who to ask; a wrong one says nothing', async () => {
@@ -187,6 +232,18 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     await assert.rejects(d.join(team.url, 'tp_' + '0'.repeat(32)), e => e.code === 'bad-invite' && !/Udayan/.test(e.message));
   });
 
+  it('a person invite from a laptop that has since been cut off lets nobody in', async () => {
+    // The owner's second laptop makes the person invite, and is then cut off.
+    const own = new Client(tmpHome());
+    clients.push(own);
+    await own.join(team.url, await owner.invite({ kind: 'laptop' }));
+    const forZoe = await own.invite({ name: 'Zoe' });
+    await owner.removeDevice(own.identity.did);
+    const zoe = new Client(tmpHome());
+    clients.push(zoe);
+    await assert.rejects(zoe.join(team.url, forZoe), e => e.code === 'bad-invite' && /cut off/.test(e.message));
+  });
+
   it('an invite from a laptop that has since been cut off lets nobody in', async () => {
     const code = await kabir.invite({ kind: 'laptop' });
     const spare = new Client(tmpHome());
@@ -197,6 +254,31 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     const third = new Client(tmpHome());
     clients.push(third);
     await assert.rejects(third.join(team.url, fromSpare), e => e.code === 'bad-invite' && /cut off/.test(e.message));
+  });
+
+  it('an invite made before 0.1.2 (or by an older laptop) keeps its old terms: seven days, and its laptop waits for its code', async () => {
+    // As an older laptop makes one: no `instant`.
+    const code = newInviteCode();
+    const made = await owner.call('mutation', anyApi.team.invite, { hash: sha256(code), kind: 'person', name: 'Lena' });
+    assert.equal(made.instant, false);
+    assert.ok(made.expiresAt - Date.now() > 6.9 * 86_400_000, 'seven days, as its maker was told');
+    // And as it was left in the board from before the update: no laptop recorded either.
+    const old = newInviteCode();
+    await admin().mutation(anyApi.devtools.oldInvite, { hash: sha256(old), name: 'Mo', createdBy: owner.identity.pid });
+    for (const [c, name] of [[code, 'Lena'], [old, 'Mo']]) {
+      const x = new Client(tmpHome());
+      clients.push(x);
+      const out = await x.join(team.url, c);
+      assert.equal(out.status, 'pending', `${name}: a forwarded old invite still gets nobody in`);
+      assert.equal(out.told, false, 'no joined line for a laptop that isn’t in');
+      await assert.rejects(x.me(), e => e.code === 'pending');
+      assert.ok(!(await kabir.people()).people.some(p => p.name === name), 'not on the team yet');
+      // Whoever invited them approves its code: then they're in.
+      const pairCode = (await owner.pending()).find(d => d.id === x.identity.did).pairCode;
+      await assert.rejects(kabir.approve(pairCode), e => e.code === 'forbidden');
+      await owner.approve(pairCode);
+      assert.equal((await x.me()).person.name, name);
+    }
   });
 
   it('a laptop left waiting from before 0.1.2 is still let in only by whoever invited them, or an admin', async () => {

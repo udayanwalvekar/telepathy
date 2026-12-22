@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
-import { joinText, messageText, newId, newKeyPair, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
+import { joinText, messageText, newId, newKeyPair, newVouchSecret, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
 const file = (dir, name) => path.join(dir, name);
@@ -96,8 +96,9 @@ export class Seen {
 /**
  * The keys this laptop pinned (~/.telepathy/pins.json): for each laptop id, whose it is (person_id), its key, when it
  * was first seen and whether it's trusted. A teammate's first laptop is trusted on first sight. A laptop that shows up
- * later for someone who already has one is trusted when a trusted laptop of theirs vouched for it (vouchHolds), else
- * it's a new laptop until the person says `telepathy trust`.
+ * later for someone who already has one is trusted when an active, trusted laptop of theirs vouched for it
+ * (vouchHolds; `vouched_by`), else it's a new laptop until the person says `telepathy trust` (`by_hand`). A laptop seen
+ * cut off is remembered as `removed`, for good, whatever the team's list says later.
  */
 export function readPins(dir) {
   const raw = readJson(file(dir, 'pins.json'), {});
@@ -120,23 +121,42 @@ export function siteFor(url) {
 /** A one-use invite code, made here: only its hash goes to the team. 128 random bits: the invite is the key. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
 /** Whether the team's board turned a call away only because it's older than this laptop and doesn't know `field`. */
-const olderBoard = (e, field) => new RegExp(`extra field \`?${field}\b`, 'i').test(String(e?.message ?? ''));
-/** How long an invite works (convex/lib.ts INVITE_MS). */
+export const olderBoard = (e, field) => new RegExp('extra field `?' + field + '\\b', 'i').test(String(e?.message ?? ''));
+/** How long an invite works (convex/lib.ts INVITE_MS), and how long after it its vouch still counts (VOUCH_GRACE_MS). */
 export const INVITE_MS = 24 * 3600_000;
+export const VOUCH_GRACE_MS = 7 * 24 * 3600_000;
+
+/** The invite code (tp_…, it goes to the team's project) and, for another laptop of someone's, the vouch secret
+ * (tpv_…, it never does) in whatever was pasted. */
+export function parseToken(text) {
+  const words = String(text ?? '').split(/[\s"'<>()#]+/);
+  return {
+    code: words.find(w => /^tp_[0-9a-f]{32}$/.test(w)) ?? null,
+    secret: words.find(w => /^tpv_[0-9a-f]{32}$/.test(w)) ?? null,
+  };
+}
+
+/** The vouch keys this laptop has seen used, each for the one laptop it vouched for (~/.telepathy/vouches.json). */
+const readVouches = dir => readJson(file(dir, 'vouches.json'), {}) ?? {};
 
 /**
  * Whether a teammate's laptop `d` (from the team's list) was vouched for by another laptop of the same person that this
  * laptop already trusts: that laptop's pinned key signed the one-time key, and the one-time key signed `d`'s key. Never
  * the team's word: a vouch key used for more than one laptop, or a vouching laptop that's been cut off, counts for none.
  */
-export function vouchHolds(d, pins, devices) {
+export function vouchHolds(d, pins, devices, { vouches = {}, now = Date.now() } = {}) {
   const v = d?.vouch;
   if (!v || typeof v !== 'object' || ![v.by, v.key, v.sig, v.proof].every(x => typeof x === 'string')) return false;
+  // Past its signed end, a vouch grants nothing new.
+  if (!(typeof v.until === 'number' && now <= v.until)) return false;
+  // A one-time key vouches for one laptop: two in today's list, or another one seen before, and it counts for none.
   if (devices.filter(x => x.vouch?.key === v.key).length !== 1) return false;
+  if (vouches[v.key] && vouches[v.key] !== d.id) return false;
+  if (d.status === 'removed' || pins[d.id]?.removed) return false;
   const by = pins[v.by];
-  if (!by || by.trusted !== true || by.person_id !== d.person_id || v.by === d.id) return false;
-  const now = devices.find(x => x.id === v.by);
-  if (!now || now.status === 'removed' || now.person_id !== d.person_id) return false;
+  if (!by || by.trusted !== true || by.removed || by.person_id !== d.person_id || v.by === d.id) return false;
+  const issuer = devices.find(x => x.id === v.by);
+  if (!issuer || issuer.status !== 'active' || issuer.person_id !== d.person_id) return false;
   return (
     verifyText(by.key, vouchText({ pid: d.person_id, key: v.key, until: v.until }), v.sig) &&
     verifyText(v.key, vouchedText({ did: d.id, publicKey: d.public_key, key: v.key }), v.proof)
@@ -180,21 +200,27 @@ export class Client {
       j = { url, ...newKeyPair(), pid: newId('p_'), did: newId('d_') };
       writePrivate(pendingFile, j);
     }
+    // Only the code goes to the team's project. Another laptop of someone's also has their old laptop's vouch secret:
+    // this laptop's key, signed with the one-time key made from it, lets teammates trust it without asking anyone.
+    const { code, secret } = parseToken(invite);
+    if (!code) throw new TelepathyError('bad-invite', 'That isn’t an invite code. Paste the whole invite line.');
+    invite = code;
     const time = Date.now();
     const proof = signText(j.privateKey, joinText({ invite, publicKey: j.publicKey, time }));
-    // If this is another laptop of someone's, their old laptop vouched for the one-time key made from this invite's
-    // code: this laptop's key, signed with it, lets teammates trust it without asking anyone.
-    const vk = vouchKeyFrom(invite);
-    const vouchProof = signText(vk.privateKey, vouchedText({ did: j.did, publicKey: j.publicKey, key: vk.publicKey }));
+    let vouchProof;
+    if (secret) {
+      const vk = vouchKeyFrom(secret);
+      vouchProof = signText(vk.privateKey, vouchedText({ did: j.did, publicKey: j.publicKey, key: vk.publicKey }));
+    }
     const c = new ConvexClient(url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
     const args = { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did };
     let out;
     try {
       try {
-        out = await c.action(api.auth.join, { ...args, vouchProof });
+        out = await c.action(api.auth.join, vouchProof ? { ...args, vouchProof } : args);
       } catch (e) {
         // A board older than 0.1.2 doesn't know vouches: join it the old way.
-        if (!olderBoard(e, 'vouchProof')) throw e;
+        if (!vouchProof || !olderBoard(e, 'vouchProof')) throw e;
         out = await c.action(api.auth.join, args);
       }
     } catch (e) {
@@ -216,6 +242,8 @@ export class Client {
       inviteKind: out.inviteKind ?? null,
       invitedBy: out.invitedBy ?? null,
       vouched: !!out.vouched,
+      // Whether the board told whoever made the invite, in a line of its own.
+      told: !!out.told,
     };
   }
 
@@ -304,8 +332,16 @@ export class Client {
     const out = await this.call('query', api.team.people);
     const had = fs.existsSync(file(this.dir, 'pins.json'));
     const pins = readPins(this.dir);
+    const vouches = readVouches(this.dir);
     let changed = false;
+    let vouchesChanged = false;
     const now = Date.now();
+    // A laptop seen cut off stays cut off here, whatever the list says later.
+    for (const d of out.devices)
+      if (d.status === 'removed' && pins[d.id] && !pins[d.id].removed) {
+        pins[d.id].removed = true;
+        changed = true;
+      }
     for (const d of out.devices) {
       const p = pins[d.id];
       if (p && p.person_id === null && p.key === d.public_key) {
@@ -317,22 +353,43 @@ export class Client {
       // Trusted on first sight: every laptop the first time this laptop looks, this laptop's own, and a teammate's
       // first laptop. Another laptop for someone who already has one is new until the person trusts it.
       const known = Object.values(pins).some(x => x.person_id === d.person_id);
-      const trusted = !had || d.id === this.identity?.did || !known;
-      pins[d.id] = { person_id: d.person_id, key: d.public_key, first_seen: now, trusted };
+      const trusted = d.status !== 'removed' && (!had || d.id === this.identity?.did || !known);
+      pins[d.id] = { person_id: d.person_id, key: d.public_key, first_seen: now, trusted, ...(d.status === 'removed' ? { removed: true } : {}) };
       changed = true;
     }
-    // A laptop a trusted laptop of the same person vouched for is trusted too (and one it vouched for, and so on).
+    // Trust that came only from a vouch is checked again on every look: if the laptop that vouched has been cut off (or
+    // is no longer trusted here), the one it vouched for is a new laptop again, unless the person trusted it by hand.
+    for (let more = true; more; ) {
+      more = false;
+      for (const [id, p] of Object.entries(pins)) {
+        if (!p.trusted || !p.vouched_by || p.by_hand) continue;
+        const by = pins[p.vouched_by];
+        const issuer = out.devices.find(x => x.id === p.vouched_by);
+        if (by?.trusted === true && !by.removed && issuer?.status === 'active') continue;
+        p.trusted = false;
+        changed = more = true;
+        void id;
+      }
+    }
+    // A laptop an active, trusted laptop of the same person vouched for is trusted too (and one it vouched for, and so
+    // on). Each vouch key is kept, for good, with the one laptop it vouched for.
     for (let more = true; more; ) {
       more = false;
       for (const d of out.devices) {
         const p = pins[d.id];
-        if (!p || p.trusted || p.key !== d.public_key || p.person_id !== d.person_id || !vouchHolds(d, pins, out.devices)) continue;
+        if (!p || p.trusted || p.removed || p.key !== d.public_key || p.person_id !== d.person_id) continue;
+        if (!vouchHolds(d, pins, out.devices, { vouches, now })) continue;
         p.trusted = true;
         p.vouched_by = d.vouch.by;
+        if (vouches[d.vouch.key] !== d.id) {
+          vouches[d.vouch.key] = d.id;
+          vouchesChanged = true;
+        }
         changed = more = true;
       }
     }
     if (changed) writePrivate(file(this.dir, 'pins.json'), pins);
+    if (vouchesChanged) writePrivate(file(this.dir, 'vouches.json'), vouches);
     this._people = out;
     return out;
   }
@@ -349,7 +406,10 @@ export class Client {
       hits = Object.entries(pins).filter(([, x]) => x.person_id === p.id && !x.trusted);
     }
     if (!hits.length) throw new TelepathyError('not-found', `No new laptop matches "${w}"`);
-    for (const [, p] of hits) p.trusted = true;
+    for (const [, p] of hits) {
+      p.trusted = true;
+      p.by_hand = true;
+    }
     writePrivate(file(this.dir, 'pins.json'), pins);
     const names = Object.fromEntries((this._people?.people ?? []).map(p => [p.id, p.name]));
     return hits.map(([id, p]) => ({ id, person_id: p.person_id, person: names[p.person_id] ?? null, code: pairCodeOf(p.key) }));
@@ -386,6 +446,8 @@ export class Client {
    * someone who already had one, not yet trusted (`telepathy trust`).
    */
   async verify(m, { incoming = true } = {}) {
+    // A line the board wrote itself carries no one's proof: it's never taken as a message from anyone.
+    if (m.system) return { ok: false, why: 'board-line', boardLine: m.system };
     let pins = readPins(this.dir);
     if (!pins[m.from_device]) {
       await this.people().catch(() => {});
@@ -394,6 +456,8 @@ export class Client {
     const pin = pins[m.from_device];
     const me = this.identity.pid;
     if (!pin) return { ok: false, why: 'unknown-laptop' };
+    // Seen cut off once, it stays cut off here, whatever the team's list says later.
+    if (pin.removed) return { ok: false, why: 'cut-off-laptop' };
     if (pin.person_id !== m.from) return { ok: false, why: 'not-their-laptop' };
     if (incoming ? m.to !== me : m.to !== me && m.from !== me) return { ok: false, why: 'not-to-you' };
     if (!verifyText(pin.key, messageText(m), m.sig)) return { ok: false, why: 'bad-proof' };
@@ -420,7 +484,7 @@ export class Client {
     await onMessage({
       ...m,
       verified: v.ok,
-      ...(v.ok ? {} : { proof_problem: v.why }),
+      ...(v.boardLine ? { board_line: v.boardLine } : v.ok ? {} : { proof_problem: v.why }),
       ...(v.newDevice ? { new_device: true, device_code: v.deviceCode } : {}),
     });
     this.seen.add(m.id, m.sent_at);
@@ -551,41 +615,43 @@ export class Client {
     };
   }
 
-  /**
-   * Tells whoever made the invite that this laptop joined, in a note signed by this laptop: a new person or agent tells
-   * their inviter, another laptop of yours tells you (each of your laptops sees it). If someone else got in with an
-   * invite, that's how its maker finds out. Returns whether a note went.
-   */
-  async announceJoined({ inviteKind, invitedBy, label }) {
-    const where = String(label ?? '').trim() || 'a laptop';
-    if (inviteKind === 'laptop') {
-      await this.send(this.identity.pid, `Your laptop “${where}” joined the team.`);
-      return true;
-    }
-    if (!invitedBy?.id || invitedBy.id === this.identity.pid) return false;
-    await this.send(invitedBy.id, `${this.identity.name ?? 'Someone'} joined the team from ${where}.`);
-    return true;
-  }
-
   // The owner's and admins' tools. The team's functions decide who may use each.
-  async invite({ kind = 'person', name, role, group } = {}) {
+  /**
+   * Makes an invite. Returns { token, instant, expiresAt }: `token` is what goes in the invite line (the code, and for
+   * another laptop of mine also the vouch secret after it). On a 0.1.2 board the line lets its user in at once, for a
+   * day; a board older than that keeps its old terms (seven days, and their code to approve): `instant` says which.
+   */
+  async makeInvite({ kind = 'person', name, role, group } = {}) {
     const code = newInviteCode();
-    // Another laptop of mine: this laptop vouches for whichever laptop joins with this code (see vouchHolds).
+    // Another laptop of mine: this laptop vouches for whichever laptop joins with this line (see vouchHolds). The
+    // secret stays in the line; only the one-time key's public half goes to the team.
+    let secret = null;
     let vouch;
     if (kind === 'laptop') {
-      const key = vouchKeyFrom(code).publicKey;
-      const until = Date.now() + INVITE_MS;
+      secret = newVouchSecret();
+      const key = vouchKeyFrom(secret).publicKey;
+      const until = Date.now() + INVITE_MS + VOUCH_GRACE_MS;
       vouch = { key, until, sig: signText(this.identity.privateKey, vouchText({ pid: this.identity.pid, key, until })) };
     }
     const args = { hash: sha256(code), kind, name, role, group };
+    let out;
     try {
-      await this.call('mutation', api.team.invite, { ...args, ...(vouch ? { vouch } : {}) });
+      out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}) });
     } catch (e) {
-      // A board older than 0.1.2 doesn't know vouches: the laptop joins the old way, and teammates trust it by hand.
-      if (!vouch || !olderBoard(e, 'vouch')) throw e;
-      await this.call('mutation', api.team.invite, args);
+      // A board older than 0.1.2 knows neither: the laptop joins the old way, and teammates trust it by hand.
+      if (!olderBoard(e, 'instant') && !olderBoard(e, 'vouch')) throw e;
+      out = await this.call('mutation', api.team.invite, args);
+      secret = null;
     }
-    return code;
+    return { token: secret ? `${code} ${secret}` : code, instant: out?.instant === true, expiresAt: out?.expiresAt ?? null };
+  }
+  /** An invite's token (see makeInvite). */
+  async invite(opts = {}) {
+    return (await this.makeInvite(opts)).token;
+  }
+  /** Where invites this person made stand, by their hashes (see team.inviteStates). */
+  inviteStates(hashes) {
+    return this.call('query', api.team.inviteStates, { hashes });
   }
   devices() {
     return this.call('query', api.team.devices);
@@ -607,9 +673,11 @@ export class Client {
   get site() {
     return (this.identity?.site || siteFor(this.identity.url)).replace(/\/+$/, '');
   }
-  /** The line a teammate pastes into their own Claude. The code rides in the link's #fragment, which no server sees. */
-  inviteLine(code) {
-    return `Join my team on Telepathy: ${this.site}/join#${code}`;
+  /** The line a teammate pastes into their own Claude. The code rides in the link's #fragment, which no server log sees.
+   * Another laptop's line also carries the vouch secret after the link, outside it: the invite page never reads it. */
+  inviteLine(token) {
+    const { code, secret } = parseToken(token);
+    return `Join my team on Telepathy: ${this.site}/join#${code}${secret ? ` ${secret}` : ''}`;
   }
   /**
    * Waits, live, for this laptop's pairing code to be approved. Calls onStatus({ status, pairCode? }) on each change;

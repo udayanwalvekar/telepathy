@@ -1,7 +1,7 @@
 // The team: who is on it, invites, laptops, rules, guidelines and goals.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import { INVITE_MS, SKEW_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting, verifyEd, vouchText } from './lib';
+import { INVITE_MS, LEGACY_INVITE_MS, NEW_LAPTOP_MS, SKEW_MS, VOUCH_GRACE_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting, sha256, verifyEd, vouchText } from './lib';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -50,9 +50,11 @@ export const people = query({
   },
 });
 
-/** Makes an invite. The code is made on the inviter's laptop; only its hash comes here. The invite is the key: the
- * laptop that uses it first is in at once, so it works once, for a day. A laptop invite may carry this laptop's vouch
- * for the laptop that joins with it (lib.vouchText), which teammates' laptops check for themselves. */
+/** Makes an invite. The code is made on the inviter's laptop; only its hash comes here. An invite a 0.1.2 laptop makes
+ * (`instant`) is the key: the laptop that uses it first is in at once, so it works once, for a day. One from an older
+ * laptop keeps the old terms its maker was told: seven days, and its laptop waits for its code to be approved. A laptop
+ * invite may carry this laptop's vouch for the laptop that joins with it (lib.vouchText), which teammates' laptops check
+ * for themselves. */
 export const invite = mutation({
   args: {
     pass: v.string(),
@@ -62,27 +64,29 @@ export const invite = mutation({
     role: v.optional(role),
     group: v.optional(v.string()),
     vouch: v.optional(v.object({ key: v.string(), until: v.number(), sig: v.string() })),
+    instant: v.optional(v.boolean()),
   },
   handler: async (ctx, a) => {
     const { person: me, device: mine } = await requireLaptop(ctx, a.pass);
     if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'An invite hash is 64 hex characters');
     if (await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', a.hash)).unique())
       throw refuse('exists', 'That invite was already made');
-    const expiresAt = Date.now() + INVITE_MS;
+    const instant = a.instant === true;
+    const expiresAt = Date.now() + (instant ? INVITE_MS : LEGACY_INVITE_MS);
     const madeByDevice = mine.did;
-    if (a.vouch && a.kind !== 'laptop') throw refuse('bad-request', 'Only an invite for another laptop of yours carries a vouch');
+    if (a.vouch && (a.kind !== 'laptop' || !instant)) throw refuse('bad-request', 'Only an invite for another laptop of yours carries a vouch');
     if (a.kind === 'laptop') {
       if (me.role === 'guest' || me.agentOf) throw refuse('forbidden', 'Guests and agents can’t add laptops');
       let vouch;
       if (a.vouch) {
         const { key, until, sig } = a.vouch;
-        if (key.length > 200 || sig.length > 200 || !(until > Date.now()) || until > expiresAt + SKEW_MS)
+        if (key.length > 200 || sig.length > 200 || !(until > Date.now()) || until > expiresAt + VOUCH_GRACE_MS + SKEW_MS)
           throw refuse('bad-request', 'That vouch isn’t one this laptop could have made');
         if (!(await verifyEd(mine.publicKey, vouchText(me.pid, key, until), sig)))
           throw refuse('bad-proof', 'The vouch’s proof doesn’t match this laptop');
         vouch = { key, until, sig };
       }
-      await ctx.db.insert('invites', { hash: a.hash, kind: 'laptop', forPid: me.pid, createdBy: me.pid, madeByDevice, vouch, expiresAt });
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'laptop', forPid: me.pid, createdBy: me.pid, madeByDevice, vouch, instant, expiresAt });
     } else if (a.kind === 'agent') {
       // Your own agent: it joins as a member that belongs to you.
       if (me.role === 'guest' || me.agentOf) throw refuse('forbidden', 'Guests and agents can’t add agents');
@@ -91,15 +95,33 @@ export const invite = mutation({
       // An agent never takes a person's name: it would read as that person.
       for (const p of await ctx.db.query('people').take(1000))
         if (!p.removed && !p.agentOf && sameName(name, p.name)) throw refuse('bad-request', `An agent can’t be called ${p.name}: that’s a person on the team`);
-      await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, madeByDevice, expiresAt });
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'agent', name, role: 'member', group: me.group, forPid: me.pid, createdBy: me.pid, madeByDevice, instant, expiresAt });
     } else {
       if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can invite people');
       if (a.role === 'admin' && me.role !== 'owner') throw refuse('forbidden', 'Only the owner can make admins');
       if (!a.name) throw refuse('bad-request', 'Say who the invite is for');
-      await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, createdBy: me.pid, madeByDevice, expiresAt });
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, createdBy: me.pid, madeByDevice, instant, expiresAt });
     }
-    await log(ctx, me.pid, 'invite.created', { kind: a.kind, name: a.name, role: a.role, group: a.group });
-    return { expiresAt };
+    await log(ctx, me.pid, 'invite.created', { kind: a.kind, name: a.name, role: a.role, group: a.group, instant });
+    return { expiresAt, instant };
+  },
+});
+
+/** Where invites this person made stand, by their hashes: unused (until when), used, expired, or unknown. Setup asks
+ * before it shows a saved invite line again. */
+export const inviteStates = query({
+  args: { pass: v.string(), hashes: v.array(v.string()) },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, invites: {} };
+    const now = Date.now();
+    const out: Record<string, { state: 'unused' | 'used' | 'expired' | 'unknown'; expiresAt?: number; instant?: boolean }> = {};
+    for (const h of a.hashes.slice(0, 100)) {
+      const i = /^[0-9a-f]{64}$/.test(h) ? await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', h)).unique() : null;
+      if (!i || i.createdBy !== c.person.pid) out[h] = { state: 'unknown' };
+      else out[h] = { state: i.usedAt ? 'used' : i.expiresAt <= now ? 'expired' : 'unused', expiresAt: i.expiresAt, instant: i.instant === true };
+    }
+    return { status: 'ok' as const, invites: out };
   },
 });
 
@@ -121,7 +143,18 @@ export const devices = query({
     const out = [];
     for (const d of all) {
       const p = await person(ctx, d.pid);
-      out.push({ id: d.did, kind: d.kind, label: d.label, status: d.status, person: p?.name ?? '', agent: !!p?.agentOf, pairCode: await pairCode(d.publicKey) });
+      out.push({
+        id: d.did,
+        kind: d.kind,
+        label: d.label,
+        status: d.status,
+        person: p?.name ?? '',
+        agent: !!p?.agentOf,
+        pairCode: await pairCode(d.publicKey),
+        joined_at: d._creationTime,
+        // The laptop that vouched for this one, if any: cutting that one off names this one too.
+        vouched_by: d.vouch?.by ?? null,
+      });
     }
     return { status: 'ok' as const, devices: out };
   },
@@ -189,10 +222,20 @@ export const approve = mutation({
 export const removeDevice = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, { pass, id }) => {
-    const { person: me } = await requireLaptop(ctx, pass);
+    const { person: me, device: caller } = await requireLaptop(ctx, pass);
     const d = await device(ctx, id);
     if (!d || d.status === 'removed') throw refuse('not-found', 'No such laptop');
     const whose = await person(ctx, d.pid);
+    // A laptop of yours that joined less than a day ago can't cut off your older ones: if a stolen invite let someone in
+    // as you, your older laptops still cut theirs off at once, and it can't lock you out first.
+    const joined = (x: { joinedAt?: number; _creationTime: number }) => x.joinedAt ?? x._creationTime;
+    if (d.pid === me.pid && d.did !== caller.did && joined(d) < joined(caller) && Date.now() - joined(caller) < NEW_LAPTOP_MS) {
+      const hours = Math.max(1, Math.ceil((joined(caller) + NEW_LAPTOP_MS - Date.now()) / 3600_000));
+      throw refuse(
+        'too-new',
+        `This laptop joined less than a day ago, so it can’t cut off your older laptops for another ${hours} hour${hours === 1 ? '' : 's'}. Your older laptops can cut this one off at once.`,
+      );
+    }
     // Yours and your agents' are yours to cut off; an admin may cut off anyone's but the owner's.
     const mine = d.pid === me.pid || (!!whose?.agentOf && whose.agentOf === me.pid);
     if (!mine && whose?.role === 'owner') throw refuse('forbidden', 'Only the owner can cut off the owner’s laptops');

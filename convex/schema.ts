@@ -37,6 +37,9 @@ export default defineSchema({
     // Delivery is per laptop: the place (rseq) of the last message to its person this laptop took. Every laptop of a
     // person gets every message.
     cursor: v.optional(v.number()),
+    // When it joined (since 0.1.2; older rows use their creation time): a laptop in its first day can't cut off its
+    // person's older laptops.
+    joinedAt: v.optional(v.number()),
     // Another laptop of a person, vouched for by one of theirs (lib.vouchText): which laptop, the one-time key, until
     // when, that laptop's signature, and this laptop's own signature with the one-time key. Teammates check it.
     vouch: v.optional(v.object({ by: v.string(), key: v.string(), until: v.number(), sig: v.string(), proof: v.string() })),
@@ -70,6 +73,9 @@ export default defineSchema({
     madeByDevice: v.optional(v.string()),
     // A laptop invite carries its laptop's vouch for the laptop that will join with it (lib.vouchText).
     vouch: v.optional(v.object({ key: v.string(), until: v.number(), sig: v.string() })),
+    // Made by a 0.1.2 laptop, which told its maker the line lets its user in at once, for a day. Without it (made
+    // before 0.1.2, or by an older laptop) the laptop that uses it waits for its pairing code to be approved.
+    instant: v.optional(v.boolean()),
     expiresAt: v.number(),
     usedAt: v.optional(v.number()),
   })
@@ -102,6 +108,8 @@ export default defineSchema({
     open: v.optional(v.boolean()),
     answeredAt: v.optional(v.number()),
     answeredBy: v.optional(v.string()),
+    // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it.
+    system: v.optional(v.literal('joined')),
   })
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])

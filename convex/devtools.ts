@@ -144,3 +144,49 @@ export const pend = internalMutation({
     return {};
   },
 });
+
+/** Tests play an invite left in the board from before 0.1.2: no `instant`, no laptop recorded, seven days. */
+export const oldInvite = internalMutation({
+  args: { hash: v.string(), name: v.string(), createdBy: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: 'member', createdBy: a.createdBy, expiresAt: Date.now() + 7 * 86_400_000 });
+    return {};
+  },
+});
+
+/** Tests play a board that lies: a cut-off laptop shown as active again. */
+export const revive = internalMutation({
+  args: { did: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.did)).unique();
+    if (d) await ctx.db.patch('devices', d._id, { status: 'active' });
+    return {};
+  },
+});
+
+/** Tests make a laptop look older (when it joined), for the first-day rule on cutting off. */
+export const ageDevice = internalMutation({
+  args: { did: v.string(), ms: v.number() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.did)).unique();
+    if (d) await ctx.db.patch('devices', d._id, { joinedAt: (d.joinedAt ?? d._creationTime) - a.ms });
+    return {};
+  },
+});
+
+/** Tests look at everything the board keeps about invites, laptops and its log (to prove a secret never got here). */
+export const dump = internalQuery({
+  args: {},
+  handler: async ctx => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    return {
+      invites: await ctx.db.query('invites').take(10_000),
+      devices: await ctx.db.query('devices').take(10_000),
+      log: await ctx.db.query('log').take(10_000),
+      messages: await ctx.db.query('messages').take(10_000),
+    };
+  },
+});

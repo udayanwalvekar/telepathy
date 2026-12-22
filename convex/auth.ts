@@ -6,15 +6,20 @@ import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, SKEW_MS, device, inboxCount, joinText, log, pairCode, passMsFor, person, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig, vouchedText } from './lib';
+import { deliver } from './messages';
 import { slowDown } from './limits';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
 const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
 
-/** Joins with an invite. The invite is the key (his words, 22 Dec 2026: "Can the link go from anywhere? I can copy
- * paste it, send it via email, send it via anything."): the laptop that uses it first is in at once, with no code to
- * check. So an invite works once, for a day, and dies with the laptop that made it. Someone who finds theirs already
- * used is told so, and whoever invited them can remove whoever got in. The new laptop tells its inviter it joined. */
+/** Joins with an invite. An invite a 0.1.2 laptop made is the key (his words, 22 Dec 2026: "Can the link go from
+ * anywhere? I can copy paste it, send it via email, send it via anything."): the laptop that uses it first is in at
+ * once, with no code to check. So it works once, for a day, and dies with the laptop that made it. In the same write,
+ * the board tells whoever made it, in a line of its own ("Riya Sen joined from Riya's MacBook Air"): no program of the
+ * joiner's can skip it and no rule blocks it. Someone who finds theirs already used is told so, and whoever invited them
+ * can remove whoever got in. An invite made before 0.1.2 (or by an older laptop) keeps its old terms: its laptop waits
+ * until its pairing code is approved, so nothing its maker sent under "a forwarded invite gets nobody in" lets anyone
+ * in now. The owner's very first laptop, joining with the invite made by whoever deployed the project, is in at once. */
 const joinArgs = {
   invite: v.string(),
   publicKey: v.string(),
@@ -37,6 +42,7 @@ type Joined = {
   inviteKind: 'person' | 'laptop' | 'agent';
   invitedBy: { id: string; name: string } | null;
   vouched: boolean;
+  told: boolean;
 };
 
 export const join = action({
@@ -108,16 +114,41 @@ export const joinTx = internalMutation({
         agentOf: inv.kind === 'agent' ? inv.forPid : undefined,
       });
     }
-    // The invite lets this laptop in: no pairing code waits for anyone's approval.
-    const status = 'active' as const;
+    const bootstrap = inv.role === 'owner' && !inv.createdBy;
+    const status: 'active' | 'pending' = bootstrap || inv.instant === true ? 'active' : 'pending';
     const me = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
-    if (me && !me.approved) await ctx.db.patch('people', me._id, { approved: true });
+    if (status === 'active' && me && !me.approved) await ctx.db.patch('people', me._id, { approved: true });
     // Another laptop of someone's: kept with the vouch its old laptop made, if the new one proved it holds that key.
     let vouch;
-    if (inv.kind === 'laptop' && inv.vouch && inv.madeByDevice && a.vouchProof !== undefined) {
+    if (inv.kind === 'laptop' && inv.instant && inv.vouch && inv.madeByDevice && a.vouchProof !== undefined) {
       if (!(await verifyEd(inv.vouch.key, vouchedText(a.did, a.publicKey, inv.vouch.key), a.vouchProof)))
         throw refuse('bad-proof', 'This laptop’s vouch doesn’t match the invite');
       vouch = { by: inv.madeByDevice, ...inv.vouch, proof: a.vouchProof };
+    }
+    // The board's own line to whoever made the invite, written with the admission itself. For another laptop of
+    // someone's it goes to their own laptops, and it's filed before this laptop's place, so the new one doesn't get it.
+    let told = false;
+    if (status === 'active' && maker && !maker.removed && inv.createdBy) {
+      const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const where = oneLine(a.label ?? '');
+      const who = oneLine(me?.name ?? '');
+      const text =
+        inv.kind === 'laptop'
+          ? `${where ? `“${where}”` : 'A new laptop'} joined as another laptop of yours`
+          : `${who} joined from ${where || 'a laptop'}`;
+      const now = Date.now();
+      await deliver(ctx, {
+        mid: 'm_' + (await sha256('TP-JOINED-1\n' + a.did)).slice(0, 24),
+        from: pid,
+        fromDevice: a.did,
+        to: inv.kind === 'laptop' ? pid : maker.pid,
+        kind: 'note',
+        text,
+        sentAt: now,
+        sig: '',
+        system: 'joined',
+      });
+      told = true;
     }
     await ctx.db.insert('devices', {
       did: a.did,
@@ -131,6 +162,7 @@ export const joinTx = internalMutation({
       invitedBy: inv.createdBy,
       inviteKind: inv.kind,
       vouch,
+      joinedAt: Date.now(),
       // A new laptop starts after what its person already has: its other laptops took the older messages.
       cursor: (await inboxCount(ctx, pid)).n,
     });
@@ -147,6 +179,7 @@ export const joinTx = internalMutation({
       inviteKind: inv.kind,
       invitedBy: maker && !maker.removed ? { id: maker.pid, name: maker.name } : null,
       vouched: !!vouch,
+      told,
     };
   },
 });

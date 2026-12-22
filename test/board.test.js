@@ -325,7 +325,8 @@ describe('Step 4: the board in a browser', () => {
     b.s.watch('board:tail', { thread: key, from: last + 1 }, r => (tail = r.messages));
     let list = [];
     const newest = Math.max(...(await b.s.read('board:threads', { scope: 'mine' })).threads.map(t => t.last_at));
-    b.s.watch('board:changes', { scope: 'mine', since: newest - 5000 }, r => (list = r.threads));
+    // Only what changes from now on (newest - 1 keeps this conversation in the window, and nothing older).
+    b.s.watch('board:changes', { scope: 'mine', since: newest - 1 }, r => (list = r.threads));
     await new Promise(r => setTimeout(r, 400));
     const cursor = await logCursor();
 

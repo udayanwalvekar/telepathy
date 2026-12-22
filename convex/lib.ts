@@ -15,8 +15,16 @@ export const passMsFor = (kind: 'laptop' | 'browser') =>
       ? BROWSER_PASS_MS
       : PASS_MS;
 export const LINK_MS = 5 * 60_000; // a link that opens the board works once, for five minutes
-// An invite is the key: whoever uses it first is in. So it works once, for one day.
+// An invite made by a 0.1.2 laptop is the key: whoever uses it first is in. So it works once, for one day.
 export const INVITE_MS = 24 * 3600_000;
+// An invite made before 0.1.2, or by a laptop older than that, keeps its old terms: seven days, and the laptop that
+// uses it waits until its pairing code is approved (what its maker was told).
+export const LEGACY_INVITE_MS = 7 * 24 * 3600_000;
+// How long after its invite a vouch still lets a teammate's laptop trust the new laptop by itself (one that first sees
+// it later shows it as a new laptop): long enough for a teammate who's away for a few days.
+export const VOUCH_GRACE_MS = 7 * 24 * 3600_000;
+// A laptop that joined less than this long ago can't cut off its own person's older laptops (theirs can cut it off).
+export const NEW_LAPTOP_MS = 24 * 3600_000;
 export const MAX_TEXT = 20_000;
 
 export const refuse = (code: string, message: string, more: Record<string, string> = {}) =>
@@ -69,10 +77,12 @@ export const signInText = (did: string, passHash: string, time: number, nonce: s
 export const boardText = (token: string, publicKey: string, alg: string, time: number) =>
   ['TP-BOARD-1', token, publicKey, alg, String(time)].join('\n');
 export const waitText = (did: string) => ['TP-WAIT-1', did].join('\n');
-// A laptop vouches for the next laptop of its person. When it makes the invite, it makes a one-time key from the
-// invite's code (which never comes here) and signs "this key's laptop is mine" (vouchText). The new laptop signs its own
-// key with that one-time key when it joins (vouchedText). Teammates' laptops check both against the key they pinned for
-// the old laptop, so the team's project can't add a laptop to someone's name and have it trusted.
+// A laptop vouches for the next laptop of its person. When it makes the invite, it makes a second secret that rides in
+// the invite line after the link (never in the link, so neither this project nor its invite page ever sees it) and a
+// one-time key from that secret, and signs "this key's laptop is mine" (vouchText). The new laptop signs its own key
+// with that one-time key when it joins (vouchedText). Only the one-time key's public half comes here. Teammates' laptops
+// check both signatures against the key they pinned for the old laptop, so this project can't add a laptop to someone's
+// name and have it trusted.
 export const vouchText = (pid: string, vouchKey: string, until: number) => ['TP-VOUCH-1', pid, vouchKey, String(until)].join('\n');
 export const vouchedText = (did: string, publicKey: string, vouchKey: string) => ['TP-VOUCH-2', did, publicKey, vouchKey].join('\n');
 // A message's proof covers who sent it (the person and their laptop) and who it's for, so the team's project can't

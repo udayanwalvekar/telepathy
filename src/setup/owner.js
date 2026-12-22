@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client, homeDir, newInviteCode } from '../client.js';
+import { Client, homeDir, newInviteCode, parseToken } from '../client.js';
 import { sha256 } from '../crypto.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
@@ -297,12 +297,29 @@ async function setup(flags, ui, home) {
     if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && locks.mode !== flags.answers))
       writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
+    // A saved line is shown again only if the board says it's unused, still good for a while, and lets its user in at
+    // once (made by 0.1.2). One that was used means that person joined: no new line for them.
     const invites = readInvites(home);
+    const saved = A.people.map(n => invites[n]).filter(i => i?.url === target.url && !i.joined && parseToken(i.line).code);
+    let states = {};
+    if (saved.length)
+      try {
+        states = (await client.inviteStates(saved.map(i => sha256(parseToken(i.line).code)))).invites ?? {};
+      } catch {
+        states = {};
+      }
     for (const name of A.people) {
       const had = invites[name];
-      if (had && had.url === target.url && had.at > Date.now() - 6.5 * 24 * 3600_000) continue;
-      const code = await client.invite({ name });
-      invites[name] = { line: client.inviteLine(code), at: Date.now(), url: target.url };
+      if (had?.url === target.url && had.joined) continue;
+      const st8 = had?.url === target.url && parseToken(had.line).code ? states[sha256(parseToken(had.line).code)] : null;
+      if (st8?.state === 'used') {
+        invites[name] = { ...had, joined: true };
+        writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
+        continue;
+      }
+      if (st8?.state === 'unused' && st8.instant && st8.expiresAt > Date.now() + 15 * 60_000) continue;
+      const made = await client.makeInvite({ name });
+      invites[name] = { line: client.inviteLine(made.token), at: Date.now(), url: target.url, expiresAt: made.expiresAt, instant: made.instant };
       writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
     }
     if (A.people.length)
@@ -610,7 +627,8 @@ async function openBoard(ui, client, flags, st, save) {
 }
 
 function handover(ui, { st, A, target, invites, point, installed, board, client }) {
-  const lines = A.people.map(n => ({ name: n, line: invites[n]?.line }));
+  const lines = A.people.map(n => ({ name: n, line: invites[n]?.joined ? null : invites[n]?.line, ...(invites[n]?.joined ? { joined: true } : {}) }));
+  const toSend = lines.filter(l => l.line);
   ui.line('');
   ui.line(`${ui.mark()}  ${ui.bold(`${A.team} is set up`)}`);
   ui.line('');
@@ -627,19 +645,20 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     indent: '  ',
     style: ui.dim,
   });
-  if (lines.length) {
+  if (toSend.length) {
     ui.line('');
     ui.line(ui.bold('Send each person their own line'));
-    ui.para('They paste it into their Claude, and they’re in. Each line works once, for one day. You get a note when they join.', {
+    ui.para('They paste it into their Claude, and they’re in. Each line works once, for one day, so send it only to them. Your board shows you when they join.', {
       lead: '  ',
       indent: '  ',
       style: ui.dim,
     });
-    for (const l of lines) {
+    for (const l of toSend) {
       ui.line(`  ${l.name}:`);
       ui.whole(`    ${ui.sky(l.line)}`);
     }
   }
+  for (const l of lines.filter(x => x.joined)) ui.ok(`${l.name} already joined`);
   if (st.convex.kind === 'try') {
     ui.line('');
     ui.para('This board is on a temporary Convex project, for trying Telepathy: it stops after a day.', {
@@ -679,7 +698,9 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     teammates_install: st.teamSource,
     tell_person: [
       ...(where ? [where] : []),
-      ...(lines.length ? ['Send each teammate their own invite line (below); they paste it into their Claude.'] : []),
+      ...(toSend.length
+        ? ['Send each teammate their own invite line (below), only to them: it works once, for a day. They paste it into their Claude.']
+        : []),
       ...(board?.tell_person ?? []),
       ...next,
     ],

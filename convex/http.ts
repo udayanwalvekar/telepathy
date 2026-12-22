@@ -87,8 +87,9 @@ http.route({
     }
     const text =
       `This is an invite to a team on Telepathy (version ${version}).\n` +
-      `To join, run exactly this, with the whole link you were given, including the part after #:\n\n` +
-      `  npx -y -- "${install}" join "<the link>"\n\n` +
+      `To join, run exactly this, with the whole line you were given: the link, including the part after #, and ` +
+      `anything after the link (a laptop's line has a key there; it never leaves the laptop):\n\n` +
+      `  npx -y -- "${install}" join "<the whole line>"\n\n` +
       (install.startsWith('github:')
         ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
           `run npm install -g npm@11 first, never with sudo. If that fails with a permission error, install the ` +

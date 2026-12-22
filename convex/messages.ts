@@ -22,6 +22,7 @@ const view = (m: {
   replyTo?: string;
   sentAt: number;
   sig: string;
+  system?: 'joined';
 }) => ({
   id: m.mid,
   from: m.from,
@@ -32,6 +33,7 @@ const view = (m: {
   reply_to: m.replyTo ?? null,
   sent_at: m.sentAt,
   sig: m.sig,
+  ...(m.system ? { system: m.system } : {}),
 });
 
 export const send = mutation({
@@ -83,16 +85,24 @@ export const send = mutation({
     if (await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.mid)).unique())
       throw refuse('exists', 'A message with this id was already sent');
     const row = { mid: a.mid, from: me.pid, fromDevice: device.did, to: to.pid, kind: a.kind, text: a.text, replyTo: a.replyTo, sentAt: a.sentAt, sig: a.sig };
-    const place = await toThread(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
-    const box = await inboxCount(ctx, to.pid);
-    const rseq = box.n + 1;
-    if (box.row) await ctx.db.patch('inboxes', box.row._id, { n: rseq });
-    else await ctx.db.insert('inboxes', { pid: to.pid, n: rseq });
-    await ctx.db.insert('messages', { ...row, ...place, rseq });
+    await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind });
     return view(row);
   },
 });
+
+type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' };
+
+/** Files a message in its conversation and in its recipient's inbox (its place, rseq), so every laptop of theirs is
+ * sent it. Used by send and by the board's own lines (auth.joinTx). */
+export async function deliver(ctx: MutationCtx, row: Row, answers: { _id: Id<'messages'> } | null = null) {
+  const place = await toThread(ctx, row, answers);
+  const box = await inboxCount(ctx, row.to);
+  const rseq = box.n + 1;
+  if (box.row) await ctx.db.patch('inboxes', box.row._id, { n: rseq });
+  else await ctx.db.insert('inboxes', { pid: row.to, n: rseq });
+  await ctx.db.insert('messages', { ...row, ...place, rseq });
+}
 
 /** First non-empty line of a message, short, for the board's list. */
 const previewOf = (text: string) => {

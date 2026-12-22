@@ -36,7 +36,7 @@ import { homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
 export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
@@ -168,6 +168,8 @@ export class LineHub {
       sent_at: m.sent_at,
       verified: m.verified === true,
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
+      // A line the board wrote itself: the card says so, and offers nothing but Done.
+      ...(m.board_line ? { board_line: m.board_line } : {}),
     };
   }
 

@@ -58,16 +58,21 @@ export const waitText = did => ['TP-WAIT-1', did].join('\n');
 
 /**
  * A laptop vouches for the next laptop of its person (convex/lib.ts builds the same texts). The one-time key comes from
- * the invite's code, which only the two laptops see (the team's project keeps only sha256 of the code, and this is a
- * different hash of it), so the project can't make it, and so can't add a laptop to someone's name that teammates trust.
+ * a second secret in the invite line (tpv_…), never from the invite's code: the code goes to the team's project when
+ * the line is used, but this secret sits after the link, outside it, so neither the project nor its invite page ever
+ * sees it. So the project can't make the key, and can't add a laptop to someone's name that teammates trust.
  */
 export const vouchText = ({ pid, key, until }) => ['TP-VOUCH-1', pid, key, String(until)].join('\n');
 export const vouchedText = ({ did, publicKey, key }) => ['TP-VOUCH-2', did, publicKey, key].join('\n');
 // An Ed25519 private key as PKCS#8 DER is this header followed by its 32-byte seed (RFC 8410).
 const ED25519_PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
-/** The one-time key made from an invite's code: the same on the laptop that made the invite and the one that uses it. */
-export function vouchKeyFrom(inviteCode) {
-  const seed = createHash('sha256').update('TP-VOUCH-SEED-1\n' + inviteCode).digest();
+/** A laptop invite's second secret: 128 random bits, carried in the invite line after the link. */
+export const newVouchSecret = () => 'tpv_' + randomBytes(16).toString('hex');
+/** The one-time key made from a laptop invite's vouch secret: the same on the laptop that made the invite and the one
+ * that uses it. */
+export function vouchKeyFrom(vouchSecret) {
+  if (!/^tpv_[0-9a-f]{32}$/.test(String(vouchSecret))) throw new Error('Not a vouch secret');
+  const seed = createHash('sha256').update('TP-VOUCH-SEED-2\n' + vouchSecret).digest();
   const privateKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8, seed]), format: 'der', type: 'pkcs8' });
   return {
     publicKey: createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).toString('base64'),

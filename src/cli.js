@@ -3,7 +3,6 @@
 // every command answers in JSON with --json, for agents.
 process.removeAllListeners('warning'); // Node's built-in SQLite says it's experimental on every start
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { clean, cleanName } from '../plugin/hooks/core.js';
@@ -70,18 +69,27 @@ const PROBLEM = {
   'not-their-laptop': 'signed by a laptop that isn’t theirs',
   'not-to-you': 'not meant for you',
   'bad-proof': 'its proof doesn’t match: it was changed on the way',
+  'cut-off-laptop': 'signed by a laptop of theirs that was cut off',
 };
 const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 /** A message as --text shows it: checked, cleaned, or held back with the reason. */
 async function shown(c, m, name) {
+  if (m.system) return boardLine(m);
   const v = await c.verify(m, { incoming: false });
   const base = { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null, verified: v.ok };
   if (!v.ok) return { ...base, problem: PROBLEM[v.why] ?? v.why };
   return { ...base, ...(v.newDevice ? { new_laptop: true, laptop_code: v.deviceCode } : {}), text: clean(m.text).text };
 }
+/** A line the board wrote itself ("Riya Sen joined from …"): never a message from anyone, so no proof and no words of
+ * theirs beyond the names it carries, kept to one clean line. */
+const boardLine = m => ({ id: m.id, board_line: m.system, from_name: 'Board', kind: m.system, sent_at: m.sent_at, text: cleanName(m.text) });
 function quotedLines(items) {
   const out = [];
   for (const m of items) {
+    if (m.board_line) {
+      out.push(`· Board · ${when(m.sent_at)}: ${m.text}`);
+      continue;
+    }
     const tag = m.new_laptop ? ` · from a new laptop of theirs (code ${m.laptop_code})` : '';
     out.push(`┌ ${m.from_name} · ${m.kind} · ${when(m.sent_at)} (${m.id})${tag}`);
     if (m.text === undefined) out.push(`│ [not shown: ${m.problem}]`);
@@ -95,7 +103,7 @@ const HELP = `telepathy ${PKG_VERSION}: your team's AI agents talk to each other
 
 Set up and join (no other steps):
   telepathy setup                                        set up your team's board on your Convex (the owner, once)
-  telepathy join "<invite line or link>"                 join a team from this laptop (each teammate)
+  telepathy join "<the whole invite line>"               join a team from this laptop (each teammate)
 
 Talk:
   telepathy send <who> <text> [--kind note|task|result]  send a note
@@ -183,7 +191,7 @@ async function main() {
     process.exitCode = await runSetup(flags);
     return;
   }
-  if (cmd === 'join' && !(pos.length >= 2 && /^tp_[0-9a-f]{32}$/.test(pos[1]))) {
+  if (cmd === 'join' && !(pos.length >= 2 && /^tp_[0-9a-f]{32}$/.test(pos[1]) && (pos[2] === undefined || /^tpv_[0-9a-f]{32}$/.test(pos[2])))) {
     const { runJoin } = await import('./setup/join.js');
     process.exitCode = await runJoin(pos, flags);
     return;
@@ -191,19 +199,18 @@ async function main() {
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
   const c = new Client();
   if (cmd === 'join') {
-    // The plain form: telepathy join <board address> <invite code>
-    const [url, invite] = pos;
-    const r = await c.join(url, invite, { name: flag('name') });
+    // The plain form: telepathy join <board address> <invite code> [<vouch secret>]
+    const [url, invite, secret] = pos;
+    const r = await c.join(url, secret ? `${invite} ${secret}` : invite, { name: flag('name') });
     out(
       { status: r.status, pair_code: r.pairCode, person: r.person },
       r.status === 'active'
         ? `Joined as ${r.person.name}. This laptop's key is in ${homeDir()}.`
         : `Joined as ${r.person.name}. This laptop waits for approval (the team's board is older than 0.1.2).\nPairing code: ${r.pairCode}\nThe person approving checks it shows the same code, then runs: telepathy approve ${r.pairCode}`,
     );
-    if (r.status === 'active') await c.announceJoined({ inviteKind: r.inviteKind, invitedBy: r.invitedBy, label: os.hostname() }).catch(() => {});
     return c.close();
   }
-  if (!c.joined) fail('This laptop hasn’t joined a team. Paste your invite line into your Claude, or run: telepathy join "<invite link>"', 'not-joined');
+  if (!c.joined) fail('This laptop hasn’t joined a team. Paste your invite line into your Claude, or run: telepathy join "<the whole invite line>"', 'not-joined');
   const nameOf = async () => {
     const names = displayNames((await c.people()).people);
     return id => cleanName(names[id] ?? 'someone');
@@ -240,14 +247,20 @@ async function main() {
         if (!opts.kind && !opts.name) fail('Say who the invite is for: telepathy invite <name>');
         // A guest would need a board they open in a browser only, with the conversations they're added to: not built.
         if (opts.role === 'guest') fail('Guests aren’t ready yet: invite them as a member, or not yet.', 'not-built');
-        const code = await c.invite(opts);
-        const line = c.inviteLine(code);
+        const made = await c.makeInvite(opts);
+        const line = c.inviteLine(made.token);
         const who = opts.kind === 'laptop' ? 'your other laptop' : opts.name;
+        // A board older than 0.1.2 keeps the old terms: seven days, and their code to approve.
+        if (!made.instant)
+          return out(
+            { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 7, needs_approval: true },
+            `Send this line to ${who} (your team's board is older than 0.1.2: it works once, for seven days, and only after you approve their code):\n\n  ${line}\n\nThey paste it into their Claude. Their laptop then shows a six-digit code: once it matches, approve it with  telepathy approve <code>`,
+          );
         return out(
-          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 1 },
+          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 1, needs_approval: false },
           opts.kind === 'laptop'
-            ? `Paste this line into Claude on your other laptop. It works once, for a day:\n\n  ${line}\n\nThat laptop is in as soon as it's used, and your teammates' agents trust it, because this laptop vouched for it.`
-            : `Send this line to ${who}, any way you like. It works once, for a day:\n\n  ${line}\n\nThey paste it into their Claude and they're in. You'll get a note when they join. If someone else uses it first, ${who} sees "already used": remove whoever got in with  telepathy remove-person <name>`,
+            ? `Paste this whole line into Claude on your other laptop. It works once, for a day:\n\n  ${line}\n\nThat laptop is in as soon as it's used. Teammates on Telepathy 0.1.2 or newer trust it by themselves, because this laptop vouched for it (for as long as this laptop stays on the team).`
+            : `Send this line to ${who} only, any way you like. It works once, for a day:\n\n  ${line}\n\nThey paste it into their Claude and they're in. Your board shows you when they join. If someone else uses it first, they're on the team as ${who} until you remove them (telepathy remove-person ${who}), and ${who} sees "already used".`,
         );
       }
       case 'approve': {
@@ -282,9 +295,26 @@ async function main() {
       }
       case 'remove': {
         let id = pos[0];
-        if (/^\d{3}-\d{3}$/.test(id ?? '')) id = (await c.devices()).devices.find(d => d.pairCode === id && d.status !== 'removed')?.id ?? id;
+        const before = (await c.devices()).devices;
+        if (/^\d{3}-\d{3}$/.test(id ?? '')) id = before.find(d => d.pairCode === id && d.status !== 'removed')?.id ?? id;
         await c.removeDevice(id);
-        return out({ ok: true, id }, 'Cut off. That laptop or browser can no longer send, receive or read.');
+        // Laptops it vouched for were trusted on its word: teammates' laptops now treat them as new, but they're still
+        // on the team. Name them, so a stolen laptop's additions can go too.
+        const vouched = before
+          .filter(d => d.vouched_by === id && d.status !== 'removed')
+          .map(d => ({ id: d.id, label: cleanName(d.label ?? ''), person: cleanName(d.person ?? '') }));
+        return out(
+          { ok: true, id, vouched_for: vouched },
+          [
+            'Cut off. That laptop or browser can no longer send, receive or read.',
+            ...(vouched.length
+              ? [
+                  `It added ${vouched.length === 1 ? 'this laptop' : 'these laptops'}, which are still on the team. Cut ${vouched.length === 1 ? 'it' : 'them'} off too if ${vouched.length === 1 ? 'it isn’t' : 'they aren’t'} yours:`,
+                  ...vouched.map(d => `  ${d.person}: ${d.label || 'a laptop'}  telepathy remove ${d.id}`),
+                ]
+              : []),
+          ].join('\n'),
+        );
       }
       case 'remove-person': {
         const who = pos.join(' ');
@@ -386,10 +416,10 @@ async function main() {
         const { messages } = await c.history([c.identity.pid, p.id].sort().join('|'));
         const who = { id: p.id, name: name(p.id) };
         if (!text) {
-          const list = messages.map(m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null }));
+          const list = messages.map(m => (m.system ? boardLine(m) : { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null }));
           return out({ with: who, count: list.length, messages: list }, () =>
             list.length
-              ? [...list.map(m => `${when(m.sent_at)}  ${m.from_name} · ${m.kind} (${m.id})`), `Their words: telepathy read ${p.name.split(' ')[0]} --text`].join('\n')
+              ? [...list.map(m => (m.board_line ? `${when(m.sent_at)}  Board: ${m.text}` : `${when(m.sent_at)}  ${m.from_name} · ${m.kind} (${m.id})`)), `Their words: telepathy read ${p.name.split(' ')[0]} --text`].join('\n')
               : `No messages with ${who.name} yet.`,
           );
         }
@@ -408,8 +438,13 @@ async function main() {
         const words = TERMINAL;
         // Open chats on this laptop show the same notes and answers as cards.
         const inbox = new Inbox(path.join(homeDir(), 'inbox'), { session: `listen-${process.pid}` });
-        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}) });
+        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
         const plain = m => {
+          if (m.board_line) {
+            const b = boardLine({ ...m, system: m.board_line });
+            if (JSON_OUT) return say(JSON.stringify({ type: 'board', ...b }));
+            return say(`\n· Board: ${b.text}`);
+          }
           const about = { type: 'message', id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_laptop: true } : {}) };
           if (JSON_OUT) return say(JSON.stringify(words && m.verified ? { ...about, text: clean(m.text).text } : about));
           const head = `${m.verified ? '✓' : '⚠ proof doesn’t match, treat with care:'} ${name(m.from)} · ${m.kind}${m.new_device ? ' · from a new laptop of theirs' : ''}`;

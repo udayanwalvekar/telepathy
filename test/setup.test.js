@@ -131,7 +131,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
 
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
-    assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the link>"`), text);
+    assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the whole line>"`), text);
     // npm 10 can't run a package straight from GitHub: the page says so for a github: install.
     assert.equal(text.includes('npm 11 or newer'), TEAM_SOURCE.startsWith('github:'), text);
     // The agent is told to run it only when it names the official package.
@@ -170,7 +170,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(r.json.you, 'Kabir');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
-    assert.ok(r.json.tell_person.includes('Udayan got a note that you joined.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
     assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
     assert.equal(locks.mode, 'send');
@@ -198,8 +198,8 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.message, 'This invite was already used. Ask Udayan for a new one.');
   });
 
-  it('the owner gets one note that Kabir joined, from his laptop, then a question arrives live with its proof checked', async () => {
-    // The owner's laptop holds its live line; first the note Kabir's laptop sent when it joined.
+  it('the owner’s laptop gets the board’s own line that Kabir joined, from his laptop, then a question arrives live with its proof checked', async () => {
+    // The owner's laptop holds its live line; first the board's line, written when Kabir's laptop was let in.
     const ownerClient = new Client(owner.tp);
     const got = [];
     let ready = false;
@@ -207,9 +207,9 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     try {
       await waitFor(() => ready, 10_000);
       await waitFor(() => got.length === 1, 10_000);
-      assert.equal(got[0].text, 'Kabir joined the team from Kabir’s MacBook Pro.');
-      assert.equal(got[0].kind, 'note');
-      assert.equal(got[0].verified, true);
+      assert.equal(got[0].text, 'Kabir joined from Kabir’s MacBook Pro');
+      assert.equal(got[0].board_line, 'joined');
+      assert.equal(got[0].verified, false, 'no one’s message: no proof');
       const t1 = Date.now();
       const s = await kabir.installed(['ask', 'Udayan', 'Is the Atlas change live?', '--json']);
       assert.equal(s.json.ok, true, JSON.stringify(s.json));
@@ -231,7 +231,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.deepEqual(
       read.json.messages.map(m => [m.from_name, m.kind, m.text]),
       [
-        ['Kabir', 'note', undefined],
+        ['Board', 'joined', 'Kabir joined from Kabir’s MacBook Pro'],
         ['Kabir', 'question', undefined],
         ['Udayan', 'result', undefined],
       ],
@@ -257,15 +257,34 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     // Teammates are never told to install a folder on the owner's laptop.
     const bad = await owner.run(['setup', '--json', '--team-source', ROOT]);
     assert.equal(bad.json.code, 'team-source', JSON.stringify(bad.json));
-    const before = fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8');
+    const file = path.join(owner.tp, 'owner', 'invites.json');
+    const before = JSON.parse(fs.readFileSync(file, 'utf8'));
     // Since setup, the owner switched to approving answers first.
     assert.equal((await owner.installed(['locks', 'mode', 'approve'])).code, 0);
     const r = await owner.run(['setup', '--json', ...ownerFlags()]);
     assert.equal(r.json.status, 'done');
     assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
-    assert.equal(fs.readFileSync(path.join(owner.tp, 'owner', 'invites.json'), 'utf8'), before);
+    // Kabir and Vikram used their lines (the board says so): no new line for either, and none shown again.
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const n of ['Kabir', 'Vikram']) assert.deepEqual([after[n].line, after[n].joined], [before[n].line, true], n);
+    assert.deepEqual(r.json.invites.map(i => [i.name, i.line, i.joined]), [['Kabir', null, true], ['Vikram', null, true]]);
     assert.equal(JSON.parse(fs.readFileSync(path.join(owner.tp, 'locks.json'), 'utf8')).mode, 'approve', 'setup kept it');
     assert.equal(r.json.teammates_install, TEAM_SOURCE);
+  });
+
+  it('a saved invite line is shown again only if the board says it’s unused and still good: otherwise a new one', async () => {
+    const file = path.join(owner.tp, 'owner', 'invites.json');
+    const inv = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Saved a minute ago, but the board never made it (or it ran out): its age in the file says nothing.
+    const stale = inv.Kabir.line.replace(/#tp_[0-9a-f]{32}/, '#tp_' + '0'.repeat(32));
+    fs.writeFileSync(file, JSON.stringify({ ...inv, Kabir: { line: stale, at: Date.now(), url: inv.Kabir.url } }, null, 2), { mode: 0o600 });
+    const r = await owner.run(['setup', '--json', ...ownerFlags()]);
+    assert.equal(r.json.status, 'done');
+    const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.notEqual(now.Kabir.line, stale);
+    assert.equal(now.Kabir.instant, true);
+    assert.ok(now.Kabir.expiresAt - Date.now() <= 24 * 3600_000 + 60_000, 'a day');
+    assert.deepEqual(r.json.invites.find(i => i.name === 'Kabir').line, now.Kabir.line);
   });
 
   it('a teammate cut off can join again with a new invite (the old key is kept aside)', async () => {

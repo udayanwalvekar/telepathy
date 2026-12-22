@@ -100,8 +100,9 @@ function ended(kind) {
   );
 }
 
-/** A one-time link from the person's laptop: this browser makes its own key, uses the link, and opens the board. */
-async function welcome(token) {
+/** A one-time link from the person's laptop: this browser makes its own key, uses the link, and opens the board. An
+ * earlier key this browser had is signed out once the new one is in (it may have been someone else's board). */
+async function welcome(token, oldKey = null) {
   gate(h('div.waiting', { role: 'status' }, h('span.dot'), h('span', { text: 'Opening your board…' })));
   try {
     const key = await newBrowserKey();
@@ -110,6 +111,12 @@ async function welcome(token) {
     sessionStorage.removeItem('tp-token');
     await saveKey({ ...key, did: out.did });
     await s.signIn();
+    if (oldKey && oldKey.did !== out.did) {
+      const old = new BoardSession(convex, oldKey, { onEnd: () => {} });
+      Promise.race([old.signIn().then(() => old.signOut()), new Promise(r => setTimeout(r, 5000))])
+        .catch(() => {})
+        .finally(() => old.close());
+    }
     return startBoard(s);
   } catch (e) {
     if (e.code === 'bad-link') {
@@ -690,7 +697,7 @@ function renderConvo() {
       prev = null;
     }
     kids.push(bubble(o, m, prev, mineRow, { before: list[i - 1], after: list[i + 1] }));
-    prev = m;
+    prev = m.system ? null : m;
   });
   fill(el, ...kids);
   if (o.stick || (o.atBottom && !o.prepend)) {
@@ -708,6 +715,8 @@ const KIND = { question: 'Question', task: 'Task', result: 'Result' };
 const FOLD_CHARS = 700;
 const FOLD_LINES = 9;
 function bubble(o, m, prev, mineRow, near) {
+  // A line the board wrote itself ("Riya Sen joined from …"): centred, quiet, no one's message.
+  if (m.system) return h('div.sys', { 'data-id': m.id }, h('span', { text: m.text }), h('span.when', { text: ` · ${clock(m.sent_at)}` }));
   // Yours on the right. In someone else's conversation (the owner reading), both people sit on the left, named.
   const right = mineRow && m.from === S.me.id;
   const cont = prev && prev.from === m.from && m.sent_at - prev.sent_at < 5 * 60_000;
@@ -780,6 +789,9 @@ async function boot() {
   } catch {
     key = null;
   }
+  // A link from the person's laptop comes first, whatever this browser had: it signs in as the link's owner and is
+  // spent, and this browser's earlier place on the board is signed out once the new one is in.
+  if (token) return welcome(token, key?.did ? key : null);
   if (key?.did) {
     const s = new BoardSession(convex, key, { onEnd });
     const st = await firstApproval(s);
@@ -794,9 +806,8 @@ async function boot() {
     }
     // Cut off, or left waiting from before links opened the board by themselves: this browser starts over.
     await dropKey();
-    if (!token) return ended(st.status === 'cut-off' ? 'cut-off' : 'none');
+    return ended(st.status === 'cut-off' ? 'cut-off' : 'none');
   }
-  if (token) return welcome(token);
   ended('none');
 }
 // A new link pasted into a tab that's already open on the board starts over with it.

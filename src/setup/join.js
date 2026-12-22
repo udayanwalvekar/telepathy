@@ -8,7 +8,8 @@
 //      themselves or wait for them. Saved as their locks (~/.telepathy/locks.json, mode 600).
 //   5. Installs the `telepathy` command, the Claude Code add-on and the Telepathy skills (Claude and Codex): the copy
 //      that's running, or what they passed with --source. Never what the team's board names.
-//   6. Tells whoever invited them, in a note, that they joined (another laptop of theirs: a note to themselves).
+//   6. Says that whoever invited them sees they joined: the board writes that line itself, with the admission (another
+//      laptop of theirs: their other laptops see it).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,11 +40,13 @@ export function okAddress(url) {
   }
 }
 
-/** The invite link inside whatever was pasted: the whole line, the link, or the link in quotes. */
+/** The invite link inside whatever was pasted: the whole line, the link, or the link in quotes. Another laptop's line
+ * also carries its vouch secret (tpv_…) after the link: kept here, never sent to the team. */
 export function parseInvite(text) {
   const m = /(https?:\/\/[^\s"'<>]+?)\/join\/?#(tp_[0-9a-f]{32})/.exec(String(text ?? ''));
   if (!m || !okAddress(m[1])) return null;
-  return { site: m[1].replace(/\/+$/, ''), code: m[2], link: `${m[1].replace(/\/+$/, '')}/join#${m[2]}` };
+  const secret = /(?:^|[\s"'(])(tpv_[0-9a-f]{32})(?=$|[\s"').,])/.exec(String(text ?? ''))?.[1] ?? null;
+  return { site: m[1].replace(/\/+$/, ''), code: m[2], secret, link: `${m[1].replace(/\/+$/, '')}/join#${m[2]}` };
 }
 
 /** Asks the team's project where it is (its invite page answers JSON to Telepathy). */
@@ -71,7 +74,7 @@ export async function runJoin(words, flags) {
   const home = homeDir();
   // How to run it again: the same npx line (on a first run the `telepathy` command isn't installed yet).
   const spec = loadState(home, STATE).source || joinSource(flags.source);
-  const command = npxLine(spec, `join "<the invite link>"${flags.json ? ' --json' : ''}`);
+  const command = npxLine(spec, `join "<the whole invite line>"${flags.json ? ' --json' : ''}`);
   try {
     return finish(ui, null, await join(words, flags, ui, home), {});
   } catch (e) {
@@ -122,7 +125,7 @@ async function join(words, flags, ui, home) {
         ui.skip(`Your team runs Telepathy ${info.version}; this is ${VERSION}.`);
       const s = ui.step('Joining the team');
       const label = laptopName();
-      const out = await client.join(info.cloud, inv.code, { label, site: info.site || inv.site });
+      const out = await client.join(info.cloud, inv.secret ? `${inv.code} ${inv.secret}` : inv.code, { label, site: info.site || inv.site });
       Object.assign(st, {
         site: info.site || inv.site,
         code: inv.code,
@@ -131,6 +134,8 @@ async function join(words, flags, ui, home) {
         label,
         inviteKind: out.inviteKind,
         invitedBy: out.invitedBy,
+        told: out.told,
+        vouched: out.vouched,
         joinedAt: Date.now(),
       });
       save();
@@ -260,22 +265,18 @@ async function join(words, flags, ui, home) {
         status === 'cut-off' ? 'This laptop was cut off from the team.' : `This laptop can’t sign in (${status}).`,
       );
     const me = await client.me();
-    // ---------- 6. Tell whoever invited them ----------
-    let told = st.announced ?? null;
-    if (!st.announced) {
-      try {
-        if (await client.announceJoined({ inviteKind: st.inviteKind, invitedBy: st.invitedBy, label: st.label ?? laptopName() }))
-          told = st.inviteKind === 'laptop' ? 'you' : (st.invitedBy?.name ?? null);
-      } catch {
-        // Their rules may not let a new member write first: they're in all the same.
-      }
-      st.announced = told ?? false;
-    }
+    // ---------- 6. Whoever invited them sees it: the board wrote that line itself, when it let this laptop in ----------
     st.done = Date.now();
     save();
     ui.line('');
     ui.line(`${ui.mark()}  ${ui.bold(`You’re in, ${me.person.name}`)}`);
-    const said = told === 'you' ? 'Your other laptops got a note that this one joined.' : told ? `${told} got a note that you joined.` : null;
+    const said = !st.told
+      ? null
+      : st.inviteKind === 'laptop'
+        ? 'Your other laptops see that this one joined.'
+        : st.invitedBy?.name
+          ? `${st.invitedBy.name} sees that you joined, on their board.`
+          : null;
     if (said) ui.para(said, { lead: '  ', indent: '  ', style: ui.dim });
     const next = nextSteps(st.installed);
     for (const n of next) ui.para(n, { lead: '  ', indent: '  ', style: ui.dim });

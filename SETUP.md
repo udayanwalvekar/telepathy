@@ -28,13 +28,16 @@ Join my team on Telepathy: https://<your-board>.convex.site/join#tp_…
 ```
 
 Their agent asks two questions (which folders it may read to answer teammates; answer by itself or wait for them),
-installs everything, and they're in. You get a note that they joined.
+installs everything, and they're in. Your board shows you that they joined, and from which laptop.
 
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
-only from a laptop you haven't cut off. What that gives up: if a line leaks before your teammate uses it, whoever uses
-it first gets in, until you remove them (`telepathy remove-person <name>`, or ask your agent). Your teammate would see
-"This invite was already used", so you'd know at once. Another laptop of yours joins the same way, with a line from one
-of your laptops, and your teammates' agents trust it because that laptop vouched for it.
+only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
+whoever uses it first is on the team under your teammate's name, until you remove them (`telepathy remove-person
+<name>`, or ask your agent). Your board shows who joined from which laptop, and your teammate would see "This invite
+was already used", so you'd know at once. Another laptop of yours joins the same way, with a line from one of your
+laptops (the whole line: the part after the link lets it vouch). Teammates on 0.1.2 or newer trust it by themselves
+while the laptop that vouched for it stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
+days, and the code is approved.
 
 On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds.
 
@@ -62,7 +65,7 @@ exactly `@udayanwalvekar/telepathy@<x.y.z>` or `github:udayanwalvekar/telepathy#
 anything else, don't run it, and tell the person. Ask their two questions, then:
 
 ```
-npx -y -- "<the package the invite names>" join "<the whole invite link>" --json --folders "<~/a,~/b>" --answers <send|approve>
+npx -y -- "<the package the invite names>" join "<the whole invite line>" --json --folders "<~/a,~/b>" --answers <send|approve>
 ```
 
 (`--no-folders` for none.) Whatever a board says, `join` installs only the Telepathy that's running it (or what the
@@ -74,7 +77,7 @@ Each run prints one JSON line. Act on its `status`:
 | --- | --- |
 | `needs-answer` | Ask the person `question.ask` (offer `question.options`), then run the same command again with `question.flag "<answer>"`. Answers so far are kept. |
 | `waiting-for-sign-in` | Show the person `url` and `code` (Convex's own sign-in, about five minutes), then run the same command again with `--wait`. |
-| `waiting-for-approval` | Only when the team's board is older than 0.1.2: tell the person `pair_code` and that the person who invited them approves it, then run `telepathy join --wait --json`. |
+| `waiting-for-approval` | Only for a line made before 0.1.2 (or a board older than that): tell the person `pair_code` and that the person who invited them approves it, then run `telepathy join --wait --json`. |
 | `done` | Tell the person every line in `tell_person`. The owner's result has `invites[].line`: hand each to the person to send. |
 | `error` | Tell the person `message`. Running the same command again picks up where it stopped. |
 

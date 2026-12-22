@@ -585,11 +585,11 @@ function chat(home, session, backend, answerer) {
 }
 
 describe('step 3: what the person sees in their Claude chat', NEEDS_CLAUDE, () => {
-  it('the add-on draws "Answered Kabir for you" (Read, Reply, Done) and a draft (Send, Edit, Don’t send), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
+  it('the add-on draws "Answered Kabir for you" (Read, Reply, Done), a draft (Send, Edit, Don’t send) and the board’s own lines (Done only), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
     // Claude Code refuses to run a folder's own tests from inside it, so it runs from the temp folder.
     const r = spawnSync('claude', ['plugin', 'test', path.join(ROOT, 'plugin')], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 120_000 });
     const out = `${r.stdout}${r.stderr}`;
-    assert.match(out, /9 pass/, out);
+    assert.match(out, /10 pass/, out);
     assert.match(out, /0 fail/, out);
   });
 });

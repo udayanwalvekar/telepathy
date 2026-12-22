@@ -221,6 +221,8 @@ const messageView = (m: Message) => ({
   open: m.open === true,
   answered_at: m.answeredAt ?? null,
   answered_by: m.answeredBy ?? null,
+  // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
+  ...(m.system ? { system: m.system } : {}),
 });
 
 /** My conversations (or, for the owner, everyone's), newest first, within a window of lastAt. */

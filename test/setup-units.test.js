@@ -22,8 +22,19 @@ describe('setup and join, part by part', () => {
       assert.deepEqual(parseInvite(pasted), {
         site: 'https://happy-otter-123.convex.site',
         code: 'tp_0123456789abcdef0123456789abcdef',
+        secret: null,
         link,
       });
+    // Another laptop's line carries its vouch secret after the link, outside it: found here, never part of the link.
+    const secret = 'tpv_fedcba9876543210fedcba9876543210';
+    for (const pasted of [`Join my team on Telepathy: ${link} ${secret}`, `"${link} ${secret}"`, `${link}\n${secret}`])
+      assert.deepEqual(parseInvite(pasted), {
+        site: 'https://happy-otter-123.convex.site',
+        code: 'tp_0123456789abcdef0123456789abcdef',
+        secret,
+        link,
+      });
+    assert.equal(parseInvite(`${link}#${secret}`).secret, null, 'never read from inside the link');
     assert.equal(parseInvite('https://happy-otter-123.convex.site/join'), null, 'no code, no invite');
     assert.equal(parseInvite('https://x.convex.site/join#tp_short'), null);
   });
