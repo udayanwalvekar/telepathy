@@ -9,10 +9,16 @@
 #                                                window, after "Touch ID now" is printed here, that reads: telepathy-release
 #                                                is trying to sign Telepathy <x.y.z>, commit <...>, package <...>
 #                                                Touch it only if those match what's printed here
+#   scripts/release.sh <x.y.z> --notes "..." --new-key
+#                                                the same, when release-key.pem was changed on purpose. Without --new-key a
+#                                                release stops unless that file is the last release's, byte for byte.
+#                                                Every key laptops will trust is printed before Touch ID is asked for
 #   scripts/release.sh <x.y.z> --dry-run --test-key <dir> --out <dir>
 #                                                all of it but GitHub, from this folder as it is, with a throwaway key
-#                                                (made in <dir> if it isn't there; no Touch ID). <out> gets the files the
-#                                                way GitHub serves them
+#                                                (an ordinary one, made in <dir> if it isn't there; no Touch ID).
+#                                                <out> gets the files the way GitHub serves them.
+#                                                TELEPATHY_REAL_ENCLAVE=1 makes and uses a throwaway key in this Mac's
+#                                                Secure Enclave instead
 #
 # The version is raised in a pull request like any other change (package.json, package-lock.json, plugin.json,
 # convex/version.ts); this only checks that they agree. Nothing is published until the package has installed and
@@ -28,8 +34,13 @@ as_maker() { GH_TOKEN=$(gh auth token --user udayanwalvekar) gh "$@"; }
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/telepathy-release.XXXXXX")
 trap 'rm -rf "$W"' EXIT
+DRY='' # only --dry-run sets it: never something left in the shell
 # Its name is what macOS shows in the Touch ID window.
-signer() { [ -x "$W/telepathy-release" ] || swiftc -O scripts/release-key.swift -o "$W/telepathy-release"; "$W/telepathy-release" "$@"; }
+signer() {
+  if [ -n "$DRY" ] && [ "${TELEPATHY_REAL_ENCLAVE:-}" != 1 ]; then step stand-in "$@"; return; fi
+  [ -x "$W/telepathy-release" ] || swiftc -O scripts/release-key.swift -o "$W/telepathy-release"
+  "$W/telepathy-release" "$@"
+}
 
 if [ "${1:-}" = key ]; then
   [ $# -eq 1 ] || fail "usage: scripts/release.sh key"
@@ -42,10 +53,11 @@ fi
 
 V=${1:-}; [ $# -gt 0 ] && shift
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'usage: scripts/release.sh key | <x.y.z> --notes "what changed" | <x.y.z> --dry-run --test-key <dir> --out <dir>'
-NOTES='' DRY='' TESTKEY='' OUT=''
+NOTES='' TESTKEY='' OUT='' KEYS=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
+    --new-key) KEYS=new; shift ;;
     --notes) NOTES=${2:-}; shift $(($# > 1 ? 2 : 1)) ;;
     --test-key) TESTKEY=${2:-}; shift $(($# > 1 ? 2 : 1)) ;;
     --out) OUT=${2:-}; shift $(($# > 1 ? 2 : 1)) ;;
@@ -62,10 +74,13 @@ if [ -n "$DRY" ]; then
   [ -e "$KEYDIR/test" ] || fail "$KEYDIR holds a real key; a dry run signs only with a throwaway one"
   git ls-files -z -co --exclude-standard | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | tar --null -T - -cf - | tar -xf - -C "$SRC"
   cp "$KEYDIR/public.pem" "$SRC/release-key.pem"
+  KEYS=${KEYS:-first}
 else
+  unset TELEPATHY_RELEASES # only GitHub's own releases count here
   [ -z "$TESTKEY$OUT" ] || fail "--test-key and --out go with --dry-run"
   [ -n "$NOTES" ] || fail 'say what changed: --notes "..."'
   [ -e "$KEYDIR/release.key" ] || fail "the release key isn't on this Mac ($KEYDIR)"
+  [ ! -e "$KEYDIR/test" ] || fail "$KEYDIR holds a throwaway key, not the release key"
   [ -z "$(git status --porcelain)" ] || fail "commit everything first"
   [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || fail "release from main"
   git fetch -q origin main
@@ -75,10 +90,12 @@ else
   [ -z "$BAD" ] || fail "GitHub's checks on this commit aren't green: $BAD"
   LATEST=$(as_maker api "repos/$REPO/releases?per_page=100" --jq '[.[] | select(.draft | not) | .tag_name] | join(" ")')
   for t in $LATEST; do step newer "$V" "${t#v}"; done
+  [ -n "$LATEST" ] || KEYS=${KEYS:-first}
   # Only what's in the commit, never loose files in this folder.
   git archive "$COMMIT" | tar -xf - -C "$SRC"
 fi
 
+step keys "$SRC" "$KEYDIR" $KEYS
 echo "Building Telepathy ${V}..."
 SHA=$(step build "$SRC" "$W/out" "$V" "$COMMIT")
 echo "Trying it: installing the package and starting it in a throwaway folder..."

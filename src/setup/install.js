@@ -96,14 +96,15 @@ export const writeMarker = (home, marker, dir = appDir(home)) => fs.writeFileSyn
 
 /**
  * Installs Telepathy into ~/.telepathy/app at exactly this source, unless that version is already there. A laptop that
- * has updated itself past the copy running this (an old setup line pasted again) keeps the newer one.
+ * updated itself past the copy running this, since it looked (stopIfOlder in older.js), keeps the newer one; `older`:
+ * the person asked to go back.
  */
-export function installApp(home, spec, { log } = {}) {
+export function installApp(home, spec, { log, older = false } = {}) {
   const root = installedRoot(home);
   const have = readJson(path.join(root, 'package.json'));
   const marker = readMarker(home);
   if (have?.version && marker?.spec === spec && marker.version === have.version) return { root, changed: false };
-  if (isOfficial(spec) && isOfficial(marker?.spec) && newer(have?.version, VERSION)) return { root, changed: false };
+  if (!older && isOfficial(spec) && isOfficial(marker?.spec) && newer(have?.version, VERSION)) return { root, changed: false };
   fs.mkdirSync(appDir(home), { recursive: true, mode: 0o700 });
   if (!fs.existsSync(path.join(appDir(home), 'package.json')))
     fs.writeFileSync(

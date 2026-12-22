@@ -5,17 +5,24 @@
 //   - a teammate's laptop never tries to deploy
 //   - the board can't be reached (or its key can't be read): the laptop is updated anyway, `telepathy updates` says so,
 //     and the helper tries again later, under the update lock; the key is in no log and no state file
-//   - setup run again from an older copy puts back neither older functions nor an older app
-//   - a laptop on the real 0.1.2 or 0.1.1, its real helper running with a chat on it, moves with the one command
+//   - setup or join from an older copy stops before it changes anything, unless it's told to go back; a board that's newer
+//     than the laptop, or can't say what it runs, is left as it is
+//   - a laptop on the real 0.1.1, 0.1.2 or 0.1.7, its real helper running with a chat on it, moves with the one command;
+//     its old setup line, pasted again after that, changes nothing
+// The boards answer as Convex's cloud does: what goes wrong there reaches a laptop as "Server Error", with no reason.
 import { after, afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { takeLockFile } from '../src/proc.js';
 import { ping, stopDaemon } from '../src/relay.js';
+import { deploySaved } from '../src/setup/board.js';
+import { newer } from '../src/releases.js';
+import { boardVersion, savedTarget } from '../src/setup/convex.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
 import { waitFor } from './convex-helpers.js';
 import { OFFICIAL, releaseSource } from './release-source.js';
@@ -23,9 +30,10 @@ import { NPM_CACHE, ROOT, allFiles, person } from './sandbox.js';
 
 const N = '0.1.3';
 const NEXT = '0.1.4';
+const AFTER = '0.1.9'; // newer than every real version here
 const REPO = 'github:udayanwalvekar/telepathy#';
 const SPEC_N = REPO + 'a11ce'.padEnd(40, '1'); // where version N came from; the release under test is OFFICIAL
-const OLD = { '0.1.2': 'ca3599d', '0.1.1': '5acf0d3a1954ce4e035e02d9139dd94f90174c2f' };
+const OLD = { '0.1.2': 'ca3599d', '0.1.1': '5acf0d3a1954ce4e035e02d9139dd94f90174c2f', '0.1.7': '1d9c802' }; // 0.1.7: the last one that can't update itself
 const have = c => spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${c}^{commit}`]).status === 0;
 const skip = !backendBinary() && 'no Convex backend binary cached';
 
@@ -72,7 +80,7 @@ const keep = p => {
   return p;
 };
 async function backend(opts) {
-  const b = await freshBackend(opts);
+  const b = await freshBackend({ production: true, ...opts });
   cleanups.push(() => b.stop());
   return b;
 }
@@ -347,7 +355,7 @@ describe('the team’s board moves with the owner’s laptop', { skip }, () => {
     assert.equal((await owner.installed(['updates', '--json'])).json.updates, 'on');
   });
 
-  it('setup run again from an older copy puts back neither older functions nor an older app', async () => {
+  it('an older copy’s setup or join stops before it changes anything; with --allow-older it goes back, board and all', async () => {
     const src = await source();
     const b = await backend();
     const owner = await ownerOn(src, b);
@@ -356,23 +364,100 @@ describe('the team’s board moves with the owner’s laptop', { skip }, () => {
     fs.cpSync(path.join(owner.tp, 'app', 'node_modules', '@udayanwalvekar', 'telepathy'), npx, { recursive: true, verbatimSymlinks: true });
     src.publish(NEXT);
     assert.equal((await owner.installed(['update', '--json'])).json?.board, 'updated');
-    const older = args => owner.run(['--no-warnings', path.join(npx, 'src', 'cli.js'), 'setup', '--json', '--no-board', ...args], { bin: process.execPath });
-    for (const args of [[], ['--source', SPEC_N]]) {
-      const r = await older(args);
-      assert.equal(r.json?.status, 'done', r.stdout + r.stderr);
-      assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
-      assert.equal(versionOf(owner), NEXT, `the app stays (${args.join(' ') || 'no flags'})`);
+    const older = args => owner.run(['--no-warnings', path.join(npx, 'src', 'cli.js'), ...args], { bin: process.execPath });
+    const files = () => ['setup.json', 'identity.json', 'locks.json', 'bin/telepathy', 'app/telepathy-source.json'].map(f => fs.readFileSync(path.join(owner.tp, f), 'utf8'));
+    const was = files();
+    for (const args of [['setup'], ['setup', '--source', npx], ['join'], ['join', '--source', npx]]) {
+      const r = await older([...args, '--json']);
+      assert.deepEqual([r.code, r.json?.code], [1, 'older'], `${args}: ${r.stdout}${r.stderr}`);
+      assert.match(r.json.message, new RegExp(`This laptop has Telepathy ${NEXT}, and this line is for ${N}, which is older\\. Nothing was changed\\. To do the same with ${NEXT}, run: telepathy ${args[0]} --json`));
+      assert.match(r.json.message, args[0] === 'setup' ? /It puts 0\.1\.3 on this laptop and on the team’s board/ : /It puts 0\.1\.3 on this laptop, and/);
+      assert.deepEqual(files(), was, String(args));
+      assert.equal(versionOf(owner), NEXT);
       const info = await joinInfo(b);
-      assert.deepEqual([info.version, info.install], [NEXT, OFFICIAL], `the board stays (${args.join(' ') || 'no flags'})`);
-      assert.equal(setupOf(owner).done.deployedVersion, NEXT);
+      assert.deepEqual([info.version, info.install], [NEXT, OFFICIAL]);
     }
-    // And the laptop still updates itself after it.
-    assert.equal((await owner.installed(['updates', '--json'])).json.updates, 'on');
-    // The newest copy's own setup, run again, changes nothing either.
+    // What it tells them to run instead works, and changes nothing either; the laptop still updates itself.
     const again = await owner.installed(['setup', '--json', '--no-board']);
     assert.equal(again.json?.status, 'done', again.stdout + again.stderr);
     assert.doesNotMatch(again.stderr, /Putting Telepathy on your Convex project/);
     assert.equal(versionOf(owner), NEXT);
+    assert.equal((await owner.installed(['updates', '--json'])).json.updates, 'on');
+    // On purpose.
+    const r = await older(['setup', '--json', '--no-board', '--allow-older', '--source', npx]);
+    assert.equal(r.json?.status, 'done', r.stdout + r.stderr);
+    assert.equal(versionOf(owner), N);
+    assert.equal((await joinInfo(b)).version, N);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(owner.tp, 'setup.json'), 'utf8')).convex.url, b.url, 'where any older version looks for its board');
+    assert.equal((await owner.installed(['whoami', '--json'])).json.person.name, 'Udayan');
+  });
+
+  it('a board that’s newer than the owner’s laptop is left as it is by setup, which says so; --allow-older moves it', async () => {
+    const src = await source();
+    const b = await backend();
+    const owner = await ownerOn(src, b);
+    // Another Mac of the owner's moved the board on.
+    const mac2 = laptop(src, 'mac');
+    for (const f of ['setup.json', 'identity.json', 'owner']) fs.cpSync(path.join(owner.tp, f), path.join(mac2.tp, f), { recursive: true });
+    src.publish(NEXT);
+    assert.equal((await mac2.installed(['update', '--json'])).json?.board, 'updated');
+    const r = await owner.installed(['setup', '--json', '--no-board']);
+    assert.equal(r.json?.status, 'done', r.stdout + r.stderr);
+    assert.match(r.json.tell_person[0], /^The team’s board runs Telepathy 0\.1\.4, newer than this 0\.1\.3, so it was left as it is\. .*--allow-older/);
+    const info = await joinInfo(b);
+    assert.deepEqual([info.version, info.install], [NEXT, OFFICIAL]);
+    const back = await owner.installed(['setup', '--json', '--no-board', '--allow-older']);
+    assert.equal(back.json?.status, 'done', back.stdout + back.stderr);
+    assert.equal((await joinInfo(b)).version, N);
+  });
+
+  it('a board that can’t say which version it runs gets nothing put on it', async () => {
+    const answers = {}; // what this made-up board and its page answer: a status and a body, or nothing at all
+    const server = kind =>
+      new Promise(resolve => {
+        const s = http.createServer((req, res) => {
+          const a = answers[kind];
+          if (a) res.writeHead(a[0], { 'content-type': 'application/json' }).end(JSON.stringify(a[1]));
+        });
+        cleanups.push(async () => {
+          s.closeAllConnections();
+          await new Promise(r => s.close(r));
+        });
+        s.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${s.address().port}`));
+      });
+    const target = { kind: 'self-hosted', url: await server('board'), site: await server('page'), adminKey: 'made-up|00' };
+    const ask = known => boardVersion(target, { known, ms: 700 });
+    const cant = { code: 'board-version' };
+    const hidden = [200, { status: 'error', errorMessage: '[Request ID: 00] Server Error' }];
+    for (const [board, page] of [[hidden, [500, {}]], [hidden, null], [null, null], [[503, {}], [502, {}]], [hidden, [200, { hello: 1 }]]]) {
+      Object.assign(answers, { board, page });
+      await assert.rejects(ask(false), cant, JSON.stringify([board, page]));
+    }
+    Object.assign(answers, { board: hidden, page: [404, {}] });
+    assert.equal(await ask(false), null, 'an empty deployment');
+    await assert.rejects(ask(true), cant, 'never "empty" where a board was put');
+    Object.assign(answers, { board: [503, {}], page: [200, { telepathy: 1, version: '9.9.9' }] });
+    assert.equal(await ask(true), '9.9.9', 'its page can say it too');
+
+    // An update's own move of the board: tried again later, and the Convex command never runs.
+    Object.assign(answers, { board: hidden, page: [500, {}] });
+    const p = keep(person('unsure'));
+    fs.mkdirSync(path.join(p.tp, 'owner'), { recursive: true });
+    fs.writeFileSync(path.join(p.tp, 'owner', 'admin-key'), target.adminKey);
+    fs.writeFileSync(path.join(p.tp, 'setup.json'), JSON.stringify({ convex: target, done: { at: 1, deployedTo: target.url, deployedVersion: '0.0.1' } }));
+    const ran = path.join(p.root, 'convex-ran');
+    const fake = path.join(p.root, 'convex.mjs');
+    fs.writeFileSync(fake, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(ran)}, '');`);
+    const was = process.env.TELEPATHY_CONVEX_BIN;
+    process.env.TELEPATHY_CONVEX_BIN = fake;
+    try {
+      await assert.rejects(deploySaved(p.tp, { version: '0.0.2', spec: OFFICIAL }), cant);
+    } finally {
+      if (was === undefined) delete process.env.TELEPATHY_CONVEX_BIN;
+      else process.env.TELEPATHY_CONVEX_BIN = was;
+    }
+    assert.ok(!fs.existsSync(ran));
+    assert.equal(setupOf(p).done.deployedVersion, '0.0.1');
   });
 });
 
@@ -405,8 +490,7 @@ describe('a laptop from before self-updates moves with one command', { skip }, (
   for (const [old, commit] of Object.entries(OLD))
     it(`the real ${old}, its own helper running with a chat on it: the app, the helper and the owner’s board all move`, { skip: !have(commit) && `no ${old} in this copy’s history` }, async () => {
       const src = await source();
-      // Errors come back as "Server Error", as from a team's real board: a laptop can't read there what an older one
-      // lacks. (Inviting on a board older than 0.1.2 needs src/board-version.js for that: it asks the board's version.)
+      // (Inviting on a board older than 0.1.2 that hides its errors needs src/board-version.js: it asks the version.)
       const b = await backend({ production: old !== '0.1.1' || fs.existsSync(path.join(ROOT, 'src', 'board-version.js')) });
       const owner = keep(person('owner'));
       owner.env.TELEPATHY_RELEASES = src.url;
@@ -438,7 +522,7 @@ describe('a laptop from before self-updates moves with one command', { skip }, (
       const identity = fs.readFileSync(path.join(owner.tp, 'identity.json'), 'utf8');
 
       // `npx -y -- github:udayanwalvekar/telepathy#<commit> update`
-      const npx = npxCopy(owner, src.publish(NEXT).file);
+      const npx = npxCopy(owner, src.publish(AFTER).file);
       // First with the board's key out of reach, so the laptop is ahead of its board for a while.
       const key = path.join(owner.tp, 'owner', 'admin-key');
       fs.chmodSync(key, 0o000);
@@ -446,12 +530,12 @@ describe('a laptop from before self-updates moves with one command', { skip }, (
         `${old} owner: the one command`,
         owner.run(['--no-warnings', path.join(npx, 'src', 'cli.js'), 'update', '--source', npx, '--json'], { bin: process.execPath }),
       );
-      assert.deepEqual([r.code, r.json?.status, r.json?.from, r.json?.version, r.json?.board], [0, 'updated', old, NEXT, 'failed'], r.stdout + r.stderr);
-      assert.equal(versionOf(owner), NEXT);
+      assert.deepEqual([r.code, r.json?.status, r.json?.from, r.json?.version, r.json?.board], [0, 'updated', old, AFTER, 'failed'], r.stdout + r.stderr);
+      assert.equal(versionOf(owner), AFTER);
       // Laptops ahead of their board keep working on it: one joins, and notes go both ways.
       assert.equal((await joinInfo(b)).version, old);
       const line = (await owner.installed(['invite', 'Kabir', '--json'])).json;
-      const kabir = keep(src.laptop('kabir', NEXT));
+      const kabir = keep(src.laptop('kabir', AFTER));
       let j = await kabir.installed(['join', line.line ?? line.invite, '--json', '--no-folders', '--answers', 'send', '--source', OFFICIAL]);
       if (old === '0.1.1') {
         // There, the owner still approves whoever joins.
@@ -485,27 +569,35 @@ describe('a laptop from before self-updates moves with one command', { skip }, (
       assert.equal(c.state(), 'live', 'what the board doesn’t know yet never drops the line');
       // Code Red isn't on this board: never taken for "off".
       const red = await kabir.installed(['code-red', '--json']);
-      assert.equal(red.json?.status, 'error', red.stdout);
+      assert.equal(red.json?.status === 'error', !newer(old, '0.1.3'), red.stdout);
       assert.equal((await kabir.installed(['inbox', '--json'])).json.conversations.length, 1);
       // The key is back: the board moves. (The copy came from a folder here; npx from GitHub leaves it written down so.)
       fs.writeFileSync(f, JSON.stringify({ ...readJson(f), spec: OFFICIAL }));
       fs.chmodSync(key, 0o600);
       assert.equal((await owner.installed(['update', '--json'])).json?.board, 'updated');
-      assert.equal((await owner.installed(['version', '--json'])).json.version, NEXT, 'the same command runs it');
+      assert.equal((await owner.installed(['version', '--json'])).json.version, AFTER, 'the same command runs it');
       const now = await ping(owner.tp);
-      assert.equal(now.version, NEXT);
+      assert.equal(now.version, AFTER);
       assert.notEqual(now.pid, oldHelper.pid);
       assert.throws(() => process.kill(oldHelper.pid, 0), 'the old helper is gone');
       // The chat that was open the whole time is on the new helper.
       await waitFor(async () => (await ping(owner.tp))?.chats === 1 && c.state() === 'live', 40_000);
-      assert.equal((await joinInfo(b)).version, NEXT);
-      assert.equal(setupOf(owner).done.deployedVersion, NEXT);
+      assert.equal((await joinInfo(b)).version, AFTER);
+      assert.equal(setupOf(owner).done.deployedVersion, AFTER);
       assert.equal(fs.readFileSync(path.join(owner.tp, 'bin', 'telepathy'), 'utf8'), launcher);
       assert.equal(fs.readFileSync(path.join(owner.tp, 'identity.json'), 'utf8'), identity);
       assert.equal((await owner.installed(['whoami', '--json'])).json.person.name, 'Udayan');
       keyNowhere(owner, b);
       // Again: nothing to do.
       const again = await owner.run(['--no-warnings', path.join(npx, 'src', 'cli.js'), 'update', '--source', npx, '--json'], { bin: process.execPath });
-      assert.deepEqual([again.code, again.json?.status, again.json?.version], [0, 'up-to-date', NEXT], again.stdout);
+      assert.deepEqual([again.code, again.json?.status, again.json?.version], [0, 'up-to-date', AFTER], again.stdout);
+      // The old setup line pasted again, on the laptop the update moved: the old code itself stops, on its own words,
+      // before it touches the app or the board. The new one still knows its board.
+      const pasted = await owner.run(['--no-warnings', path.join(dir, 'src', 'cli.js'), 'setup', '--json', '--no-board', '--source', dir], { bin: process.execPath });
+      assert.deepEqual([pasted.code, pasted.json?.code], [1, 'other-team'], pasted.stdout + pasted.stderr);
+      assert.equal(versionOf(owner), AFTER);
+      assert.equal((await joinInfo(b)).version, AFTER);
+      assert.equal(fs.readFileSync(path.join(owner.tp, 'identity.json'), 'utf8'), identity);
+      assert.equal(savedTarget(owner.tp)?.url, b.url);
     });
 });

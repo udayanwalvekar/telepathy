@@ -6,18 +6,23 @@
 // scripts/release.sh runs its steps from here, each failing with a plain reason:
 //   build <src> <out> <version> <commit>   checks every file says <version>, packs, writes <out>/manifest.json
 //   try <package> <version>                installs the package in a throwaway folder and starts it, as a laptop will
+//   keys <src> <key folder> [first | new]  release-key.pem (the keys laptops will trust) has to be the last release's, byte
+//                                          for byte; for the first release, this Mac's own key and nothing else. `new`:
+//                                          the maker means to change it. Prints every key's fingerprint
+//   stand-in keygen <dir> | sign <dir> <manifest>   scripts/release-key.swift's part with an ordinary key in a file, for
+//                                          tests and dry runs: nothing of this Mac's is used, and no laptop trusts it
 //   sign-off <src> <out> <signature file>  writes <out>/telepathy-release.json, if src's release-key.pem says it's good
 //   newer <version> <than>                 is it?
 //   check <src> <version> [<folder>]       takes the newest release as a laptop on <src> would, from GitHub (or, for a
 //                                          dry run, from a folder laid out like it): its signature, its version, its package
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RELEASE_FILE, SIGNED_AS, downloadRelease, newer, newestRelease, readRelease, releaseKeys } from '../src/releases.js';
+import { KEY_FILE, RELEASE_FILE, SIGNED_AS, downloadRelease, newer, newestRelease, readRelease, releaseKeys } from '../src/releases.js';
 
 /** Packs `src` (changed: it gets npm-shrinkwrap.json) into outDir. Returns { version, file, sha256 }. */
 export function buildPackage({ src, outDir }) {
@@ -79,6 +84,60 @@ const steps = {
     } finally {
       fs.rmSync(box, { recursive: true, force: true });
     }
+  },
+
+  async keys(src, keydir, how = '') {
+    const has = fs.readFileSync(path.join(src, KEY_FILE));
+    const mine = fs.readFileSync(path.join(keydir, 'public.pem'));
+    const id = key => 'SHA256:' + createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('base64').replace(/=+$/, '');
+    const own = createPublicKey(mine);
+    if (how !== 'new') {
+      let last = mine;
+      let whose = 'this Mac’s own key';
+      if (how !== 'first') {
+        // The last release is only believed if this Mac's key signed it: GitHub can't say what the keys were.
+        const box = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-keys-'));
+        try {
+          const release = await newestRelease([own]);
+          const file = path.join(box, 'package.tgz');
+          await downloadRelease(release, file);
+          const t = spawnSync('tar', ['-xzOf', file, `package/${KEY_FILE}`]);
+          if (t.status !== 0) throw new Error(`the last release (${release.version}) holds no ${KEY_FILE}`);
+          last = t.stdout;
+          whose = `the one in the last release, ${release.version}`;
+        } catch (e) {
+          throw new Error(`the last release’s keys couldn’t be checked, so nothing was signed: ${e.message}`);
+        } finally {
+          fs.rmSync(box, { recursive: true, force: true });
+        }
+      }
+      if (!has.equals(last))
+        throw new Error(`${KEY_FILE} isn’t ${whose}. Somebody changed which keys laptops trust. If that was you, run this again with --new-key; if not, find out who before you release anything`);
+    }
+    const keys = releaseKeys(src);
+    if (!keys.some(k => id(k) === id(own))) throw new Error(`this Mac’s key isn’t in ${KEY_FILE}`);
+    console.log(`Laptops will trust ${keys.length === 1 ? 'one key' : `${keys.length} keys`}:`);
+    for (const k of keys) console.log(`  ${id(k)}  ${id(k) === id(own) ? 'this Mac’s' : 'NOT this Mac’s'}`);
+  },
+
+  'stand-in'(what, dir, manifest) {
+    const file = path.join(dir, 'release.key');
+    if (what === 'keygen') {
+      if (fs.existsSync(file)) throw new Error(`a release key is already in ${dir}; it was left as it is`);
+      const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const pem = publicKey.export({ type: 'spki', format: 'pem' });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, 'public.pem'), pem);
+      fs.writeFileSync(path.join(dir, 'test'), '');
+      process.stdout.write(pem);
+      return;
+    }
+    if (what !== 'sign' || !fs.existsSync(path.join(dir, 'test'))) throw new Error('stand-in keygen <dir> | sign <dir> <manifest>');
+    const text = fs.readFileSync(manifest, 'utf8');
+    const says = JSON.parse(text);
+    if (!says.version || !says.commit || !says.sha256) throw new Error('that isn’t a release manifest');
+    console.log(sign('sha256', signedBytes(text), { key: fs.readFileSync(file, 'utf8'), dsaEncoding: 'ieee-p1363' }).toString('base64'));
   },
 
   'sign-off'(src, out, signature) {

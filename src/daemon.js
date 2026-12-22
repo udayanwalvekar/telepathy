@@ -155,6 +155,13 @@ export async function runDaemon({
   // An update never lands while anything runs here; once it has, this helper makes way and checks the next one starts.
   const busy = () => stopping || hub.busy;
   if (updates) updates.onApplied = r => void stop('Telepathy was updated', { then: () => updates.confirm(r) });
+  updates?.started();
+  // The one line about an update goes to the first chat that says it can show it, once the update is confirmed.
+  const canTell = new Set();
+  const tell = () => {
+    const version = canTell.size && updates?.toTell();
+    if (version) [...canTell][0]({ type: 'updated', version });
+  };
   let idleSince = Date.now();
   let done;
   const finished = new Promise(r => (done = r));
@@ -168,6 +175,7 @@ export async function runDaemon({
     if (stopping) return finished;
     stopping = true;
     log(`stopping: ${why}`);
+    if (!status) updates?.ended();
     clearInterval(tick);
     if (ownsLock(home, lock)) fs.rmSync(lockPath(home), { force: true });
     try {
@@ -201,6 +209,7 @@ export async function runDaemon({
     else if (!idleSince) idleSince = Date.now();
     else if (Date.now() - idleSince >= idleMs && !hub.busy) return stop('no chat open');
     updates?.tick(busy);
+    tell();
   }, tickMs);
   tick.unref?.();
 
@@ -215,6 +224,7 @@ export async function runDaemon({
     };
     conn.on('close', () => {
       conns.delete(conn);
+      canTell.delete(send);
       chat?.detach();
     });
     conn.on('data', d => {
@@ -274,9 +284,8 @@ export async function runDaemon({
       if (m.req !== undefined) send({ type: 'result', req: m.req, ok: true, chat: pid, session });
       chat = hub.attach({ session, pid, emit: send, end: () => conn.end() });
       idleSince = 0;
-      // The one line about an update goes to the first chat that says it can show it.
-      const told = Array.isArray(m.can) && m.can.includes('updated') ? updates?.toTell() : null;
-      if (told) send({ type: 'updated', version: told });
+      if (Array.isArray(m.can) && m.can.includes('updated')) canTell.add(send);
+      tell();
       return true;
     }
   }

@@ -32,6 +32,7 @@ const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
 const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
 for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
+BOOL.add('allow-older'); // telepathy setup | join
 function parse(words) {
   const pos = [];
   const flags = {};
@@ -236,8 +237,10 @@ async function main() {
     const { helperEnv } = await import('./relay.js');
     const keep = helperEnv(process.env);
     for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
-    const { Updates } = await import('./update.js');
+    const { Updates, thirdStart } = await import('./update.js');
     const log = line => process.stderr.write(`${new Date().toISOString()} [${process.pid}] ${line}\n`);
+    // A new version that keeps ending: the one before it is back, and its helper runs.
+    if (await thirdStart(homeDir(), { log })) return;
     helper = await runDaemon({ log, updates: new Updates({ log }) });
     if (!helper.ok) process.exitCode = helper.why === 'running' ? 0 : 1;
     return;
@@ -609,7 +612,12 @@ async function main() {
           if (JSON_OUT) return say(JSON.stringify({ type: 'receipt', id: r.id, to: r.to, to_name: name(r.to), kind: r.kind, how: r.how, at: r.at }));
           say(`\n✓ ${receiptWords({ ...r, to_name: name(r.to) })}`);
         };
-        const { runNewest, watchVersion } = await import('./update.js');
+        const { runNewest, thirdStart, watchVersion } = await import('./update.js');
+        if (await thirdStart(homeDir(), { helper: false, log: line => console.error(line) })) {
+          await answerer.close();
+          await c.close();
+          return void (await runNewest(homeDir(), argv));
+        }
         watchVersion(homeDir(), {
           busy: () => answerer.working,
           log: line => console.error(line),

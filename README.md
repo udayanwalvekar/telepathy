@@ -183,7 +183,9 @@ To update right away, tell your Claude "update Telepathy". To turn it off, tell 
 
 ### Can someone send my laptop a fake update?
 
-Not without my fingerprint. Each new version is signed on my Mac with a key that works only with my fingerprint, and your laptop checks that signature before it takes the update. So getting into my GitHub isn't enough. If the signature is missing or wrong, or the version is older than yours, nothing on your laptop changes.
+Not without Touch ID on my Mac. Each new version is signed there with a key that can't leave that Mac, and your laptop checks that signature before it takes the update. So getting into my GitHub isn't enough. If the signature is missing or wrong, or the version is older than yours, nothing on your laptop changes.
+
+That key has no backup. If I lose that Mac, updates stop until everyone runs one line once more. What you have keeps working.
 
 ### What if I lose a laptop?
 

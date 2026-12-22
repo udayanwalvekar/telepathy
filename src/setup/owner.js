@@ -22,7 +22,7 @@ import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
-import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
+import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import {
   ConvexStepError,
   DEPLOY_ACTIONS,
@@ -47,6 +47,7 @@ import {
   waitForLogin,
   writeSecret,
 } from './convex.js';
+import { dropWaiting, stopIfOlder } from './older.js';
 import {
   VERSION,
   installApp,
@@ -106,6 +107,7 @@ async function setup(flags, ui, home) {
   const save = () => saveState(home, STATE, st);
   const A = st.answers;
   const spec = sourceFor(flags.source, st.source);
+  const back = stopIfOlder(home, { spec, allow: flags['allow-older'], again: `telepathy setup${flags.json ? ' --json' : ''}`, board: true });
   st.source = spec;
   // What teammates are told to install (the invite page's line). Only the official package at an exact version or
   // the official repo at a full commit: never a folder on this laptop, which wouldn't exist on theirs.
@@ -244,10 +246,17 @@ async function setup(flags, ui, home) {
   // ---------- 3. Telepathy on the deployment, and the owner's laptop joined ----------
   const client = new Client(home);
   try {
-    // (An older copy than the one that last deployed, an old setup line pasted again, leaves the newer functions there.)
-    // The board is asked too: another laptop of the owner's may have moved it on.
-    const ahead = newer(st.done.deployedTo === target.url ? st.done.deployedVersion : null, VERSION) || newer(await boardVersion(target), VERSION);
-    if (!ahead && (st.done.deployedTo !== target.url || st.done.deployedVersion !== VERSION)) {
+    // Older functions never go over newer ones by themselves. The board is asked, not only this laptop: another one of
+    // the owner's may have moved it on.
+    const known = st.done.deployedTo === target.url;
+    const there = await boardVersion(target, { known });
+    const ahead = [there, known ? st.done.deployedVersion : null].find(v => newer(v, VERSION));
+    const kept =
+      ahead && !flags['allow-older']
+        ? `The team’s board runs Telepathy ${ahead}, newer than this ${VERSION}, so it was left as it is. To put ${VERSION} on it on purpose, run this again with --allow-older: what came after ${VERSION} then stops working for the whole team.`
+        : null;
+    if (kept) ui.skip(kept);
+    else if (ahead || !known || st.done.deployedVersion !== VERSION) {
       const s = ui.step('Putting Telepathy on your Convex project');
       await alone(home, () =>
         deploy(home, target, {
@@ -263,7 +272,7 @@ async function setup(flags, ui, home) {
       st.done.deployedTo = target.url;
       save();
     }
-    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, ...(ahead && !flags['team-source'] ? {} : { install: st.teamSource }) });
+    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, ...(kept && !flags['team-source'] ? {} : { install: st.teamSource }) });
 
     if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
     if (!client.joined) {
@@ -324,7 +333,7 @@ async function setup(flags, ui, home) {
       ui.ok(`${A.people.length === 1 ? 'An invite' : `${A.people.length} invites`} made: ${A.people.join(', ')}`);
 
     // ---------- 5. The command, the add-on and the skill ----------
-    const installed = await installAll(ui, home, spec, st, save);
+    const installed = await installAll(ui, home, spec, st, save, back);
 
     const noTouch = await touch;
     if (!noTouch) ui.ok('Telepathy asks for your Touch ID on this Mac each time it switches Code Red on. SETUP.md says what that doesn’t stop');
@@ -337,7 +346,9 @@ async function setup(flags, ui, home) {
 
     st.done.at ??= Date.now();
     save();
-    return handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
+    if (back) showOlder(home);
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
+    return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();
   }
@@ -610,9 +621,12 @@ async function convexTarget(flags, ui, home, st, save) {
   return { kind: 'account', url: p.url, deployKey, deploymentName: p.deploymentName };
 }
 
-async function installAll(ui, home, spec, st, save) {
+async function installAll(ui, home, spec, st, save, back) {
   const s = ui.step('Installing the telepathy command');
-  const { root } = await alone(home, () => installApp(home, spec));
+  const { root } = await alone(home, () => {
+    if (back) dropWaiting(home);
+    return installApp(home, spec, { older: back });
+  });
   const cmd = installCommand(home, root, {
     onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
   });

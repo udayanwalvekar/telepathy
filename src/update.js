@@ -19,7 +19,7 @@
 // Old code runs updates: the version a laptop is on checks, builds and starts the next one. So what this file asks of a
 // newer copy (the release's shape, `update --self-test`, `daemon` answering a ping, `update --finish`) can never
 // change shape. test/update.test.js holds it still.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,8 +27,9 @@ import { homeDir } from './client.js';
 import { holderAlive, isRunning, ownsLockFile, takeLockFile } from './proc.js';
 import { ask, ensureDaemon, helperEnv, logPath, ping } from './relay.js';
 import { NotTaken, downloadRelease, newer, newestRelease, releaseKeys } from './releases.js';
+import { loadState, showOlder } from './setup/common.js';
 import { APP_ROOT } from './setup/convex.js';
-import { PKG, installedRoot, isOfficial, npmCommand, npmInstallArgs, readMarker, refreshClaudeAddon, refreshCodexSkills, sourceSpec, writeMarker } from './setup/install.js';
+import { PKG, installCommand, installedRoot, isOfficial, npmCommand, npmInstallArgs, npxLine, readMarker, refreshClaudeAddon, refreshCodexSkills, sourceSpec, writeMarker } from './setup/install.js';
 
 const VERSION = PKG.version;
 const HOUR = 3_600_000;
@@ -53,8 +54,9 @@ const readJson = f => {
 //   checkedAt     the last time the newest release was read
 //   problem       why the last check changed nothing, in plain words
 //   bad           versions that didn't start here: { version: why }
-//   applied       the last update: { from, to, at, confirmed, finished, told }. Written before the new copy is put in
-//                 place, so whatever stops an update halfway, the next program to look knows to settle it.
+//   applied       the last update: { from, to, at, up, starts, confirmed, finished, told }. Written before the new copy is
+//                 put in place, so whatever stops an update halfway, the next program to look knows to settle it. up: its
+//                 helper came up. starts: how often it started and didn't end as it should. confirmed: it has run a while
 //   asked         a version the person asked for with `telepathy update` while something was running
 //   boardRetryAt, boardProblem   the owner's board, when moving it failed
 
@@ -149,6 +151,22 @@ export function nodeOf(home) {
   return process.execPath;
 }
 
+/** What moves a laptop to a newer Node: only setup or join, run with it, says which Node Telepathy uses. */
+function newNode(home, want) {
+  const { spec } = readMarker(home) ?? {};
+  const owner = !!loadState(home, 'setup.json').done?.at;
+  return `Install Node ${want} or newer, then run your ${owner ? 'setup' : 'join'} line again${isOfficial(spec) ? `, for the version you have: ${npxLine(spec, owner ? 'setup' : 'join')}` : ''}`;
+}
+
+/** Join run again with a newer Node than the `telepathy` command uses: the command uses that one from now on, as after
+ * setup. (An update never does this.) */
+export function keepNode(home) {
+  const now = nodeOf(home);
+  if (now === process.execPath) return;
+  const has = spawnSync(now, ['--version'], { encoding: 'utf8', timeout: 10_000 }).stdout?.trim();
+  if (!nodeEnough(has || 'v0', `>=${process.versions.node}`)) installCommand(home, installedRoot(home));
+}
+
 /** Whether a Node version is enough for a package's "engines" (">=22.13": the only shape Telepathy uses). */
 export function nodeEnough(have, engines) {
   const want = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(String(engines ?? '').trim());
@@ -232,7 +250,7 @@ async function makeReady(home, { spec, version, node }) {
     throw new NotTaken('wrong-package', `The package of ${version} says it’s something else, so it wasn’t installed.`);
   const have = (await run(node, ['--version'])).stdout.trim();
   if (!nodeEnough(have, pkg.engines?.node))
-    throw new NotTaken('node', `Telepathy ${version} needs Node ${pkg.engines.node.replace(/^>=\s*/, '')} or newer, and this laptop’s Telepathy runs on ${have.replace(/^v/, '')}. Update Node, then run: telepathy update`);
+    throw new NotTaken('node', `Telepathy ${version} needs Node ${pkg.engines.node.replace(/^>=\s*/, '')} or newer, and this laptop’s Telepathy runs on ${have.replace(/^v/, '')}. ${newNode(home, pkg.engines.node.replace(/^>=\s*/, ''))}`);
   await tryStart(root, version, { node });
   fs.rmSync(previousDir(home), { recursive: true, force: true }); // the copy before the one that runs now
   writeMarker(home, { spec, version, at: Date.now(), ready: true }, nextDir(home));
@@ -317,26 +335,29 @@ export function swap(home, { busy = () => false } = {}) {
   return { ok: true, from, to };
 }
 
-/** Puts the copy from before the update back, and remembers not to take that version by itself again. */
-function rollBack(home, { from, to }) {
+/** Puts the copy from before the update back, and remembers not to take that version by itself again. `stopped`: it
+ * started, and kept ending badly. */
+function rollBack(home, { from, to }, { stopped = false } = {}) {
+  const what = stopped ? 'keeps stopping' : 'doesn’t start';
   if (installedVersion(home) !== to) return `Telepathy ${from} is back already.`;
   if (!fs.existsSync(cliOf(installedRoot(home, previousDir(home))))) {
-    const gone = `Telepathy ${to} doesn’t start on this laptop, and the copy before it is gone. Run your setup or join line again.`;
+    const gone = `Telepathy ${to} ${what} on this laptop, and the copy before it is gone. Run your setup or join line again.`;
     patchState(home, { applied: null, problem: gone });
     return gone;
   }
-  const why = `Telepathy ${to} didn’t start on this laptop, so ${from} was put back.`;
+  const why = `Telepathy ${to} ${stopped ? 'kept stopping' : 'didn’t start'} on this laptop, so ${from} was put back.`;
   const bad = path.join(home, 'app.bad');
   fs.rmSync(bad, { recursive: true, force: true });
   fs.renameSync(appDir(home), bad);
   fs.renameSync(previousDir(home), appDir(home));
   fs.rmSync(bad, { recursive: true, force: true });
+  showOlder(home);
   patchState(home, { applied: null, problem: why, bad: { ...readState(home).bad, [to]: why } });
   return why;
 }
 /** The same, with a helper: one from the new copy that never answered still holds the helper's lock, so it goes first. */
-async function putBack(home, applied, { log = () => {} } = {}) {
-  log(rollBack(home, applied));
+async function putBack(home, applied, { log = () => {}, stopped } = {}) {
+  log(rollBack(home, applied, { stopped }));
   const held = readJson(path.join(home, 'daemon.lock'));
   if (held && holderAlive(held) && !(await ping(home)))
     try {
@@ -347,7 +368,9 @@ async function putBack(home, applied, { log = () => {} } = {}) {
 
 /**
  * After a swap: a helper has to start from the new copy, in this laptop's own folder, and stay up for a moment.
- * If it can't, the old copy goes back and its helper is started again. Resolves whether the update stands.
+ * If it can't, the old copy goes back and its helper is started again. Resolves whether the new copy is up. It's
+ * confirmed only later, by a helper or listener that has run from it for a while (Updates.step); until then its starts
+ * are counted (thirdStart).
  */
 async function confirm(home, { from, to }, { settleMs = Number(process.env.TELEPATHY_UPDATE_SETTLE_MS) || 3000, log = () => {} } = {}) {
   const node = nodeOf(home);
@@ -376,7 +399,7 @@ async function confirm(home, { from, to }, { settleMs = Number(process.env.TELEP
     falls++;
   }
   if (stands) {
-    patchApplied(home, { confirmed: true });
+    patchApplied(home, { up: true });
     log(`updated ${from} -> ${to}`);
     return true;
   }
@@ -402,7 +425,7 @@ async function confirmHere(home, r, { log = () => {} } = {}) {
 
 // ---------- An update that was stopped halfway ----------
 
-/** The last update, when it's in place and nothing has run from it yet; one that never got into place is forgotten. */
+/** The last update, when it's in place and not confirmed yet; one that never got into place is forgotten. */
 function unsettled(home) {
   const { applied } = readState(home);
   if (!applied || applied.confirmed) return null;
@@ -435,13 +458,54 @@ export async function recover(home) {
   return r.again === true;
 }
 
+// ---------- A new version that starts, and then keeps ending ----------
+
+const STARTS = 3;
+
+/**
+ * Asked by a program that stays (the helper, a listener) before it does anything: is this the third start of a version
+ * that isn't confirmed yet, after two that ended badly? Then the copy before it comes back, and this resolves true: this
+ * program is the old version's to replace. (While an update is being put in place, that update is the judge.)
+ */
+export async function thirdStart(home, { helper = true, log } = {}) {
+  const worn = () => {
+    const applied = unsettled(home);
+    return applied?.to === VERSION && (applied.starts ?? 0) >= STARTS - 1 ? applied : null;
+  };
+  if (!worn()) return false;
+  const r = await withUpdateLock(home, async () => {
+    const applied = worn();
+    if (applied && helper) await putBack(home, applied, { log, stopped: true });
+    else if (applied) log?.(rollBack(home, applied, { stopped: true }));
+    return { back: installedVersion(home) !== VERSION };
+  });
+  return r.back === true;
+}
+
+/** Counts this start, if this version isn't confirmed yet. Returns what to call when the program ends as it should:
+ * that start doesn't count against the version. */
+export function countStart(home) {
+  const mine = () => {
+    const applied = unsettled(home);
+    return applied?.to === VERSION ? applied : null;
+  };
+  const applied = mine();
+  if (applied) patchApplied(home, { starts: (applied.starts ?? 0) + 1 });
+  let over = !applied;
+  return () => {
+    if (over) return;
+    over = true;
+    const { starts } = mine() ?? {};
+    if (starts) patchApplied(home, { starts: starts - 1 });
+  };
+}
+
 // ---------- What goes with a new version ----------
 
-const setupFile = home => readJson(path.join(home, 'setup.json'));
 /** The owner's laptop, with a board set up by an older version than this one. */
 export function boardBehind(home) {
-  const st = setupFile(home);
-  const url = st?.convex?.url;
+  const st = loadState(home, 'setup.json');
+  const url = st.convex?.url;
   if (!url || !st.done?.deployedVersion || st.done.deployedTo !== url || !newer(VERSION, st.done.deployedVersion)) return false;
   if (st.convex.expiresAt && st.convex.expiresAt < Date.now()) return false; // a temporary board that has stopped
   return ['deploy-key', 'admin-key'].some(k => fs.existsSync(path.join(home, 'owner', k)));
@@ -549,7 +613,7 @@ export class Updates {
       const lock = await takeLockFile(lockFile(home));
       if (!lock) return;
       try {
-        patchApplied(home, { confirmed: true });
+        patchApplied(home, { confirmed: true, starts: undefined, up: undefined });
       } finally {
         letGo(home, lock);
       }
@@ -616,16 +680,22 @@ export class Updates {
     }
   }
 
+  /** The helper runs now: its start is counted. ended(): it's stopping because it was asked to, or has nothing to do. */
+  started() {
+    this.ended = this.may ? countStart(this.home) : () => {};
+  }
+  ended() {}
+
   /** The version to tell a chat about, once: the first chat after an update that knows how to show it. */
   toTell() {
     return this.may ? tellOnce(this.home) : null;
   }
 }
 
-/** The version this laptop was updated to, if nobody has been told yet; asking marks it told. */
+/** The version this laptop was updated to, once it's confirmed and if nobody has been told yet; asking marks it told. */
 export function tellOnce(home) {
   const { applied } = readState(home);
-  if (!applied || applied.told || applied.to !== VERSION) return null;
+  if (!applied?.confirmed || applied.told || applied.to !== VERSION) return null;
   patchApplied(home, { told: true });
   return applied.to;
 }
@@ -642,6 +712,13 @@ const NEW_VERSION = 75; // how a listener started by runNewest says "start me ag
 export function watchVersion(home, { busy, onNewVersion, log, everyMs = 2000 }) {
   if (cantUpdate(home)) return;
   const updates = new Updates({ home, log });
+  updates.started();
+  // Stopped by the person: that ending isn't the version's.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+    process.once(sig, () => {
+      updates.ended();
+      process.kill(process.pid, sig);
+    });
   updates.onApplied = async r => {
     await updates.confirm(r, { ownHelper: false });
   };
@@ -683,7 +760,7 @@ async function applyFromCommand(home) {
     // The helper makes way and confirms it. (Its answer came before that: what happened is in update.json.)
     for (const end = Date.now() + 120_000; Date.now() < end; await sleep(200)) {
       const st = readState(home);
-      if (st.applied?.confirmed) return a;
+      if (st.applied?.up || st.applied?.confirmed) return a;
       if (st.bad?.[a.to] && !st.applied) return { ok: false, why: 'rolled-back', message: st.bad[a.to] };
     }
     return { ok: false, why: 'unsure', message: `Telepathy ${a.to} is in place, but its helper hasn’t come up yet (see ${logPath(home)}).` };

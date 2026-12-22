@@ -5,7 +5,8 @@
 //     is told, once
 //   - refused, with nothing changed: not signed, signed by another key, changed after signing, older, the same, a
 //     package that isn't the one signed; a source that can't be reached is tried again in an hour
-//   - a release that doesn't start isn't installed; one whose helper dies or hangs on this laptop is rolled back
+//   - a release that doesn't start isn't installed; one whose helper dies or hangs on this laptop is rolled back, at
+//     once or, when it starts and dies later, on its third start; helpers that were asked to stop don't count
 //   - an update stopped halfway (its program killed, the power gone, the disk full) never leaves a laptop without a
 //     Telepathy that runs
 //   - never while an answer runs, or anything of a chat's; turned off in the meantime, not after it either, unless the
@@ -24,7 +25,9 @@ import path from 'node:path';
 import { runDaemon } from '../src/daemon.js';
 import { ask, ping, sockPath, stopDaemon } from '../src/relay.js';
 import { RELEASE_FILE, newer, readRelease, releasesUrl } from '../src/releases.js';
+import { loadState, saveState, showOlder } from '../src/setup/common.js';
 import { PKG, installApp, sourceFor } from '../src/setup/install.js';
+import { stopIfOlder, versionOf } from '../src/setup/older.js';
 import { Updates, cantUpdate, nodeEnough, swap, tellOnce } from '../src/update.js';
 import { COMMIT, OFFICIAL, newKey, releaseSource, signWith } from './release-source.js';
 import { CLI, ROOT, person } from './sandbox.js';
@@ -35,12 +38,12 @@ const haveOld = spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${OLD}^{commit}
 const SOON = { TELEPATHY_UPDATE_AFTER_MS: '1', TELEPATHY_UPDATE_SETTLE_MS: '400' };
 const TICK = 2000; // the helper's own
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms, what) => {
+const until = async (ok, ms, what) => { // what: words, or a function that gives them when the time is up
   const end = Date.now() + ms;
   let last;
   for (;;) {
     if ((last = await ok())) return last;
-    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    if (Date.now() > end) throw new Error(`timed out: ${typeof what === 'function' ? what() : what}`);
     await sleep(50);
   }
 };
@@ -113,7 +116,7 @@ function ownFiles(p) {
   fs.writeFileSync(path.join(p.tp, 'locks.json'), '{"mode":"approve","folders":[]}', { mode: 0o600 });
 }
 /** A chat on the helper's socket: what it's told. */
-async function hello(p, can) {
+async function hello(p, can, stayMs = 200) {
   const conn = net.connect(sockPath(p.tp));
   const got = [];
   let buf = '';
@@ -128,7 +131,7 @@ async function hello(p, can) {
   });
   conn.write(JSON.stringify({ op: 'hello', chat: process.pid, req: 1, ...(can ? { can } : {}) }) + '\n');
   await until(() => got.some(e => e.type === 'result' && e.req === 1), 5000, 'the helper to say hello back');
-  await sleep(200);
+  await sleep(stayMs);
   conn.destroy();
   return got.filter(e => e.type === 'updated');
 }
@@ -310,9 +313,10 @@ describe('a release that doesn’t work here', () => {
         assert.ok(!fs.existsSync(path.join(p.tp, 'app.bad')));
         // The next daily check leaves that version alone.
         const downloads = source.downloads('0.1.6');
-        await until(() => !fs.existsSync(path.join(p.tp, 'update.lock')), 10_000, 'the lock to go');
+        const now = what => () => `${how}: ${what}\nupdate.json: ${JSON.stringify(state(p))}\nupdate.lock: ${JSON.stringify(readJson(path.join(p.tp, 'update.lock')))}\n${log(p)}`;
+        await until(() => !fs.existsSync(path.join(p.tp, 'update.lock')), 10_000, now('the lock to go'));
         setState(p, { nextCheckAt: 1 });
-        await until(() => state(p).nextCheckAt > Date.now(), 20_000, 'the next check');
+        await until(() => state(p).nextCheckAt > Date.now(), 20_000, now('the next check'));
         await sleep(TICK + 500);
         assert.equal(source.downloads('0.1.6'), downloads);
         assert.equal((await ping(p.tp)).pid, back.pid);
@@ -320,6 +324,67 @@ describe('a release that doesn’t work here', () => {
       }),
     );
   });
+  it('one that starts, stays a while and then dies, again and again, is put back on its third start', async () => {
+    // Its helper answers, outlives the update's own look at it, and ends badly before it has run long enough to stand.
+    source.publish('0.1.8', {
+      change: dir => {
+        const f = path.join(dir, 'src', 'daemon.js');
+        const text = fs.readFileSync(f, 'utf8');
+        const at = '  if (signals) for (const sig of';
+        assert.ok(text.includes(at));
+        fs.writeFileSync(f, text.replace(at, `  if (fs.existsSync(path.join(home, 'later'))) setTimeout(() => process.exit(1), 2500);\n${at}`));
+      },
+    });
+    const p = laptop('later');
+    fs.writeFileSync(path.join(p.tp, 'later'), '');
+    const before = fingerprintApp(p);
+    const env = { TELEPATHY_UPDATE_AFTER_MS: '60000', TELEPATHY_UPDATE_SETTLE_MS: '400' };
+    await helper(p, env);
+    const r = await p.installed(['update', '--json'], { extraEnv: env });
+    assert.deepEqual([r.json?.status, r.json?.version], ['updated', '0.1.8'], r.stdout + r.stderr);
+    assert.deepEqual([state(p).applied.up, state(p).applied.confirmed], [true, undefined], 'up, and not yet more than that');
+    const gone = () => until(async () => !(await ping(p.tp)), 20_000, 'the helper to die');
+    await gone();
+    assert.equal(state(p).applied.starts, 1);
+    await helper(p, env); // the next chat starts it again
+    assert.equal((await ping(p.tp)).version, '0.1.8');
+    await gone();
+    assert.equal(state(p).applied.starts, 2);
+    await helper(p, env);
+    await until(async () => (await ping(p.tp))?.version === '0.1.3', 20_000, `the old version’s helper\n${log(p)}`);
+    assert.equal(version(p), '0.1.3');
+    assert.equal(fingerprintApp(p), before, 'the old copy is back as it was');
+    assert.equal(state(p).applied, undefined);
+    assert.match(state(p).bad['0.1.8'], /0\.1\.8 kept stopping on this laptop, so 0\.1\.3 was put back/);
+  });
+
+  it('helpers that were asked to stop don’t count against a version; the update stands, and is said, once one has run a while', async () => {
+    source.serve(good);
+    const p = laptop('calm');
+    const slow = { TELEPATHY_UPDATE_AFTER_MS: '60000', TELEPATHY_UPDATE_SETTLE_MS: '400' };
+    // By itself, as the daily check does it: nobody has been told anything yet.
+    const c = sleeper();
+    const rec = answerRunning(p, c.pid);
+    assert.equal((await p.installed(['update', '--json'])).json?.status, 'waiting');
+    fs.rmSync(rec);
+    assert.equal(swap(p.tp).ok, true);
+    for (let i = 0; i < 4; i++) {
+      await helper(p, slow);
+      assert.equal((await ping(p.tp)).version, '0.1.4', `start ${i + 1}`);
+      assert.equal(state(p).applied.starts, 1, `start ${i + 1}`);
+      assert.deepEqual(await hello(p, ['updated']), [], 'not said while it could still go back');
+      assert.equal(await stopDaemon({ home: p.tp, timeoutMs: 8000 }), true);
+      assert.equal(state(p).applied.starts, 0, `stop ${i + 1}`);
+    }
+    // A chat that's open the whole time hears it the moment the update stands.
+    await helper(p, { ...slow, TELEPATHY_UPDATE_AFTER_MS: '3000' });
+    const heard = hello(p, ['updated'], 9000);
+    await until(() => state(p).applied?.confirmed, 15_000, `it to stand\n${log(p)}`);
+    assert.deepEqual(await heard, [{ type: 'updated', version: '0.1.4' }]);
+    assert.equal(state(p).applied.starts, undefined);
+    assert.deepEqual(await hello(p, ['updated']), []);
+  });
+
   const fingerprintApp = p => {
     ownFiles(p);
     const h = fingerprint(p);
@@ -647,7 +712,10 @@ describe('the switch, and what an update leaves alone', () => {
     });
     const r = await p.installed(['update', '--json']);
     assert.equal(r.json.code, 'node', r.stdout);
-    assert.match(r.json.message, /needs Node 99\.1 or newer, and this laptop’s Telepathy runs on \d+\.\d+\.\d+/);
+    // The telepathy command names its Node, so a new one counts only once setup or join has been run with it.
+    assert.match(r.json.message, /needs Node 99\.1 or newer, and this laptop’s Telepathy runs on \d+\.\d+\.\d+\. Install Node 99\.1 or newer, then run your join line again, for the version you have: npx -y -- "github:udayanwalvekar\/telepathy#[0-9a-f]{40}" join$/);
+    fs.writeFileSync(path.join(p.tp, 'setup.json'), JSON.stringify({ done: { at: 1 } }));
+    assert.match((await p.installed(['update', '--json'])).json.message, /run your setup line again, for the version you have: npx -y -- "[^"]+" setup$/);
     assert.equal(fingerprint(p), was);
     for (const [have, want, ok] of [
       ['v22.13.0', '>=22.13', true],
@@ -666,8 +734,45 @@ describe('the switch, and what an update leaves alone', () => {
     fs.mkdirSync(at, { recursive: true });
     fs.writeFileSync(path.join(at, 'package.json'), '{"version":"99.0.0"}');
     fs.writeFileSync(path.join(home, 'app', 'telepathy-source.json'), JSON.stringify({ spec: OFFICIAL, version: '99.0.0' }));
-    assert.deepEqual(installApp(home, `github:udayanwalvekar/telepathy#${'a'.repeat(40)}`), { root: at, changed: false });
+    const line = `github:udayanwalvekar/telepathy#${'a'.repeat(40)}`;
+    assert.deepEqual(installApp(home, line), { root: at, changed: false });
     assert.equal(readJson(path.join(at, 'package.json')).version, '99.0.0');
+    // Setup and join say so before they do anything; --allow-older is the way to mean it.
+    const older = path.join(box(), 'older');
+    fs.mkdirSync(older);
+    fs.writeFileSync(path.join(older, 'package.json'), '{"name":"@udayanwalvekar/telepathy","version":"98.0.0"}');
+    const ask = (spec, more) => stopIfOlder(home, { spec, again: 'telepathy setup', board: true, ...more });
+    for (const [spec, v] of [[older, '98.0.0'], ['@udayanwalvekar/telepathy@97.1.0', '97.1.0'], [ROOT, PKG.version]]) {
+      assert.throws(() => ask(spec), e => {
+        assert.equal(e.code, 'older');
+        assert.ok(e.message.startsWith(`This laptop has Telepathy 99.0.0, and this line is for ${v}, which is older. Nothing was changed. To do the same with 99.0.0, run: telepathy setup\n`), e.message);
+        assert.match(e.message, /--allow-older\. It puts \S+ on this laptop/);
+        assert.equal(/on the team’s board/.test(e.message), v === PKG.version, 'the board gets only this copy’s own functions');
+        return true;
+      });
+      assert.equal(ask(spec, { allow: true }), true);
+    }
+    assert.equal(ask(OFFICIAL), false, 'the one that’s here');
+    assert.equal(ask('@udayanwalvekar/telepathy@99.0.1'), false, 'a newer one');
+    assert.throws(() => ask(path.join(older, 'nothing-here')), /Couldn’t tell which version of Telepathy .* so nothing was changed/);
+    assert.equal(stopIfOlder(box(), { spec: older, again: '' }), false, 'a laptop with no Telepathy yet');
+    assert.equal(versionOf(older), '98.0.0');
+  });
+
+  it('a finished setup keeps its board’s address where setups from before self-updates don’t look; an older copy put back finds it again', () => {
+    const home = box();
+    const raw = () => readJson(path.join(home, 'setup.json'));
+    const st = { convex: { kind: 'account', url: 'https://made-up-1.convex.cloud' }, done: {} };
+    saveState(home, 'setup.json', st);
+    assert.deepEqual(raw(), st, 'one that isn’t finished can be picked up by any version');
+    st.done.at = 1;
+    saveState(home, 'setup.json', st);
+    assert.deepEqual(raw().convex, { kind: 'account', at: 'https://made-up-1.convex.cloud' });
+    assert.deepEqual(loadState(home, 'setup.json'), st);
+    showOlder(home);
+    assert.deepEqual(raw(), st);
+    saveState(home, 'join.json', st);
+    assert.deepEqual(readJson(path.join(home, 'join.json')), st, 'only setup’s');
   });
 
   it('setup or join run again: --source wins, then the official copy that’s running, then what the first run used', () => {
@@ -686,7 +791,9 @@ describe('the switch, and what an update leaves alone', () => {
   it('the one line is given once, whoever asks', () => {
     const home = box();
     assert.equal(tellOnce(home), null, 'nothing to say on a laptop that never updated');
-    fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ applied: { from: '0.0.1', to: PKG.version } }));
+    fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ applied: { from: '0.0.1', to: PKG.version, up: true } }));
+    assert.equal(tellOnce(home), null, 'not while it could still go back');
+    fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ applied: { from: '0.0.1', to: PKG.version, confirmed: true } }));
     assert.equal(tellOnce(home), PKG.version);
     assert.equal(tellOnce(home), null);
   });

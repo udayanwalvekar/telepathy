@@ -14,18 +14,42 @@ export class Pending extends Error {
   }
 }
 
+/**
+ * What a run saved. In setup.json, a finished setup keeps its board's address as convex.at, not convex.url. A
+ * setup from before Telepathy updated itself looks for convex.url first, and stops without it, having changed neither
+ * the laptop nor the board. That code is out and can't be changed, and this is how such a line, pasted again, can't put
+ * an old version back. So read setup.json through here, never by itself.
+ */
 export function loadState(home, name) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(home, name), 'utf8'));
+    const st = JSON.parse(fs.readFileSync(path.join(home, name), 'utf8'));
+    if (name === SETUP && st.convex?.at) {
+      const { at, ...convex } = st.convex;
+      st.convex = { ...convex, url: convex.url ?? at };
+    }
+    return st;
   } catch {
     return {};
   }
 }
+const SETUP = 'setup.json';
 export function saveState(home, name, state) {
+  let kept = state;
+  if (name === SETUP && state.done?.at && state.convex?.url) {
+    const { url, ...convex } = state.convex;
+    kept = { ...state, convex: { ...convex, at: url } };
+  }
+  write(home, name, kept);
+}
+function write(home, name, state) {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const f = path.join(home, name);
   fs.writeFileSync(`${f}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
   fs.renameSync(`${f}.tmp`, f);
+}
+/** An older version is going back on this laptop: setup.json as it reads it. */
+export function showOlder(home) {
+  if (fs.existsSync(path.join(home, SETUP))) write(home, SETUP, loadState(home, SETUP));
 }
 
 /** Moves files (paths inside the Telepathy folder) into previous/<time>/, keeping them; returns that folder. */

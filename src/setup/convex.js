@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConvexHttpClient } from 'convex/browser';
+import { loadState } from './common.js';
 
 const require = createRequire(import.meta.url);
 export const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -95,11 +96,11 @@ export const readDeployKey = home => {
 
 /** The board this laptop's setup made, with its own key, or null on any other laptop. */
 export function savedTarget(home) {
-  const { kind, url } = readJson(path.join(home, 'setup.json'))?.convex ?? {};
+  const { kind, url, site, deploymentName } = loadState(home, 'setup.json').convex ?? {};
   if (!url) return null;
-  if (kind !== 'self-hosted') return readDeployKey(home) && { kind, url, deployKey: readDeployKey(home) };
+  if (kind !== 'self-hosted') return readDeployKey(home) && { kind, url, site, deployKey: readDeployKey(home), deploymentName };
   try {
-    return { kind, url, adminKey: fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim() };
+    return { kind, url, site, adminKey: fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim() };
   } catch {
     return null;
   }
@@ -472,10 +473,36 @@ function run(cmd, args, { cwd, env, onLine, timeoutMs }) {
   });
 }
 
-/** The version of the functions on the team's deployment; null when there are none yet, or it can't say. */
-export async function boardVersion(target) {
-  const ask = adminCall(target, 'query', 'setup:joinInfo', {}).then(r => r?.version ?? null, () => null);
-  return Promise.race([ask, new Promise(r => setTimeout(r, 20_000, null).unref())]);
+/**
+ * The version of Telepathy on the team's deployment; null when there's none yet. Anything else (no answer, an error) is
+ * "can't tell", and throws: an older version could go over a newer one. A cloud deployment says only "Server Error" when
+ * a function isn't there, so the invite page is asked too: every Telepathy board has one, and an empty deployment
+ * answers 404. (Not taken for empty where a board is `known` to be.)
+ */
+export async function boardVersion(target, { known = false, ms = 20_000 } = {}) {
+  let why;
+  try {
+    const r = await Promise.race([
+      adminCall(target, 'query', 'setup:joinInfo', {}),
+      new Promise((_, no) => setTimeout(no, ms, new Error('no answer')).unref()),
+    ]);
+    if (typeof r?.version === 'string') return r.version;
+  } catch (e) {
+    why = e.detail ?? e.message;
+  }
+  try {
+    const res = await fetch(`${siteOf(target)}/join`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
+    if (res.status === 404 && !known) return null;
+    const said = res.ok ? await res.json() : null;
+    if (said?.telepathy && typeof said.version === 'string') return said.version;
+  } catch (e) {
+    why ??= String(e);
+  }
+  throw new ConvexStepError(
+    'board-version',
+    'Couldn’t tell which version of Telepathy the team’s board runs, so nothing was put on it. Check the internet connection and try again.',
+    why,
+  );
 }
 
 /** Calls one of the team's internal functions with the deployment's own key (only whoever deployed it has one). */
