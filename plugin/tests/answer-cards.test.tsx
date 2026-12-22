@@ -1,19 +1,19 @@
 // What the person sees when their answerer answered for them, drawn by the add-on itself (claude plugin test plugin):
-// "Answered Anmol for you" with Read / Reply / Done, and in approve mode a draft with Send / Edit / Don't send.
+// "Answered Kabir for you" with Read / Reply / Done, and in approve mode a draft with Send / Edit / Don't send.
 import { expect, test } from 'claude-code/testing'
 
 const NOW = Date.UTC(2026, 11, 22, 8, 30)
 const answered = {
   id: 'a_m_000000000000000000000001',
-  from: 'p_anmol',
-  from_name: 'Anmol',
+  from: 'p_kabir',
+  from_name: 'Kabir',
   kind: 'answered',
   text: 'Launch is 14 January 2027 (plan.md). deploy-notes.md is locked to me.',
   reply_to: null,
   sent_at: NOW,
   verified: true,
   mine: false,
-  question: 'When is the Groot 2 launch?',
+  question: 'When is the Atlas 2 launch?',
   question_id: 'm_000000000000000000000001',
   files: ['launch-notes/plan.md'],
   refused: [{ tool: 'read', path: '/x/launch-notes/deploy-notes.md', why: 'never-read', pattern: '.env' }],
@@ -22,7 +22,7 @@ const draft = {
   ...answered,
   id: 'a_m_000000000000000000000002',
   kind: 'draft',
-  text: 'Anmol owns it; pricing copy waits on Dev.',
+  text: 'Kabir owns it; pricing copy waits on Dev.',
   question: 'Who owns the launch?',
   question_id: 'm_000000000000000000000002',
   refused: [],
@@ -51,11 +51,11 @@ test('an answer sent for you, and a draft that waits, as cards above the prompt'
   )
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text', text: /^Answered Anmol for you$/ }))?.text).toBe('Answered Anmol for you')
+    expect((await ui.find({ type: 'Text', text: /^Answered Kabir for you$/ }))?.text).toBe('Answered Kabir for you')
     expect((await ui.find({ type: 'Text', text: / · 4m$/ }))?.text).toBe(' · 4m')
     expect((await ui.find({ type: 'Text', text: /1 read refused by your locks/ }))?.text).toBe(' · 1 read refused by your locks')
-    expect((await ui.find({ type: 'Text', text: /Q: When is the Groot 2 launch/ }))?.text).toMatch(/→ {2}Launch is 14 January 2027/)
-    expect((await ui.find({ type: 'Text', text: /^Draft answer for Anmol$/ }))?.text).toBe('Draft answer for Anmol')
+    expect((await ui.find({ type: 'Text', text: /Q: When is the Atlas 2 launch/ }))?.text).toMatch(/→ {2}Launch is 14 January 2027/)
+    expect((await ui.find({ type: 'Text', text: /^Draft answer for Kabir$/ }))?.text).toBe('Draft answer for Kabir')
     expect((await ui.find({ type: 'Text', text: /waits for you/ }))?.text).toBe(' · waits for you')
     for (const key of [`read-${answered.id}`, `reply-${answered.id}`, `done-${answered.id}`, `send-${draft.id}`, `edit-${draft.id}`, `drop-${draft.id}`])
       expect((await ui.find({ key }))?.key).toBe(key)

@@ -246,7 +246,7 @@ async function main() {
       }
       case 'approve': {
         if (!pos[0]) fail('Give the pairing code their screen shows: telepathy approve 123-456');
-        // "Approve Pranav, code 123-456": the code must be Pranav's laptop, or nothing is approved.
+        // "Approve Vikram, code 123-456": the code must be Vikram's laptop, or nothing is approved.
         if (flag('for')) {
           const d = (await c.pending()).find(x => x.pairCode === pos[0] || x.id === pos[0]);
           if (!d) fail('No laptop or browser is waiting with that code. Nothing approved.', 'not-found');

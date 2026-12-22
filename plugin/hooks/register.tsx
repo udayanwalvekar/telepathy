@@ -1,7 +1,7 @@
 // Telepathy's Claude Code add-on. While a chat is open it is attached to this laptop's one Telepathy helper (which
 // holds the live line for every open chat, src/daemon.js) through a tiny relay it starts, and shows each teammate's
 // note as a card above the prompt. When the person's answerer has answered a teammate's question for them, the card
-// says so ("Answered Anmol for you"); in approve mode the answer waits as a draft card with Send, Edit and Don't send.
+// says so ("Answered Kabir for you"); in approve mode the answer waits as a draft card with Send, Edit and Don't send.
 // Nothing reaches Claude unless the person presses Ask Claude; then the note goes in as quoted data from a named
 // teammate, and every tool call is refused until the person types their own next message. The same lock goes on when
 // Claude runs a Telepathy command that reads teammates' words into the chat (--text): the command shows them only

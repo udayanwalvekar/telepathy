@@ -133,7 +133,7 @@ async function setup(flags, ui, home) {
     hint: 'It shows on your board. You can change it later.',
     given: flags.team ?? A.team,
     flag: '--team',
-    placeholder: 'e.g. Groot',
+    placeholder: 'e.g. Atlas',
     validate: v => (!v ? 'Give it a name' : v.length > 80 ? 'Up to 80 characters' : null),
   });
   save();
@@ -183,7 +183,7 @@ async function setup(flags, ui, home) {
         hint: 'Their names, separated by commas. Each gets their own invite line. Leave it empty to add people later.',
         given,
         flag: '--people',
-        placeholder: 'e.g. Anmol, Pranav',
+        placeholder: 'e.g. Kabir, Vikram',
       }),
     );
     save();

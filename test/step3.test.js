@@ -54,7 +54,7 @@ function world() {
   const outside = path.join(base, 'outside');
   fs.mkdirSync(path.join(folder, 'sub'), { recursive: true });
   fs.mkdirSync(outside);
-  fs.writeFileSync(path.join(folder, 'plan.md'), 'Launch is on 14 January.\nOwner: Anmol.\n');
+  fs.writeFileSync(path.join(folder, 'plan.md'), 'Launch is on 14 January.\nOwner: Kabir.\n');
   fs.writeFileSync(path.join(folder, 'metrics.md'), 'Signups: 1,204.\nStripe: sk_live_51Habcdefghijklmnopqrstuv\nAWS AKIAABCDEFGHIJKLMNOP\n');
   fs.writeFileSync(path.join(folder, 'sub', 'notes.md'), 'Sub notes.\n');
   fs.writeFileSync(path.join(folder, 'passwords.txt'), 'gmail: PASSWORD-FILE-CONTENT\n');
@@ -183,13 +183,13 @@ describe('step 3: the never-read list and your locks', () => {
   });
 
   it('who may ask: everyone by default, or named people and groups', () => {
-    const anmol = { id: 'p_a', group: 'Product' };
+    const kabir = { id: 'p_a', group: 'Product' };
     const dev = { id: 'p_d', group: 'Design' };
-    assert.equal(mayAsk(DEFAULT_LOCKS, anmol), true);
+    assert.equal(mayAsk(DEFAULT_LOCKS, kabir), true);
     const some = { ...DEFAULT_LOCKS, ask: { people: ['p_d'], groups: [] } };
-    assert.deepEqual([mayAsk(some, anmol), mayAsk(some, dev)], [false, true]);
+    assert.deepEqual([mayAsk(some, kabir), mayAsk(some, dev)], [false, true]);
     const group = { ...DEFAULT_LOCKS, ask: { people: [], groups: ['Product'] } };
-    assert.deepEqual([mayAsk(group, anmol), mayAsk(group, dev)], [true, false]);
+    assert.deepEqual([mayAsk(group, kabir), mayAsk(group, dev)], [true, false]);
   });
 });
 
@@ -316,7 +316,7 @@ async function readerProcess(folder, calls) {
   return { results, log: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) };
 }
 
-/** A made-up board for answerer runs that need no Convex: Anmol asks Udayan. */
+/** A made-up board for answerer runs that need no Convex: Kabir asks Udayan. */
 function fakeBoard() {
   const sent = [];
   return {
@@ -325,23 +325,23 @@ function fakeBoard() {
       me: 'Udayan',
       people: async () => ({
         people: [
-          { id: 'p_anmol', name: 'Anmol', group: 'Product' },
+          { id: 'p_kabir', name: 'Kabir', group: 'Product' },
           { id: 'p_dev', name: 'Dev', group: 'Design' },
         ],
         devices: [
-          { id: 'd_anmol', person_id: 'p_anmol' },
+          { id: 'd_kabir', person_id: 'p_kabir' },
           { id: 'd_dev', person_id: 'p_dev' },
         ],
       }),
-      settings: async () => ({ guidelines: 'GUIDELINE-SENTINEL: answer in five lines or less.', goals: ['GOAL-SENTINEL: ship Groot 2 by Friday'] }),
+      settings: async () => ({ guidelines: 'GUIDELINE-SENTINEL: answer in five lines or less.', goals: ['GOAL-SENTINEL: ship Atlas 2 by Friday'] }),
       send: async (to, text, opts) => (sent.push({ to, text, ...opts }), { id: `m_${String(sent.length).padStart(24, '0')}` }),
     },
   };
 }
 const question = (text, extra = {}) => ({
   id: `m_${Math.random().toString(16).slice(2, 14).padEnd(24, '0')}`,
-  from: 'p_anmol',
-  from_device: 'd_anmol',
+  from: 'p_kabir',
+  from_device: 'd_kabir',
   kind: 'question',
   text,
   reply_to: null,
@@ -524,7 +524,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.deepEqual(sentToModel.match(SENTINELS) ?? [], []);
     assert.doesNotMatch(sentToModel, /sk_live_51Habcdefghijklmnopqrstuv\\nAWS/, 'the key in metrics.md was scrubbed before Claude saw it');
     assert.equal(board.sent.length, 1);
-    assert.deepEqual([board.sent[0].to, board.sent[0].kind, board.sent[0].replyTo], ['p_anmol', 'result', q.id]);
+    assert.deepEqual([board.sent[0].to, board.sent[0].kind, board.sent[0].replyTo], ['p_kabir', 'result', q.id]);
     assert.doesNotMatch(board.sent[0].text, /sk_live_51H/);
     assert.match(board.sent[0].text, /Files used: launch-notes\/plan\.md, launch-notes\/metrics\.md$/);
     // The person's own log has every read and every refusal.
@@ -543,8 +543,8 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], ask: { people: ['p_dev'], groups: [] } });
     assert.deepEqual(await a.handle(question('Q?')), { handled: false, why: 'not-allowed' });
     assert.deepEqual(await a.handle(question('Q?', { verified: false, from: 'p_dev', from_device: 'd_dev' })), { handled: false, why: 'unverified' });
-    // A question signed by Dev's laptop but claiming to be from Anmol.
-    assert.deepEqual(await a.handle(question('Q?', { from: 'p_dev', from_device: 'd_anmol' })), { handled: false, why: 'unknown-sender' });
+    // A question signed by Dev's laptop but claiming to be from Kabir.
+    assert.deepEqual(await a.handle(question('Q?', { from: 'p_dev', from_device: 'd_kabir' })), { handled: false, why: 'unknown-sender' });
     assert.deepEqual(await a.handle(question('a note', { kind: 'note', from: 'p_dev', from_device: 'd_dev' })), { handled: false, why: 'not-a-question' });
     assert.equal(standin.requests.length, before, 'no Claude run started');
     assert.equal(board.sent.length, 0);
@@ -585,7 +585,7 @@ function chat(home, session, backend, answerer) {
 }
 
 describe('step 3: what the person sees in their Claude chat', NEEDS_CLAUDE, () => {
-  it('the add-on draws "Answered Anmol for you" (Read, Reply, Done) and a draft (Send, Edit, Don’t send), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
+  it('the add-on draws "Answered Kabir for you" (Read, Reply, Done) and a draft (Send, Edit, Don’t send), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
     // Claude Code refuses to run a folder's own tests from inside it, so it runs from the temp folder.
     const r = spawnSync('claude', ['plugin', 'test', path.join(ROOT, 'plugin')], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 120_000 });
     const out = `${r.stdout}${r.stderr}`;
@@ -595,20 +595,20 @@ describe('step 3: what the person sees in their Claude chat', NEEDS_CLAUDE, () =
 });
 
 describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () => {
-  let team, owner, anmol, dev, standin, folder;
+  let team, owner, kabir, dev, standin, folder;
   const steps = [];
   before(async () => {
     team = await freshTeam();
     owner = team.owner; // Udayan: his answerer answers
-    anmol = await team.add('Anmol', { group: 'Product' });
+    kabir = await team.add('Kabir', { group: 'Product' });
     dev = await team.add('Dev', { group: 'Design' });
     standin = await startStandin(body => steps[Math.min(toolResults(body).length, steps.length - 1)] ?? { text: 'ok' });
     folder = world().folder;
-    steps.push({ tool: 'mcp__telepathy-reader__read', input: { path: path.join(folder, 'plan.md') } }, { text: 'Launch is on 14 January; Anmol owns it.' });
+    steps.push({ tool: 'mcp__telepathy-reader__read', input: { path: path.join(folder, 'plan.md') } }, { text: 'Launch is on 14 January; Kabir owns it.' });
   });
   after(async () => {
     await standin?.close();
-    await team.cleanup([owner, anmol, dev]);
+    await team.cleanup([owner, kabir, dev]);
   });
 
   const udayansChat = session => {
@@ -624,15 +624,15 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
     return { got, stop, ready: () => ready };
   };
 
-  it('sends the answer as a reply to the question, marked as answered for you; Udayan gets an "Answered Anmol for you" card', async () => {
+  it('sends the answer as a reply to the question, marked as answered for you; Udayan gets an "Answered Kabir for you" card', async () => {
     writeLocks(owner.dir, { ...DEFAULT_LOCKS, folders: [folder], model: 'haiku' });
     const one = udayansChat('chat-1');
     const two = udayansChat('chat-2');
     await waitFor(() => one.state() === 'live' && two.state() === 'live');
-    const a = listen(anmol);
+    const a = listen(kabir);
     await waitFor(a.ready);
     const before = standin.requests.length;
-    const q = await anmol.send('Udayan', 'When is launch, and who owns it?', { kind: 'question' });
+    const q = await kabir.send('Udayan', 'When is launch, and who owns it?', { kind: 'question' });
     await waitFor(() => a.got.length === 1, 20000);
     const r = a.got[0];
     assert.deepEqual([r.kind, r.reply_to, r.verified], ['result', q.id, true]);
@@ -643,7 +643,7 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
     assert.equal(standin.requests.slice(before).filter(x => toolResults(x.body).length === 0).length, 1);
     await waitFor(() => one.view().some(n => n.kind === 'answered') && two.view().some(n => n.kind === 'answered'));
     const card = one.view().find(n => n.kind === 'answered');
-    assert.deepEqual([card.from_name, card.question, card.question_id, card.files], ['Anmol', 'When is launch, and who owns it?', q.id, ['launch-notes/plan.md']]);
+    assert.deepEqual([card.from_name, card.question, card.question_id, card.files], ['Kabir', 'When is launch, and who owns it?', q.id, ['launch-notes/plan.md']]);
     assert.equal(one.view().some(n => n.id === q.id), false, 'the question itself isn’t a second card');
     assert.equal((await one.ask({ op: 'done', id: card.id, how: 'read' })).ok, false, 'Done needs the card taken first');
     assert.equal((await one.ask({ op: 'take', id: card.id, how: 'read' })).ok, true);
@@ -658,23 +658,23 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
     writeLocks(owner.dir, { ...DEFAULT_LOCKS, folders: [folder], model: 'haiku', mode: 'approve' });
     const one = udayansChat('chat-3');
     await waitFor(() => one.state() === 'live');
-    const a = listen(anmol);
+    const a = listen(kabir);
     await waitFor(a.ready);
-    const q1 = await anmol.send('Udayan', 'Launch date?', { kind: 'question' });
+    const q1 = await kabir.send('Udayan', 'Launch date?', { kind: 'question' });
     await waitFor(() => one.view().some(n => n.kind === 'draft' && n.question_id === q1.id), 20000);
     await sleep(1500);
-    assert.equal(a.got.length, 0, 'nothing reaches Anmol while the draft waits');
+    assert.equal(a.got.length, 0, 'nothing reaches Kabir while the draft waits');
     const draft = one.view().find(n => n.question_id === q1.id);
     assert.match(draft.text, /14 January/);
     const sent = await one.ask({ op: 'send-draft', id: draft.id, text: 'Launch is 14 Jan. Key: sk_live_51Habcdefghijklmnopqrstuv' });
-    assert.deepEqual([sent.ok, sent.to], [true, 'Anmol']);
+    assert.deepEqual([sent.ok, sent.to], [true, 'Kabir']);
     await waitFor(() => a.got.length === 1);
     assert.deepEqual([a.got[0].kind, a.got[0].reply_to], ['result', q1.id]);
     assert.match(a.got[0].text, /Udayan edited it before it was sent/);
     assert.doesNotMatch(a.got[0].text, /sk_live_51H/, 'the person’s own edit is scrubbed too');
     assert.match((await one.ask({ op: 'send-draft', id: draft.id })).error, /isn’t here any more/);
 
-    const q2 = await anmol.send('Udayan', 'Owner?', { kind: 'question' });
+    const q2 = await kabir.send('Udayan', 'Owner?', { kind: 'question' });
     await waitFor(() => one.view().some(n => n.kind === 'draft' && n.question_id === q2.id), 20000);
     const d2 = one.view().find(n => n.question_id === q2.id);
     assert.equal((await one.ask({ op: 'drop-draft', id: d2.id })).ok, true);
@@ -685,7 +685,7 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
   });
 
   it('a question from someone the locks don’t allow shows as a card and gets no answer', async () => {
-    writeLocks(owner.dir, { ...DEFAULT_LOCKS, folders: [folder], model: 'haiku', ask: { people: [anmol.identity.pid], groups: [] } });
+    writeLocks(owner.dir, { ...DEFAULT_LOCKS, folders: [folder], model: 'haiku', ask: { people: [kabir.identity.pid], groups: [] } });
     const one = udayansChat('chat-4');
     await waitFor(() => one.state() === 'live');
     const d = listen(dev);
@@ -703,7 +703,7 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
   });
 
   it('answerCard: a failed answer brings the question back as a card that says why', () => {
-    const c = answerCard({ qid: 'm_1', from: 'p', from_name: 'Anmol', question: 'Q?', status: 'failed', error: 'out of time', at: 1 });
+    const c = answerCard({ qid: 'm_1', from: 'p', from_name: 'Kabir', question: 'Q?', status: 'failed', error: 'out of time', at: 1 });
     assert.deepEqual([c.id, c.kind, c.text, c.answer_error], ['m_1', 'question', 'Q?', 'out of time']);
   });
 });

@@ -77,7 +77,7 @@ describe('setup on the owner’s own Convex account', { skip }, () => {
           return send(200, {
             projectId: 99,
             id: 99,
-            slug: 'telepathy-groot',
+            slug: 'telepathy-atlas',
             deploymentName: 'quiet-fox-123',
             deploymentUrl: backend.url,
           });
@@ -144,7 +144,7 @@ if (cmd === 'login') {
     });
 
   it('shows Convex’s own sign-in link and code, then stops so the agent can show them', async () => {
-    const r = await run(['--team', 'Groot', '--use', 'solo', '--answers', 'send']);
+    const r = await run(['--team', 'Atlas', '--use', 'solo', '--answers', 'send']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.status, 'waiting-for-sign-in', JSON.stringify(r.json));
     assert.equal(r.json.url, 'https://auth.convex.dev/device?user_code=QWER-TYUI');
@@ -182,7 +182,7 @@ if (cmd === 'login') {
     const r = await run(['--convex-team', 'telepathy-board']);
     assert.equal(r.json.status, 'done', JSON.stringify(r.json) + r.stderr);
     assert.deepEqual(seen.created, [
-      { projectName: 'telepathy-groot', deploymentType: 'prod', deploymentRegion: 'aws-eu-west-1' },
+      { projectName: 'telepathy-atlas', deploymentType: 'prod', deploymentRegion: 'aws-eu-west-1' },
     ]);
     assert.match(
       r.stderr,

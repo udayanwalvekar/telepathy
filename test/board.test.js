@@ -21,7 +21,7 @@ import { admin, freshTeam, testDeployment, waitFor } from './convex-helpers.js';
 const LINK_MS = 5 * 60_000;
 const PAIR_MS = 15 * 60_000;
 
-let team, owner, anmol, dev, gita, clients;
+let team, owner, kabir, dev, gita, clients;
 const convexes = [];
 const sessions = [];
 
@@ -57,12 +57,12 @@ function collect(s, fn, args, ms = 600) {
 before(async () => {
   team = await freshTeam();
   owner = team.owner;
-  anmol = await team.add('Anmol', { group: 'Product' });
+  kabir = await team.add('Kabir', { group: 'Product' });
   dev = await team.add('Dev', { group: 'Design' });
   gita = await team.add('Gita', { role: 'guest' });
-  clients = [owner, anmol, dev, gita];
-  await owner.send('Anmol', 'Is the Groot change live?', { kind: 'question' });
-  await anmol.send('Dev', 'Can you look at the new header?');
+  clients = [owner, kabir, dev, gita];
+  await owner.send('Kabir', 'Is the Atlas change live?', { kind: 'question' });
+  await kabir.send('Dev', 'Can you look at the new header?');
   await dev.send('Udayan', 'Private: the offer letter for Priya is in Drive', { kind: 'note' });
   await dev.send('Udayan', 'Which date do sign-ups close?', { kind: 'question' });
 });
@@ -125,7 +125,7 @@ describe('Step 4: the board in a browser', () => {
     assert.deepEqual([st.status, st.pairCode], ['pending', b.out.pairCode]);
     assert.equal((await http.query('board:pairing', { did: b.s.key.did, sig: 'AAAA' })).status, 'unknown');
     // Nobody else can approve someone's browser: not a member, not an admin, not even the owner for another person.
-    const a2 = await browser(anmol, { approve: false });
+    const a2 = await browser(kabir, { approve: false });
     await assert.rejects(owner.approve(a2.out.pairCode), e => e.code === 'forbidden');
     await assert.rejects(dev.approve(b.out.pairCode), e => e.code === 'forbidden');
     // Its own person approves it from their laptop: the waiting browser hears it at once, and can sign in.
@@ -166,8 +166,8 @@ describe('Step 4: the board in a browser', () => {
   });
 
   it("a person sees only conversations they're in, on every read and live update, even with other people's ids", async () => {
-    const b = await browser(anmol);
-    const A = anmol.identity.pid;
+    const b = await browser(kabir);
+    const A = kabir.identity.pid;
     const U = owner.identity.pid;
     const D = dev.identity.pid;
     const theirs = [U, D].sort().join('|');
@@ -191,11 +191,11 @@ describe('Step 4: the board in a browser', () => {
     // A message of theirs by its id looks the same as one that doesn't exist.
     const devToU = (await owner.between(D)).messages[0];
     assert.equal((await b.s.read('board:one', { id: devToU.id })).status, 'not-found');
-    // What waits on Anmol is Anmol's: Udayan's question to him, not Dev's question to Udayan.
+    // What waits on Kabir is Kabir's: Udayan's question to him, not Dev's question to Udayan.
     const w = await b.s.read('board:waiting');
-    assert.deepEqual(w.items.map(i => i.text), ['Is the Groot change live?']);
+    assert.deepEqual(w.items.map(i => i.text), ['Is the Atlas change live?']);
 
-    // Live: while Dev writes to Udayan, Anmol's live views never hand over anything of theirs.
+    // Live: while Dev writes to Udayan, Kabir's live views never hand over anything of theirs.
     const since = 0;
     const seen = collect(b.s, 'board:changes', { scope: 'mine', since }, 900);
     const tailSeen = collect(b.s, 'board:tail', { thread: [A, U].sort().join('|'), from: 0 }, 900);
@@ -223,7 +223,7 @@ describe('Step 4: the board in a browser', () => {
   it('the board in a browser only reads: it can’t send, take delivery, approve, invite or make links', async () => {
     const b = await browser(owner);
     const pending = await browser(owner, { approve: false });
-    const send = { mid: 'm_' + randomBytes(12).toString('hex'), to: anmol.identity.pid, kind: 'note', text: 'from a browser', sentAt: Date.now(), sig: 'x' };
+    const send = { mid: 'm_' + randomBytes(12).toString('hex'), to: kabir.identity.pid, kind: 'note', text: 'from a browser', sentAt: Date.now(), sig: 'x' };
     for (const [fn, args] of [
       ['messages:send', send],
       ['messages:ack', { id: 'm_' + '0'.repeat(24) }],
@@ -241,8 +241,8 @@ describe('Step 4: the board in a browser', () => {
   });
 
   it("a cut-off browser's live view ends at once", async () => {
-    const b = await browser(anmol);
-    const A = anmol.identity.pid;
+    const b = await browser(kabir);
+    const A = kabir.identity.pid;
     let ready = 0;
     for (const [fn, args] of [
       ['board:changes', { scope: 'mine', since: 0 }],
@@ -252,7 +252,7 @@ describe('Step 4: the board in a browser', () => {
       b.s.watch(fn, args, () => ready++);
     await waitFor(() => ready >= 3);
     const t0 = Date.now();
-    await anmol.removeDevice(b.s.key.did);
+    await kabir.removeDevice(b.s.key.did);
     await waitFor(() => b.ended.length > 0, 2000);
     const ms = b.ended[0].at - t0;
     console.log(`# the cut-off browser's live views ended ${ms} ms after its laptop cut it off`);
@@ -261,10 +261,10 @@ describe('Step 4: the board in a browser', () => {
     assert.equal(b.s.watches.size, 0, 'every live view stopped');
     await assert.rejects(b.s.signIn(), e => e.code === 'cut-off');
     // Signing out from the page does the same to that browser alone.
-    const c = await browser(anmol);
+    const c = await browser(kabir);
     await c.s.write('board:signOut');
     await assert.rejects(c.s.signIn(), e => e.code === 'cut-off');
-    assert.equal((await anmol.me()).person.name, 'Anmol', 'the laptop is untouched');
+    assert.equal((await kabir.me()).person.name, 'Kabir', 'the laptop is untouched');
   });
 
   it('a new note costs the board a handful of reads, not the history (counted by Convex itself)', async () => {

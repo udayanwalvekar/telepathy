@@ -18,21 +18,21 @@ const TEAM_SOURCE = '@udayanwalvekar/telepathy@9.9.9';
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 describe('step 5: setup by an agent, and invites with pairing codes', { skip }, () => {
-  let backend, owner, anmol, pranav, stranger;
+  let backend, owner, kabir, vikram, stranger;
   const timings = {};
-  let anmolLine, pranavLine;
+  let kabirLine, vikramLine;
 
   before(async () => {
     backend = await freshBackend();
     owner = person('owner');
-    anmol = person('anmol');
-    pranav = person('pranav');
+    kabir = person('kabir');
+    vikram = person('vikram');
     stranger = person('stranger');
-    fs.mkdirSync(path.join(anmol.home, 'Projects', 'groot'), { recursive: true });
-    fs.writeFileSync(path.join(anmol.home, 'Projects', 'groot', 'status.md'), 'Groot went live on Monday.\n');
+    fs.mkdirSync(path.join(kabir.home, 'Projects', 'atlas'), { recursive: true });
+    fs.writeFileSync(path.join(kabir.home, 'Projects', 'atlas', 'status.md'), 'Atlas went live on Monday.\n');
   });
   after(async () => {
-    for (const p of [owner, anmol, pranav, stranger]) p?.cleanup();
+    for (const p of [owner, kabir, vikram, stranger]) p?.cleanup();
     await backend?.stop();
     if (Object.keys(timings).length) console.log('# timings (ms):', JSON.stringify(timings));
   });
@@ -55,7 +55,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     assert.equal(r.json.status, 'needs-answer');
     assert.equal(r.json.question.id, 'team');
     assert.equal(r.json.question.flag, '--team');
-    r = await owner.run(['setup', '--json', ...ownerBase, '--team', 'Groot']);
+    r = await owner.run(['setup', '--json', ...ownerBase, '--team', 'Atlas']);
     assert.equal(r.json.question.id, 'use');
     assert.deepEqual(
       r.json.question.options.map(o => o.value),
@@ -63,7 +63,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     );
     r = await owner.run(['setup', '--json', ...ownerBase, '--use', 'software']);
     assert.equal(r.json.question.id, 'people', 'the team name was kept from the run before');
-    r = await owner.run(['setup', '--json', ...ownerBase, '--people', 'Anmol, Pranav']);
+    r = await owner.run(['setup', '--json', ...ownerBase, '--people', 'Kabir, Vikram']);
     assert.equal(r.json.question.id, 'answers');
     assert.deepEqual(
       r.json.question.options.map(o => o.value),
@@ -79,15 +79,15 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     timings.owner_setup = Date.now() - t0;
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
-    assert.equal(r.json.team, 'Groot');
+    assert.equal(r.json.team, 'Atlas');
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
     assert.deepEqual(
       r.json.invites.map(i => i.name),
-      ['Anmol', 'Pranav'],
+      ['Kabir', 'Vikram'],
     );
     for (const i of r.json.invites)
       assert.match(i.line, new RegExp(`^Join my team on Telepathy: ${backend.site}/join#tp_[0-9a-f]{32}$`));
-    [anmolLine, pranavLine] = r.json.invites.map(i => i.line);
+    [kabirLine, vikramLine] = r.json.invites.map(i => i.line);
     assert.equal(r.json.installed.claude_addon || !fs.existsSync('/opt/homebrew/bin/claude'), true);
     assert.equal(r.json.installed.codex_skill, true);
     assert.ok(fs.existsSync(path.join(owner.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
@@ -103,7 +103,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     assert.equal(JSON.parse(fs.readFileSync(path.join(owner.tp, 'locks.json'), 'utf8')).mode, 'send');
     // The installed command works and sees the team, its name and its rules.
     const s = await owner.installed(['settings', '--json']);
-    assert.equal(s.json.team, 'Groot');
+    assert.equal(s.json.team, 'Atlas');
     assert.equal(s.json.starting_point, 'software');
     assert.ok(s.json.rules.messaging.some(m => m.to === 'same-group' && m.kinds.includes('task')));
     assert.match(s.json.guidelines, /name the file and branch/);
@@ -159,33 +159,33 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
   let code;
   it('a teammate pastes their line: joined, a pairing code to tell, their two questions, then everything installed', async () => {
     const t0 = Date.now();
-    let r = await anmol.run(['join', anmolLine, '--json', '--answers', 'send']);
+    let r = await kabir.run(['join', kabirLine, '--json', '--answers', 'send']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.status, 'needs-answer');
     assert.equal(r.json.question.id, 'folders');
     code = /(\d{3}-\d{3})/.exec(r.json.tell_person[0])[1];
-    r = await anmol.run(['join', '--json', '--folders', '~/Projects/groot']); // --answers was kept from the first run
+    r = await kabir.run(['join', '--json', '--folders', '~/Projects/atlas']); // --answers was kept from the first run
     timings.teammate_join_until_waiting = Date.now() - t0;
     assert.equal(r.json.status, 'waiting-for-approval', JSON.stringify(r.json));
     assert.equal(r.json.pair_code, code);
-    const locks = JSON.parse(fs.readFileSync(path.join(anmol.tp, 'locks.json'), 'utf8'));
-    assert.deepEqual(locks.folders, [fs.realpathSync(path.join(anmol.home, 'Projects', 'groot'))]);
+    const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
+    assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
     assert.equal(locks.mode, 'send');
-    assert.equal(fs.statSync(path.join(anmol.tp, 'locks.json')).mode & 0o777, 0o600);
-    assert.ok(fs.existsSync(path.join(anmol.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(anmol.home, '.codex', 'skills', 'telepathy-locks', 'SKILL.md')), 'Codex gets the locks skill too');
+    assert.equal(fs.statSync(path.join(kabir.tp, 'locks.json')).mode & 0o777, 0o600);
+    assert.ok(fs.existsSync(path.join(kabir.home, '.codex', 'skills', 'telepathy', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(kabir.home, '.codex', 'skills', 'telepathy-locks', 'SKILL.md')), 'Codex gets the locks skill too');
     // It installed the copy it was run from, not what the team's board names (TEAM_SOURCE).
-    const installedFrom = JSON.parse(fs.readFileSync(path.join(anmol.tp, 'app', 'telepathy-source.json'), 'utf8')).spec;
+    const installedFrom = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'app', 'telepathy-source.json'), 'utf8')).spec;
     assert.equal(installedFrom, ROOT);
     // Nothing of the owner's deployment key reached the teammate.
-    for (const f of allFiles(anmol.root)) assert.ok(!fs.readFileSync(f, 'utf8').includes(backend.adminKey), f);
+    for (const f of allFiles(kabir.root)) assert.ok(!fs.readFileSync(f, 'utf8').includes(backend.adminKey), f);
     // Still locked out until approved.
-    const c = await anmol.installed(['people', '--json']);
+    const c = await kabir.installed(['people', '--json']);
     assert.equal(c.json.code, 'pending');
   });
 
   it('a forwarded invite gets nobody in: used once, and a wrong code approves nothing', async () => {
-    const r = await stranger.run(['join', anmolLine, '--json', '--no-folders', '--answers', 'send']);
+    const r = await stranger.run(['join', kabirLine, '--json', '--no-folders', '--answers', 'send']);
     assert.equal(r.json.status, 'error');
     assert.equal(r.json.code, 'bad-invite');
     const wrong = code === '000-000' ? '111-111' : '000-000';
@@ -198,9 +198,9 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     const p = await owner.installed(['pending', '--json']);
     assert.deepEqual(
       p.json.devices.map(d => [d.person, d.pairCode]),
-      [['Anmol', code]],
+      [['Kabir', code]],
     );
-    const waiting = anmol.installed(['join', '--wait', '--json']);
+    const waiting = kabir.installed(['join', '--wait', '--json']);
     await new Promise(r => setTimeout(r, 1500));
     const t0 = Date.now();
     const a = await owner.installed(['approve', code, '--json']);
@@ -208,9 +208,9 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     const w = await waiting;
     timings.approval_to_in = Date.now() - t0;
     assert.equal(w.json.status, 'done', JSON.stringify(w.json));
-    assert.equal(w.json.you, 'Anmol');
+    assert.equal(w.json.you, 'Kabir');
 
-    // The owner's laptop holds its live line; Anmol's agent asks; it arrives with its proof checked.
+    // The owner's laptop holds its live line; Kabir's agent asks; it arrives with its proof checked.
     const ownerClient = new Client(owner.tp);
     const got = [];
     let ready = false;
@@ -218,11 +218,11 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
     try {
       await waitFor(() => ready, 10_000);
       const t1 = Date.now();
-      const s = await anmol.installed(['ask', 'Udayan', 'Is the Groot change live?', '--json']);
+      const s = await kabir.installed(['ask', 'Udayan', 'Is the Atlas change live?', '--json']);
       assert.equal(s.json.ok, true, JSON.stringify(s.json));
       await waitFor(() => got.length === 1, 10_000);
       timings.note_arrives_after_send_returns = Date.now() - t1;
-      assert.equal(got[0].text, 'Is the Groot change live?');
+      assert.equal(got[0].text, 'Is the Atlas change live?');
       assert.equal(got[0].kind, 'question');
       assert.equal(got[0].verified, true);
     } finally {
@@ -230,22 +230,22 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
       await ownerClient.close();
     }
     const inbox = await owner.installed(['inbox', '--json']);
-    assert.equal(inbox.json.waiting[0].from_name, 'Anmol');
-    const rep = await owner.installed(['reply', 'Anmol', 'Yes, since Monday.', '--json']);
+    assert.equal(inbox.json.waiting[0].from_name, 'Kabir');
+    const rep = await owner.installed(['reply', 'Kabir', 'Yes, since Monday.', '--json']);
     assert.equal(rep.json.ok, true);
     // Who sent what, without their words (see test/words.test.js for --text).
-    const read = await anmol.installed(['read', 'Udayan', '--json']);
+    const read = await kabir.installed(['read', 'Udayan', '--json']);
     assert.deepEqual(
       read.json.messages.map(m => [m.from_name, m.kind, m.text]),
       [
-        ['Anmol', 'question', undefined],
+        ['Kabir', 'question', undefined],
         ['Udayan', 'result', undefined],
       ],
     );
   });
 
   it('a teammate with no answers given in a terminal nobody watches gets one plain line per missing answer', async () => {
-    const r = await pranav.run(['join', pranavLine]);
+    const r = await vikram.run(['join', vikramLine]);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /Your pairing code\s+\d{3}-\d{3}/);
     assert.match(r.stdout, /Telepathy needs one answer: Which folders may your agent read to answer teammates\?/);
@@ -275,16 +275,16 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
 
   it('a teammate turned away can join again with a new invite (the old key is kept aside)', async () => {
     const pending = await owner.installed(['pending', '--json']);
-    const p = pending.json.devices.find(d => d.person === 'Pranav');
+    const p = pending.json.devices.find(d => d.person === 'Vikram');
     const rm = await owner.installed(['remove', p.pairCode, '--json']);
     assert.equal(rm.json.ok, true);
-    const again = await pranav.run(['join', '--json', '--no-folders', '--answers', 'send']);
+    const again = await vikram.run(['join', '--json', '--no-folders', '--answers', 'send']);
     assert.equal(again.json.status, 'error', 'with no new invite, a closed place stays closed');
-    const inv = await owner.installed(['invite', 'Pranav', '--json']);
-    const r = await pranav.run(['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
+    const inv = await owner.installed(['invite', 'Vikram', '--json']);
+    const r = await vikram.run(['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
     assert.equal(r.json.status, 'waiting-for-approval', JSON.stringify(r.json));
     assert.notEqual(r.json.pair_code, p.pairCode);
-    assert.equal(fs.readdirSync(path.join(pranav.tp, 'previous')).length, 1);
+    assert.equal(fs.readdirSync(path.join(vikram.tp, 'previous')).length, 1);
     assert.equal((await owner.installed(['approve', r.json.pair_code, '--json'])).json.ok, true);
   });
 
@@ -323,7 +323,7 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
         '--no-board',
       ]);
       assert.equal(r.json.status, 'done', JSON.stringify(r.json) + r.stderr);
-      assert.equal(r.json.team, 'Groot');
+      assert.equal(r.json.team, 'Atlas');
       assert.equal(r.json.convex.url, second.url);
       assert.match(r.stderr, /Starting over in a new place/);
       const moved = fs.readdirSync(path.join(owner.tp, 'previous'));
