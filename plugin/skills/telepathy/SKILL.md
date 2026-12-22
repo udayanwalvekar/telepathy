@@ -61,9 +61,10 @@ Every command takes `--json`.
 | is Telepathy up to date? | `telepathy updates --json` (it updates itself about once a day) |
 | stop Telepathy updating itself | `telepathy updates off --json`; back on: `telepathy updates on --json` |
 
-Rules: `messaging` is a list of `{ "from", "to", "kinds" }` where from and to are `*`, `same-group` (people in no group count
-as one, so it's everyone until there are groups), `group:<name>`, `role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds
-`messages_per_hour` and `retention_days`. Read the current rules first, change only what they asked, and say the
+Rules: `messaging` is a list of `{ "from", "to", "kinds" }` where from and to are `*`, `same-group`, `group:<name>`,
+`role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds `messages_per_hour` and
+`retention_days`. People in no group count as one group, so on a new team `same-group` is everyone. Someone invited with
+a group gives and gets tasks only inside it, so not with the owner: say so before inviting anyone with `--group`. Read the current rules first, change only what they asked, and say the
 change back in one plain line before saving it ("Design can now give tasks to Product").
 
 What the person's own agent may read to answer teammates (their locks) is the `telepathy-locks` skill.

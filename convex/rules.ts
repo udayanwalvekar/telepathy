@@ -1,6 +1,7 @@
 // The team's rules, checked on every message. A laptop's own locks can only be stricter.
 //   messaging: who may send what to whom ("*", "same-group", "group:<name>", "role:<name>" or a person's id). People in no
-//              group are in the same one: until the team makes groups, that's everyone on it
+//              group count as one group, so on a new team that's everyone. Someone invited with a group is in the same
+//              one only as the others in it, so not as the owner
 //   limits:    hard caps
 //   Guidelines (sentences for every agent) and goals (they guide, never block: his pick, 22 Dec 2026) live
 //   beside the rules as their own settings.

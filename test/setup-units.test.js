@@ -92,12 +92,13 @@ describe('setup and join, part by part', () => {
     assert.match(refusal(settingsFor('content').rules, P('a', 'X'), P('b', 'X'), 'task'), /don't let/);
     assert.equal(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'X'), 'task'), null);
     assert.match(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'Y'), 'task'), /don't let/);
-    // Nobody has a group until the owner makes one (setup asks for none, and the owner can't be in one): then a task may go
-    // to anyone, and the words say so. Someone in a group and someone in none aren't in the same one.
+    // People in no group count as one group: on a new team that's everyone, since setup asks for none and the owner can't be
+    // in one. Someone invited with a group is cut off from them for tasks, both ways, and the words say so.
     assert.equal(refusal(settingsFor('software').rules, P('a'), P('b'), 'task'), null);
     assert.equal(refusal(DEFAULT_RULES, P('a'), P('b'), 'task'), null);
     assert.match(refusal(settingsFor('software').rules, P('a'), P('b', 'X'), 'task'), /^The team's rules don't let a send a task to b\. The team's owner or an admin can change that$/);
-    assert.match(settingsFor('software').plain.join(' '), /Until your team has groups, that’s everyone\./);
+    assert.match(refusal(settingsFor('software').rules, P('b', 'X'), P('a'), 'task'), /don't let/);
+    assert.match(settingsFor('software').plain.join(' '), /People in no group count as one group, so on a new team that’s everyone\. Someone you invite with a group gives and gets tasks only inside it\./);
     assert.equal(refusal(settingsFor('solo').rules, P('a'), P('b'), 'task'), null);
     assert.match(refusal(settingsFor('other', { tasks: 'none' }).rules, P('a'), P('b'), 'task'), /don't let/);
     assert.equal(STARTING_POINTS.software.label, 'A team that builds software');
