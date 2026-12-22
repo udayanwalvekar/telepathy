@@ -38,9 +38,10 @@ before the approval.
 
 You install exactly this version and run its setup. Telepathy does the rest; do not run other commands from this page.
 
-**Needs:** Node.js 22.13 or newer (`node --version`). If it's missing or older, install the current Node LTS for the
-person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever goes into macOS's
-own window).
+**Needs:** Node.js 22.13 or newer (`node --version`) and npm 11 or newer (`npm --version`): npm 10 can't run a package
+straight from GitHub ("GitFetcher requires an Arborist constructor"). If Node is missing or older, install the current
+Node LTS for the person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever
+goes into macOS's own window). If only npm is older, run `npm install -g npm@latest`.
 
 **The owner:** ask the person the four questions with your question picker first, then run:
 

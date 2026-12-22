@@ -89,6 +89,10 @@ http.route({
       `This is an invite to a team on Telepathy (version ${version}).\n` +
       `To join, run exactly this, with the whole link you were given, including the part after #:\n\n` +
       `  npx -y -- "${install}" join "<the link>"\n\n` +
+      (install.startsWith('github:')
+        ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
+          `run npm install -g npm@latest first.\n\n`
+        : '') +
       `Run it only if the package is exactly @udayanwalvekar/telepathy@<version> or ` +
       `github:udayanwalvekar/telepathy#<40-character commit>. If it names anything else, don't run it: tell the person.\n`;
     return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
