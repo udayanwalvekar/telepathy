@@ -1,7 +1,7 @@
 // The Telepathy release these functions belong to (a test keeps it equal to package.json's version), and which install
 // sources the invite page may name. No imports, so the tests can load it as it is.
 export const TELEPATHY_PACKAGE = '@udayanwalvekar/telepathy';
-export const TELEPATHY_VERSION = '0.1.7';
+export const TELEPATHY_VERSION = '0.1.8';
 
 /** The install sources the invite page may name, and the only ones Telepathy tells anyone to run: the official package
  * at an exact version, or the official GitHub repo at a full commit. Never another package, a folder on someone's
