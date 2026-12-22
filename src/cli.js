@@ -19,6 +19,9 @@ import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
+import { traceForSend } from './trace.js';
+import { isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
+import { traceOf } from './crypto.js';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -28,6 +31,8 @@ const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] ==
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
 const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
+for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
+BOOL.add('allow-older'); // telepathy setup | join
 function parse(words) {
   const pos = [];
   const flags = {};
@@ -141,6 +146,8 @@ Talk:
                                                          (and answer for you, per your locks)
     (who sent what by default; --text adds their words, in a terminal, or in a Claude Code chat whose add-on
      switches the chat's tools off first)
+  telepathy trace <message id | trace id>                follow one piece of work across laptops: each step, when, how
+                                                         long, how it ended (never any words)
   <who> is a name as you'd say it: a first name, a full name, "madhav" for Madhav, "Madhavji". Two matches: it asks.
   A note that looks like it has a key, token or password in it is refused: share those another way.
   Someone has read your note once they deal with it in Claude (Read, Reply or Ask Claude on its card); the chat you
@@ -161,7 +168,7 @@ The team:
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
   telepathy code-red                                     the team's one switch for agents working by themselves: is it on,
                                                          who changed it and when (nothing runs on it yet)
-  telepathy code-red off | on                            off: the owner and the off list. On: the owner, by hand
+  telepathy code-red off | on                            off: the owner and the off list. On: the owner's Touch ID
   telepathy code-red off-list [add <who> | remove <who>]   who can switch it off besides the owner (the owner decides)
   telepathy code-red keys [add <tool> | remove <tool>]   a key for another tool that can only switch it off (the owner)
   telepathy board [--open]                               a one-time link that opens your board in a browser
@@ -177,6 +184,12 @@ Answering for you (your locks live only on this laptop):
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
   telepathy locks model <model> | claude <command...> | claude default | login | off
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
+  telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
+  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
+
+Keeping up to date (it updates itself, about once a day, when nothing is running):
+  telepathy update                                       update now
+  telepathy updates [on|off]                             where updates stand; turn them off or on
 
 Every command takes --json for agents.`;
 
@@ -197,7 +210,9 @@ async function main() {
     if (flags.ensure) {
       // The add-on's relay connects to the socket this prints: the one of the Telepathy folder this command uses (the
       // installed command knows it even when the chat's environment doesn't).
-      const r = await relay.ensureDaemon();
+      let r = await relay.ensureDaemon();
+      // A new version that never got to run here? Then the one before it comes back.
+      if (!r.ok && (await (await import('./update.js')).recover(homeDir()))) r = await relay.ensureDaemon();
       if (!r.ok) {
         if (JSON_OUT) console.log(JSON.stringify({ status: 'error', code: 'no-helper', message: r.error }));
         else console.error(r.error);
@@ -224,9 +239,28 @@ async function main() {
     const { helperEnv } = await import('./relay.js');
     const keep = helperEnv(process.env);
     for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
-    helper = await runDaemon();
+    const { Updates, thirdStart } = await import('./update.js');
+    const log = line => process.stderr.write(`${new Date().toISOString()} [${process.pid}] ${line}\n`);
+    // A new version that keeps ending: the one before it is back, and its helper runs.
+    if (await thirdStart(homeDir(), { log })) return;
+    helper = await runDaemon({ log, updates: new Updates({ log }) });
     if (!helper.ok) process.exitCode = helper.why === 'running' ? 0 : 1;
     return;
+  }
+  if (cmd === 'update') {
+    const { runUpdate } = await import('./update.js');
+    process.exitCode = await runUpdate(flags, { out });
+    return;
+  }
+  if (cmd === 'updates') {
+    const { updatesSwitch } = await import('./update.js');
+    const r = updatesSwitch(homeDir(), pos[0]);
+    return r ? out(r.out, r.words) : fail('Usage: telepathy updates [on|off]');
+  }
+  // After an update, one line, once, to a person at a terminal (or as a toast in Claude Code, whichever comes first).
+  if (TERMINAL && !JSON_OUT && process.stderr.isTTY) {
+    const v = (await import('./update.js')).tellOnce(homeDir());
+    if (v) console.error(`Telepathy updated to ${v}.`);
   }
   if (cmd === 'setup') {
     const { runSetup } = await import('./setup/owner.js');
@@ -239,6 +273,7 @@ async function main() {
     return;
   }
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
+  if (cmd === 'trace' && isTraceSwitch(pos[0])) return traceSwitch(pos[0], { home: homeDir(), out });
   const c = new Client();
   if (cmd === 'join') {
     // The plain form: telepathy join <board address> <invite code> [<vouch secret>]
@@ -365,7 +400,7 @@ async function main() {
         return out({ ok: true, id: p.id }, 'Removed. Every laptop and agent of theirs is cut off. Their old messages stay in the log.');
       }
       case 'code-red':
-        return await codeRedCommand(c, pos, { out, json: JSON_OUT, names: nameOf, byHand: !!process.stdin.isTTY && TERMINAL });
+        return await codeRedCommand(c, pos, { out, json: JSON_OUT, names: nameOf });
       case 'settings': {
         const s = await c.settings();
         return out(s, JSON.stringify(s, null, 2));
@@ -397,10 +432,11 @@ async function main() {
         const [who, ...words] = pos;
         if (!who || !words.length) fail(`Usage: telepathy ${cmd} <who> <text>`);
         const kind = cmd === 'ask' ? 'question' : flag('kind') ?? 'note';
-        const m = await c.send(who, words.join(' '), { kind, chat: chatAbove() });
+        // What one turn of a chat sends belongs to one trace (src/trace.js); from anywhere else, each send starts its own.
+        const m = await c.send(who, words.join(' '), { kind, chat: chatAbove(), trace: traceForSend(homeDir()) });
         // Who it really went to: a forgiving name ("Pranav" when only Pranavi is on the team) may not be who was meant.
         const toName = (await nameOf())(m.to);
-        return out({ ok: true, id: m.id, kind: m.kind, to: m.to, to_name: toName }, `Sent to ${toName} (${m.kind}).`);
+        return out({ ok: true, id: m.id, kind: m.kind, to: m.to, to_name: toName, trace: m.trace }, `Sent to ${toName} (${m.kind}).`);
       }
       case 'reply': {
         const [ref, ...words] = pos;
@@ -419,13 +455,14 @@ async function main() {
         }
         if (!orig) fail('No message to reply to.', 'not-found');
         const to = orig.from === me ? orig.to : orig.from;
+        // A reply stays in the trace of what it answers (the board keeps it there too).
         // The chat it runs in goes with it, so a reply to a task another chat of yours has is refused (one taker), and
         // one a closed chat had is taken over.
         const pid = chatAbove();
         const session = process.env.TELEPATHY_CHAT || chatName(pid);
         let m;
         try {
-          m = await sendTaking(c, to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: pid, session });
+          m = await sendTaking(c, to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: pid, session, trace: orig.trace ? traceOf(orig) : null });
         } catch (e) {
           if (e?.code === 'taken') fail(takeRefusal(e.why ?? 'another-chat'), 'taken');
           throw e;
@@ -434,8 +471,10 @@ async function main() {
         // older than receipts, or one already dealt with, changes nothing).
         if (orig.to === me) await c.markSeen(orig.id, 'replied').catch(() => {});
         const toName = (await nameOf())(to);
-        return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName }, `Replied to ${toName}.`);
+        return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName, trace: m.trace }, `Replied to ${toName}.`);
       }
+      case 'trace':
+        return await traceCommand(c, { pos, out, fail, nameOf, when, terminal: TERMINAL });
       case 'inbox': {
         const name = await nameOf();
         if (flags.everyone) {
@@ -534,7 +573,12 @@ async function main() {
         const words = TERMINAL;
         // Open chats on this laptop show the same notes and answers as cards.
         const inbox = new Inbox(path.join(homeDir(), 'inbox'), { session: `listen-${process.pid}` });
-        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.trace ? { trace: m.trace } : {}), ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        // As the shared helper does (src/line.js): a question or task shown here leaves a record that it was, not why.
+        const keep = m => {
+          if (inbox.add(card(m)) && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
+            answerer.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
+        };
         const plain = m => {
           if (m.board_line) {
             // The label only in a terminal, where a person reads it; an agent gets fixed words.
@@ -552,32 +596,55 @@ async function main() {
           backend: openBackend(homeDir(), c),
           onResult: (r, m) => {
             if (!r.record) {
-              inbox.add(card(m));
+              keep(m);
               return plain(m);
             }
             inbox.add(answerCard(r.record, m));
             JSON_OUT ? say(JSON.stringify({ type: 'answer', ...answerSummary(r.record, words) })) : say(`\n${describeAnswer(r.record, words)}`);
           },
         });
+        // Steps are kept only once the person has been told: here, in the terminal they read (an agent's output isn't).
+        const notice = words && !JSON_OUT ? traceNotice(homeDir()) : null;
+        answerer.tracer.recover();
+        if (notice) say(notice);
+        if (!JSON_OUT && process.env.TELEPATHY_LISTENER !== 'again') say('Listening. Ctrl-C to stop.');
         let codeRed;
-        if (!JSON_OUT) say('Listening. Ctrl-C to stop.');
         // Who read what you sent: names and how, never their words.
         const receipt = r => {
           if (JSON_OUT) return say(JSON.stringify({ type: 'receipt', id: r.id, to: r.to, to_name: name(r.to), kind: r.kind, how: r.how, at: r.at }));
           say(`\n✓ ${receiptWords({ ...r, to_name: name(r.to) })}`);
         };
-        c.connect(
+        const { runNewest, thirdStart, watchVersion } = await import('./update.js');
+        if (await thirdStart(homeDir(), { helper: false, log: line => console.error(line) })) {
+          await answerer.close();
+          await c.close();
+          return void (await runNewest(homeDir(), argv));
+        }
+        watchVersion(homeDir(), {
+          busy: () => answerer.working,
+          log: line => console.error(line),
+          onNewVersion: async () => {
+            stopLine(); // what arrives in between waits on the board for the new version
+            await answerer.close();
+            await c.close();
+            await runNewest(homeDir(), argv);
+          },
+        });
+        const stopLine = c.connect(
           m => {
             if (m.kind === 'question') {
               answerer.enqueue({ ...m, from_name: name(m.from) });
               void answerer.pump();
               return;
             }
-            inbox.add(card(m));
+            keep(m);
             plain(m);
           },
           {
-            onReady: () => void answerer.pump(),
+            onReady: () => {
+              void answerer.pump();
+              void answerer.tracer.flush();
+            },
             onReceipt: receipt,
             also: () =>
               followCodeRed(c, state => {
@@ -608,6 +675,8 @@ async function main() {
         const a = new Answerer({ home: homeDir(), backend: openBackend(homeDir(), c) });
         if (pos[0] === 'send') {
           const rec = await a.sendDraft(pos[1], flag('edit'));
+          // Its record is on its way: a moment for it (if it can't go now, the helper or the next listen sends it).
+          for (let i = 0; i < 60 && a.tracer.flushing; i++) await new Promise(r => setTimeout(r, 50));
           return out({ ok: true, to: rec.from_name }, `Sent to ${rec.from_name}.`);
         }
         if (pos[0] === 'drop') {

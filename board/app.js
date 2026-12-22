@@ -3,6 +3,7 @@
 // dealt with in Claude).
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
+import { lasted, layout, namer, titleOf } from './trace.js';
 import { TASK_ENDED, taskWords } from '../plugin/hooks/tasks.js';
 
 const cloud = document.querySelector('meta[name="tp-cloud"]')?.content || '';
@@ -345,10 +346,12 @@ function openDefault() {
 function openThread(key, opts = {}) {
   if (S.open?.key === key) {
     setView('thread');
+    if (S.open.trace) return leaveTrace(opts.scrollTo ? () => jumpTo(opts.scrollTo) : null);
     if (opts.scrollTo) jumpTo(opts.scrollTo);
     return;
   }
   S.open?.tail?.close();
+  dropTrace(S.open);
   S.open = { key, msgs: new Map(), more: false, loading: true, failed: false, tail: null, expanded: new Set(), parents: new Map(), atBottom: true, stick: true, newBelow: 0 };
   setView('thread');
   render();
@@ -462,11 +465,68 @@ function showList() {
   // On a phone the conversation is off screen now: stop listening to it.
   if (S.phone.matches && S.open) {
     S.open.tail?.close();
+    dropTrace(S.open);
     S.open = null;
   }
   render();
 }
-addEventListener('popstate', () => S.view === 'thread' && showList());
+addEventListener('popstate', () => (S.open?.trace ? closeTrace() : S.view === 'thread' && showList()));
+
+// A message's trace: what happened to it, on every laptop, in the conversation's place. Live, and read only. Back (the
+// button, the browser's, or Esc) returns to the conversation exactly where it was.
+function openTrace(id) {
+  const o = S.open;
+  if (!o || o.trace) return;
+  const t = { id, view: null, state: 'loading', unfolded: new Set(), top: F.msgs.scrollTop, atBottom: o.atBottom, watch: null, timer: null, then: null };
+  o.trace = t;
+  if (history.state?.tp !== 'trace') history.pushState({ tp: 'trace' }, '');
+  t.watch = S.s.watch(
+    'traces:one',
+    { id },
+    res => {
+      if (o.trace !== t) return;
+      t.view = res.status === 'ok' ? res : null;
+      t.state = res.status === 'ok' ? 'ok' : 'none';
+      render();
+    },
+    () => {
+      if (o.trace !== t || t.view) return;
+      t.state = 'failed';
+      render();
+    },
+  );
+  renderConvo();
+  F.msgs.scrollTop = 0;
+  F.chead.querySelector('.back')?.focus({ preventScroll: true });
+}
+function dropTrace(o) {
+  if (!o?.trace) return;
+  o.trace.watch?.close();
+  clearTimeout(o.trace.timer);
+  o.trace = null;
+}
+/** Back to the conversation, then on to `then` (a message to show), by the browser's own Back so its history stays true. */
+function leaveTrace(then = null) {
+  if (!S.open?.trace) return then?.();
+  S.open.trace.then = then;
+  if (history.state?.tp === 'trace') history.back();
+  else closeTrace();
+}
+function closeTrace() {
+  const o = S.open;
+  const t = o.trace;
+  dropTrace(o);
+  o.stick = t.atBottom;
+  renderConvo();
+  if (!t.atBottom) F.msgs.scrollTop = t.top;
+  if (t.then) return t.then();
+  F.msgs.querySelector(`[data-trace="${CSS.escape(t.id)}"]`)?.focus({ preventScroll: true });
+}
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || !S.open?.trace) return;
+  e.preventDefault();
+  leaveTrace();
+});
 
 // "Signed out" only once the board confirmed it: until then this browser can still read (and so could another tab of
 // it), so a failed sign-out says so and keeps everything as it was.
@@ -502,7 +562,7 @@ function buildFrame() {
   );
   F.msgs.addEventListener('scroll', () => {
     const o = S.open;
-    if (!o) return;
+    if (!o || o.trace) return;
     o.atBottom = F.msgs.scrollHeight - F.msgs.scrollTop - F.msgs.clientHeight < 40;
     if (o.atBottom) o.newBelow = 0;
     F.jump.hidden = !o.newBelow;
@@ -667,6 +727,7 @@ function renderConvo() {
     return fill(F.msgs, any ? empty('Pick a conversation', 'Your conversations are on the left. Reading them here sends nothing to anyone.') : null);
   }
   F.chead.hidden = false;
+  if (o.trace) return renderTrace(o.trace);
   const mineRow = inThread(o.key);
   const other = otherIn(o.key);
   const title = mineRow ? (other === S.me.id ? 'Notes to yourself' : person(other).name) : pairTitle(o.key);
@@ -712,6 +773,77 @@ function renderConvo() {
   F.jump.hidden = !o.newBelow;
   F.jump.textContent = o.newBelow === 1 ? 'New message' : `${o.newBelow} new messages`;
 }
+
+// ---------- A trace ----------
+
+const clockSeconds = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+/** A person as a trace names them: the first name, but an agent always with its person. */
+const traceName = id => (person(id).agent_of ? person(id).name : firstName(id));
+
+function renderTrace(t) {
+  clearTimeout(t.timer);
+  F.jump.hidden = true;
+  F.foot.textContent = 'Read only. A trace keeps the steps and their times, not what was read or written.';
+  const say = t.view && namer({ me: S.me.id, name: traceName, laptops: t.view.laptops });
+  const title = t.view ? `Trace of ${titleOf(t.view, say).replace(/^Your/, 'your')}` : 'Trace';
+  const l = t.view && layout(t.view, { unfolded: t.unfolded, say });
+  document.title = `${title} · Telepathy`;
+  // What the keyboard is on stays under it through a live update.
+  const held = F.app.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  fill(F.chead,
+    h('button.textbtn.back.always', { type: 'button', 'data-k': 'back', 'aria-label': 'Back to the conversation', on: { click: () => leaveTrace() } }, '‹ Back'),
+    h('div.who', {}, h('span.n', { text: title, title }), l ? h('span.s', { text: `${dayLabel(l.start)}, ${clock(l.start)}${l.outcome ? ` · ${l.outcome}` : ''}` }) : null),
+  );
+  const el = F.msgs;
+  const top = el.scrollTop;
+  if (t.state === 'loading') fill(el, skTrace());
+  else if (t.state === 'failed') fill(el, empty('Couldn’t load this trace', 'Your connection may have dropped.', h('button.btn', { type: 'button', 'data-k': 'again', on: { click: () => { const id = t.id; t.watch?.close(); S.open.trace = null; openTrace(id); } } }, 'Try again')));
+  else if (t.state === 'none') fill(el, empty('No trace here', 'It’s gone (a trace is kept as long as its messages), or it isn’t yours to read.'));
+  else fill(el, traceRows(t, l));
+  el.scrollTop = top;
+  if (held) F.app.querySelector(`[data-k="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
+  // Work that's still going counts up while it's on screen.
+  if (l?.live) t.timer = setTimeout(() => S.open?.trace === t && renderConvo(), 1000);
+}
+function traceRows(t, l) {
+  const out = [];
+  let day = startOfDay(l.start);
+  for (const s of l.stretches) {
+    if (s.gap !== null) {
+      const later = `${lasted(s.gap)} later`;
+      out.push(h('div.t-later', { text: startOfDay(s.start) === day ? later : `${dayLabel(s.start)}, ${later}` }));
+      day = startOfDay(s.start);
+    }
+    out.push(
+      h('ol.t-rows', {}, s.total ? h('li.t-scale', { 'aria-hidden': 'true' }, h('span', { text: '0' }), h('span', { text: lasted(s.total) })) : null, s.rows.map(r => traceRow(t, s, r))),
+    );
+  }
+  if (l.nothing) out.push(h('div.t-note', { text: l.nothing }));
+  if (l.more) out.push(h('div.t-note', { text: 'This trace is long: only its first part is here.' }));
+  return out;
+}
+function traceRow(t, s, r) {
+  if (r.type === 'more')
+    return h('li.t-row.t-more', {}, h('button.more', { type: 'button', 'data-k': r.key, 'aria-expanded': String(r.open), on: { click: () => (r.open ? t.unfolded.delete(r.run) : t.unfolded.add(r.run), renderConvo()) } }, r.title));
+  const place = `${s.total ? `${r.in ? `${lasted(r.in)} in` : 'At the start'}` : clockSeconds(r.end)}${r.took ? `, took ${lasted(r.took)}` : ''}`;
+  const about = r.since ? [`${r.detail[0]} ${clock(r.since)}`] : r.detail;
+  return h(
+    `li.t-row.t-${r.type}${r.bad ? '.bad' : ''}${r.quiet ? '.t-quiet' : ''}${r.unmarked ? '.t-unmarked' : ''}${r.state === 'going' ? '.going' : ''}${r.type === 'work' && r.took == null ? '.t-moment' : ''}`,
+    { vars: { '--x': `${r.x}%`, '--w': `${r.w}%`, '--d': r.depth ?? 0 } },
+    h('span.t-when', { text: r.type === 'message' || r.type === 'work' ? clockSeconds(r.start) : '' }),
+    h('span.t-what', {}, h('span.t-title', { text: r.title, title: r.title }), r.type === 'message' ? seeIt(r) : null, r.warn ? h('span.t-warn', { text: r.warn }) : null, about.length ? h('span.t-about', {}, h('span', {}, about.map(x => h('span', { text: x })))) : null),
+    h('span.t-bar', { role: 'img', 'aria-label': place, title: place }, h('span')),
+    h('span.t-took', { text: r.took == null ? '' : lasted(r.took) }),
+  );
+}
+/** The message itself, by its first line, when this page already holds it (a trace has no words of its own); a link to it. */
+function seeIt(r) {
+  const m = [...S.open.msgs.values()].find(x => x.id === r.id);
+  const go = () => (r.thread === S.open.key ? leaveTrace(() => jumpTo(r.id)) : leaveTrace(() => openThread(r.thread, { scrollTo: r.id })));
+  return h(`button.t-see${m ? '.quote' : '.t-link'}`, { type: 'button', 'data-k': r.key, 'aria-label': m ? `See the message: ${firstLine(m.text)}` : `See the message: ${r.title}`, on: { click: go } }, h('span', { text: m ? firstLine(m.text) : 'See it' }));
+}
+const skTrace = () =>
+  [38, 30, 44, 26, 26, 34].map(w => h('div.t-sk', { 'aria-hidden': 'true' }, h('span.sk.sk-line', { vars: { width: '60px' } }), h('span.sk.sk-line', { vars: { width: `${w * 2}%` } }), h('span.sk.sk-line', { vars: { width: `${100 - w}%` } })));
 
 const KIND = { question: 'Question', task: 'Task', result: 'Result' };
 // Said under every conversation: reading here changes nothing for anyone.
@@ -782,6 +914,9 @@ function meta(m, near) {
   else if (m.delivered_at && !toMe) out.push(`Delivered to ${possessive(m.to)} laptop`);
   // A question or task still waiting for its answer: whether its person has read it yet.
   if (asks && m.open && m.seen_how && !toMe) out.push(seenText(m));
+  // Something to follow: asked, given, answered or replied to. A plain note has nothing behind it.
+  if (asks || m.kind === 'result' || m.reply_to)
+    out.push(h('button.link', { type: 'button', 'data-trace': m.id, 'aria-label': `Trace of this ${m.kind === 'result' ? 'answer' : asks ? m.kind : 'reply'}`, on: { click: () => openTrace(m.id) } }, 'Trace'));
   return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
 }
 function quote(o, id) {

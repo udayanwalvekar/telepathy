@@ -32,7 +32,9 @@ export function heardWords(s, short = false) {
 
 /** How `/code-red` is used, said when it was typed with anything else. */
 export const CODE_RED_USAGE = 'Nothing changed. Type /code-red to see if it’s on, or /code-red off, or /code-red on (the owner only).';
-export const TYPE_IT_YOURSELF = 'Nothing changed. The owner has to type /code-red on in a chat, or run telepathy code-red on in a terminal.';
+export const TYPE_IT_YOURSELF = 'Nothing changed. The owner has to ask for this: they type /code-red on, or tell their agent in a chat.';
+/** Said right before the window shows, so it never comes as a surprise. */
+export const TOUCH_ID = 'If you’re the owner, a window will ask for your Touch ID to switch Code Red on.';
 
 // The `telepathy` command, found the way the add-on's relay finds it (RELAY_SCRIPT in core.js): $1 is this copy's own
 // cli.js, or empty for the installed command.
@@ -43,7 +45,8 @@ const COMMAND_SCRIPT = [
   'exec "$b" "$@"',
 ].join('\n');
 
-/** What the add-on runs when the laptop's helper can't answer: `telepathy code-red [on|off] --json`. */
+/** What the add-on runs to switch it on (Touch ID is asked for there), and when the laptop's helper can't answer:
+ * `telepathy code-red [on|off] --json`. */
 export const codeRedArgv = (cli = '', what = 'status') => ['/bin/sh', '-c', COMMAND_SCRIPT, 'telepathy-code-red', cli ?? '', 'code-red', ...(what === 'status' ? [] : [what]), '--json'];
 
 /** The command's JSON answer in the shape the helper answers with: { ok, code_red } or { ok: false, code, error }. */

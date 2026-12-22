@@ -6,6 +6,8 @@
 //     arriving late, or after a restart, changes nothing.
 //   - Switching off always looks first and names the activation it means to end, so an off that arrives late, after a
 //     newer on, ends nothing.
+//   - Switching on takes the owner's Touch ID every time (touch-id.js), and the board checks it. So it goes only through
+//     the command, never through the helper's socket.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -14,6 +16,7 @@ import { cleanName } from '../plugin/hooks/core.js';
 import { CANT_TELL, NOTHING_RUNS, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
 import { TelepathyError, hiddenError } from './client.js';
 import { sha256 } from './crypto.js';
+import { hasTouchKey, registerTouch, touchKey, touchOn } from './touch-id.js';
 
 const api = anyApi.codeRed;
 const ANSWER_MS = 8000; // how long the board gets to answer before this laptop says it can't tell
@@ -108,12 +111,45 @@ async function within(answer, ms = ANSWER_MS, c = null) {
 export const readCodeRed = (c, ms) => ask(c, 'query', api.status, { fresh: Math.random() }, ms);
 
 /**
- * Switches it, from a fresh look. Resolves { changed, state }; an off that found it off already changed nothing, and so
+ * Switches it on: the owner agrees with their Touch ID in a window on this Mac, to the switch as it was just read.
+ * `onAsk(team)` is called right before the window shows. Resolves { changed, state }.
+ */
+export async function switchOnCodeRed(c, onAsk = () => {}) {
+  const { state, may, on_with: takes } = await readCodeRed(c);
+  if (!may.on) throw new TelepathyError('forbidden', 'Only the team’s owner can switch Code Red on.');
+  if (state.on) return { changed: false, state };
+  if (!takes) throw new TelepathyError('old-board', 'Nothing changed. Your team’s board can’t check Touch ID yet. On the computer that made this team, run telepathy setup to update it.');
+  const here = async () => {
+    const target = (await import('./setup/convex.js')).savedTarget(c.dir);
+    return target?.url === c.identity.url ? target : null; // this is the Mac that made the team
+  };
+  if (!takes.key) {
+    const target = await here();
+    if (!target)
+      throw new TelepathyError('touch-id', 'Nothing changed. Run telepathy setup on the computer that made this team: it sets up Touch ID there. If that computer has no Touch ID, Code Red can’t go on for now.');
+    await registerTouch(c.dir, target, (await import('./setup/common.js')).laptopName());
+  } else if (!hasTouchKey(c.dir) || (await touchKey(c.dir)) !== takes.key.public_key) {
+    // Said without making a key here: a second one would be of no use.
+    const label = cleanName(takes.key.label);
+    throw new TelepathyError(
+      'other-mac',
+      (await here())
+        ? `Nothing changed. Code Red goes on only with the Touch ID key made on ${label}, and that key isn’t here any more. SETUP.md says how to make a new one: "If the Touch ID key is gone".`
+        : `Nothing changed. Code Red goes on only from ${label}, with Touch ID there.`,
+    );
+  }
+  const team = takes.team ? cleanName(takes.team) : 'your team';
+  onAsk(team);
+  const yes = await touchOn(c.dir, { board: takes.board, team, version: state.version, activation: state.activation });
+  return ask(c, 'mutation', api.on, { seen: state.version, ...yes });
+}
+
+/**
+ * Switches it off, from a fresh look. Resolves { changed, state }; one that found it off already changed nothing, and so
  * did one that lost to a newer on (state.on is then true).
  */
-export async function switchCodeRed(c, on, ms) {
+export async function switchOffCodeRed(c, ms) {
   const now = await readCodeRed(c, ms);
-  if (on) return ask(c, 'mutation', api.on, { seen: now.state.version, at: Date.now() }, ms);
   if (!now.state.on) return { changed: false, state: now.state };
   if (!now.may.off) {
     // The board refuses it too; said here because someone who can't stop it needs to know who can.
@@ -185,9 +221,8 @@ export const CODE_RED_USAGE = `Usage: telepathy code-red                        
 const at = ms => new Date(ms).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 const list = names => names.join(', ') || 'nobody';
 
-/** `telepathy code-red ...`. `out(obj, words)` answers; `names()` resolves to a function naming a person by id; `byHand`:
- * a person typed this in a terminal. */
-export async function codeRedCommand(c, pos, { out, json, names, byHand = false }) {
+/** `telepathy code-red ...`. `out(obj, words)` answers; `names()` resolves to a function naming a person by id. */
+export async function codeRedCommand(c, pos, { out, json, names }) {
   const [what, verb, ...rest] = pos;
   const me = c.identity.pid;
   // What to say when the board doesn't answer and it isn't the switch that was asked about.
@@ -226,10 +261,12 @@ export async function codeRedCommand(c, pos, { out, json, names, byHand = false 
           off_list: r.off_list.map(p => cleanName(name(p.id) ?? p.name)),
           keys: r.keys.map(k => ({ id: k.id, name: cleanName(k.name), made_at: k.made_at, used_at: k.used_at })),
           changes: r.changes.map(x => ({ on: x.on, at: x.at, by: x.by && cleanName(x.by), key: x.key && cleanName(x.key) })),
+          on_key: r.on_with?.key ? { name: cleanName(r.on_with.key.label), made_at: r.on_with.key.at } : null,
         }
       : {};
     out({ ...asJson(s, words), ...extra }, () => {
       const lines = [words, `Can switch it off: ${list(s.can_switch_off)}.`];
+      if (extra.on_key) lines.push(`Goes on only with the Touch ID key made on ${extra.on_key.name}, ${at(extra.on_key.made_at)}.`);
       if (extra.keys?.length) lines.push(`Keys that can only stop it: ${extra.keys.map(k => `${k.name} (${k.used_at ? `last used ${at(k.used_at)}` : 'never used'})`).join(', ')}.`);
       if (extra.changes?.length) lines.push('Last changes:', ...extra.changes.map(x => `  ${at(x.at)}  ${x.on ? 'on ' : 'off'}  ${x.key ? `the key ${x.key}` : (x.by ?? 'someone')}`));
       return lines.join('\n');
@@ -237,11 +274,9 @@ export async function codeRedCommand(c, pos, { out, json, names, byHand = false 
   }
 
   async function change(on) {
-    // On is the owner's own hand on the keys: an agent's shell has no terminal, so a note that talks an agent into
-    // running this gets nowhere. (/code-red on, typed in a chat, goes through the laptop's helper.)
-    if (on && !byHand && (await readCodeRed(c)).may.on)
-      return stop('by-hand', 'Nothing changed. Only the owner’s own hand switches Code Red on: type /code-red on in Claude Code, or run telepathy code-red on in a terminal.');
-    const r = await switchCodeRed(c, on);
+    const r = on
+      ? await switchOnCodeRed(c, team => json || console.log(`Touch ID: a window asks you to switch Code Red ON for ${team}. Put your finger on the sensor to agree.`))
+      : await switchOffCodeRed(c);
     const name = await names().catch(() => () => null);
     if (!on && r.state.on)
       return stop('newer-on', `Code Red is still on. ${codeRedWords(asCodeRed(r, { me, name }), Date.now()).replace(/^Code Red is on\. /, '')} That was after your off, so it changed nothing. Say it again to stop this one.`, { code_red: 'on' });

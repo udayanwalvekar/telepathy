@@ -19,6 +19,7 @@ export function codeRedWords(s: CodeRed, now: number): string
 export function heardWords(s: CodeRed, short?: boolean): string | null
 export const CODE_RED_USAGE: string
 export const TYPE_IT_YOURSELF: string
+export const TOUCH_ID: string
 export function codeRedArgv(cli?: string, what?: 'status' | 'on' | 'off'): string[]
 export function codeRedAnswer(stdout: string): CodeRedAnswer
 export function codeRedSettled(r: CodeRedAnswer | undefined): boolean

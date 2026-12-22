@@ -22,6 +22,7 @@ Run the command (use `telepathy` if it is on the PATH, otherwise `~/.telepathy/b
 | only some people or groups | `telepathy locks ask Kabir Vikram group:Design` |
 | stop answering for me | `telepathy locks off` |
 | what did it read or refuse | `telepathy answers log` |
+| stop keeping traces of its work | `telepathy trace off` (`on` again; a trace is each step, how long it took and how it ended, never any words) |
 | what did it answer | `telepathy answers --json` (who asked and what became of it; their words only with `--text`, as in the telepathy skill) |
 
 Before running a change, say it back in one plain line ("Your answerer will be able to read ~/work/atlas"). After it,

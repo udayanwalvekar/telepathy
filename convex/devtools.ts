@@ -4,7 +4,7 @@ import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedOff', 'codeRedKeys', 'codeRedHeard'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -56,6 +56,8 @@ export const peek = internalQuery({
       thread: a.thread ? await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', a.thread!)).unique() : null,
       log: (await ctx.db.query('log').take(10_000)).length,
       invites: (await ctx.db.query('invites').take(10_000)).length,
+      traceLinks: (await ctx.db.query('traceLinks').take(10_000)).length,
+      traceRuns: (await ctx.db.query('traceRuns').take(1000)).length,
     };
   },
 });
@@ -123,6 +125,16 @@ export const clearLimits = internalMutation({
   },
 });
 
+/** Tests play a busy hour: one counter stands at `count`. */
+export const setLimit = internalMutation({
+  args: { key: v.string(), count: v.number() },
+  handler: async (ctx, { key, count }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const row = await ctx.db.query('limits').withIndex('by_key', q => q.eq('key', key)).unique();
+    if (row) await ctx.db.patch('limits', row._id, { count });
+  },
+});
+
 /** Tests play a laptop or browser that joined before 0.1.2 and still waits for its code to be approved (since 0.1.2 an
  * invite or a board link lets it in at once). `newPerson` also plays their person not let in yet. */
 export const pend = internalMutation({
@@ -187,7 +199,21 @@ export const dump = internalQuery({
       devices: await ctx.db.query('devices').take(10_000),
       log: await ctx.db.query('log').take(10_000),
       messages: await ctx.db.query('messages').take(10_000),
+      traceLinks: await ctx.db.query('traceLinks').take(10_000),
+      traceRuns: await ctx.db.query('traceRuns').take(1000),
     };
+  },
+});
+
+/** Tests play a message from before traces: no trace on it, and none that finds it. */
+export const untrace = internalMutation({
+  args: { mid: v.string() },
+  handler: async (ctx, { mid }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', mid)).unique();
+    if (m) await ctx.db.patch('messages', m._id, { trace: undefined });
+    for (const l of await ctx.db.query('traceLinks').take(10_000)) if (l.mid === mid) await ctx.db.delete('traceLinks', l._id);
+    return {};
   },
 });
 

@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#84d6f3d848e65b1772b8ee72f29b6b9a87c3ff0a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -94,20 +94,36 @@ their board.
 
 - The owner's Convex deploy key: only on the owner's laptop, in `~/.telepathy/owner` (mode 600). It can deploy
   Telepathy, set the project's settings and run Telepathy's own functions, nothing else of your Convex account. Never
-  sent to teammates, never read by ordinary commands.
+  sent to teammates. Setup reads it, and so does the first `telepathy code-red on` if setup hasn't put this Mac's Touch ID
+  key on the board yet. No other command does.
 - Telepathy's own Convex sign-in: kept in `~/.telepathy/owner/convex-home` only while setup makes the project, then
   taken back from Convex and deleted. It's never mixed with any other Convex login you have (`~/.convex` is not
   touched).
 - Each laptop's key: `~/.telepathy/identity.json` (mode 600). It never leaves the laptop.
+- Traces of the work Telepathy does for you (each step, how long it took and how it ended, never any words): on your
+  team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
+  is kept before you've been told, and `telepathy trace off` stops it on that laptop.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.
+- What switches Code Red on: a key inside the Mac's Secure Enclave, made by setup on the owner's Mac. It signs only after
+  a Touch ID on that Mac, and it can't leave it. `~/.telepathy/touch-id` holds this Mac's handle to it and the small
+  program that shows the window, built there from `src/touch-id.swift` with Apple's command line tools. The board keeps
+  the public half and never replaces it by itself. There's no command yet to move this to another Mac. Other programs of
+  yours can ask the Mac to use this key too, in a window with other words, and the Mac may count a Touch ID unlock from the
+  last few minutes. Touch the sensor only for a window you asked for.
+  Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with
+  the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
+  `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. A board that hasn't been updated still takes
+  "on" without a finger, so update yours: the owner runs `telepathy setup` again.
 - Stop-only keys you make for another tool: `~/.telepathy/stop-keys` (each file is mode 600), only on the owner's laptop.
   The board keeps a fingerprint of each key, never the key.
 - Telepathy itself: `~/.telepathy/app`, with the `telepathy` command linked into a folder of yours on your PATH
   (`~/.local/bin` or `~/bin` when one of them is on it). If none of your folders is on your PATH, setup adds one line
   to your shell's profile (`~/.zshrc`, `~/.bash_profile` or fish's `config.fish`), marked `# Telepathy`, and says so
   before it does. Nothing is installed outside your home folder and nothing needs a password.
+- Updates: the copy before the last update is kept in `~/.telepathy/app.previous`, and what the last check found is in
+  `~/.telepathy/update.json`. A file called `~/.telepathy/updates-off` means the person turned updates off.
 - The Claude Code add-on (a marketplace called `telepathy`) and the Telepathy skills for Codex
   (`~/.codex/skills/telepathy*`): if you already have a marketplace or a skill of that name that Telepathy didn't make,
   it's left as it is and setup says so.
@@ -153,13 +169,21 @@ Authorization: Bearer <the key>
 | 409 | It's still on. Someone switched it on again after the tool looked, so nothing changed. Look again, then switch that one off. |
 | 400 | Nothing changed. The request didn't name an `activation`. |
 | 401 | The key isn't one your team made, or it was removed. |
-| 429 | Too many tries just now. Wait as many seconds as `Retry-After` says. |
+| 429 | Too many tries just now, and one of these: it wasn't on when you asked, you named an old `activation`, or the key isn't one your team made. Wait as many seconds as `Retry-After` says. |
 
 Anything else, or no answer, means the tool can't tell. It should say that, never that Code Red is off.
 
 Send the key in that header, never in the address, and don't put it on a command line, where other programs on the
-computer can read it. Look only when you're about to switch it off, not on a timer: more than 30 looks a minute are turned
-away. `telepathy code-red keys` lists the keys and when each was last used.
+computer can read it. Look only when you're about to switch it off, not on a timer: while it's off, more than 30 looks a
+minute are turned away. While it's on, a look with your team's key never is, and neither is the off that stops it.
+`telepathy code-red keys` lists the keys and when each was last used.
+
+### If the Touch ID key is gone
+
+Code Red goes on only with the key on the Mac that made the team. If that Mac was erased or replaced, or
+`~/.telepathy/touch-id` was deleted, a new key has to be put on the board, and only you can clear the way for it: in your
+Convex dashboard, open the board's data, delete the one row in the `codeRedTouch` table, then run `telepathy setup` on the
+Mac you made the team on. Switching off works all along.
 `telepathy code-red keys remove Alfred` ends one at once.
 
 ## Other places a board can live
@@ -180,3 +204,38 @@ npx -y -- /path/to/telepathy setup --team-source github:udayanwalvekar/telepathy
 The invite page tells teammates what to install: what setup ran from, when that's the official package or repo, or
 what `--team-source` says (only `@udayanwalvekar/telepathy@<version>` or `github:udayanwalvekar/telepathy#<full
 commit>`; never a folder, which teammates don't have). Run from a copy on your laptop, setup asks for it.
+
+## Staying up to date
+
+Telepathy updates itself. About once a day, while Claude Code is open, a laptop asks GitHub for the newest release:
+
+- It's taken only if it's signed with the maker's key, which works only with Touch ID on their own Mac, if the
+  download is exactly what was signed, and if it's newer than what's there. Otherwise nothing changes. The first install
+  isn't checked this way: that's the exact version in the line you ran.
+- The new copy is built beside the old one and has to start before it's used. It goes in only while no answer is being
+  written. If it then can't start, or keeps stopping in its first minutes, the old copy goes back.
+- The Claude Code add-on and the Codex skills move with it, unless the person removed or changed them. Chats that are
+  open pick up the add-on's part when they're next opened.
+- On the owner's laptop the team's board moves too. Until that laptop updates, the board stays as it is, and laptops
+  that are ahead of it keep working.
+- It never touches the laptop's key, its locks, or the Node it runs on. When a new version needs a newer Node, it says
+  so: install that Node, then run your setup or join line again.
+
+`telepathy update` does it now. `telepathy updates` says where things stand, and `telepathy updates off` or `on` is the
+switch. A copy installed from a folder doesn't update itself.
+
+Setup and join never put an older version over a newer one, on the laptop or on the team's board: they stop, change
+nothing, and say what to run instead. To go back on purpose, add `--allow-older` to the older version's line. (A version
+from before Telepathy could update itself doesn't know that flag: `telepathy setup --source <it> --allow-older` puts it
+on the laptop, `join` on a teammate's, and leaves the board.) What came after that version then stops working, for the
+whole team when the board goes back too. A board that can't say which version it runs is left as it is.
+
+**A laptop set up before Telepathy could update itself needs one line, once.** `telepathy updates` isn't a command there
+yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
+
+```
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a update
+```
+
+The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops
+keep the version they have, and each one runs this line once more, with the commit that holds the new key.

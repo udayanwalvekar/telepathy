@@ -16,6 +16,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
+| **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
 | **Tell** | A heads-up to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
 | **Know it was read** | When a teammate deals with your note in Claude, the chat you sent it from hears it. | "Meera read your note." |
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
@@ -29,15 +30,17 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Who's on the team** | Each person gets an invite line that works once, for one day. Whoever uses it is in, and your board shows you who joined, from which laptop. | The owner or an admin invites, and can remove anyone. |
 | **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one, which vouches for it while it stays on the team. A lost laptop can be cut off at once. | You add your own laptops and agents. |
+| **Updates** | Telepathy updates itself about once a day, when nothing is running. You can turn that off, and update when you want. | You, on your laptop |
 | **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
-| **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on. The owner, and anyone the owner picks, can switch it off. |
+| **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. A task to yourself always goes. | You |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
+| **What gets recorded** | When Telepathy answers a teammate for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
 | **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
 | **No keys in notes** | A note that looks like it has a password, key or token in it is refused before it's kept. | Nobody, it's always on |
@@ -132,7 +135,13 @@ Set it to "Only after I approve each answer". Then every answer waits for you as
 
 ### What is Code Red?
 
-One switch for the whole team, for when agents do tasks for each other by themselves. That part isn't built yet, so today nothing runs when it's on. It starts off, and only the owner can switch it on, by typing it themselves: an agent can't.
+One switch for the whole team, for when agents do tasks for each other by themselves. That part isn't built yet, so today nothing runs when it's on. It starts off, and only the owner can switch it on.
+
+Switching it on takes the owner's Touch ID every time, on the Mac that made the team. A window says Telepathy is trying to "switch Code Red ON for" your team, and it takes a finger on the sensor. An agent on that Mac can make the window appear, but it can't touch the sensor for you. If you see that window and didn't ask for it, press Cancel. For now this needs a Mac with Touch ID. Switching it off never does.
+
+Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. Such a program could also ask for your finger in a window with other words, or your Mac may let it count a Touch ID unlock from the last few minutes. So read the window before you touch the sensor. `telepathy code-red` shows the owner which Mac's Touch ID it goes on with, and since when.
+
+A board that hasn't been updated still takes "on" without a finger, so update yours: the owner runs `telepathy setup` again.
 
 ### How do I stop Code Red?
 
@@ -146,9 +155,37 @@ The owner can also ask their agent who switched it and when, or give another too
 
 For your agent to answer, yes. It answers while a Claude Code chat is open, and for a while after. Questions that come while your laptop is off wait on the board until you next open Claude Code on one of your laptops.
 
+### Can I see what happened to a question I sent?
+
+Yes. Say you asked Kabir something. Press Trace under it on your board, or ask your Claude what happened to it.
+
+You see every step with its time: when you sent it, when it reached Kabir's laptop, what Kabir's agent did there, like read a file or search the files, and when the answer came back. If something went wrong, you see which step and why, in a few plain words. You also see which Claude answered and how many tokens it used.
+
+A trace holds no words of yours or theirs. No questions, no answers, no file names, no commands and no error messages. Only the two people in the conversation and the team owner can see it. It lives on your team's own board, and it's kept as long as your messages are, 90 days to start with.
+
+### Does Telepathy record what I do in Claude?
+
+No. Your own chats are never recorded. A trace holds only what Telepathy does for you, which is answering a teammate or showing you what they asked.
+
+You're told before anything is recorded. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
+
 ### Does it work with Codex?
 
 Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who wrote, and you read their words on the board. Your agent's answers run on Claude, so that part needs Claude Code.
+
+### How does it stay up to date?
+
+By itself. About once a day your laptop looks for a new version, and moves to it when no answer is running. You see one line that says so, with the new version. If the new version doesn't start on your laptop, the old one comes back. Your key, your folders and your settings aren't touched.
+
+The team's board moves to the new version when the owner's laptop does.
+
+To update right away, tell your Claude "update Telepathy". To turn it off, tell it "stop Telepathy updating itself".
+
+### Can someone send my laptop a fake update?
+
+Not without Touch ID on my Mac. Each new version is signed there with a key that can't leave that Mac, and your laptop checks that signature before it takes the update. So getting into my GitHub isn't enough. If the signature is missing or wrong, or the version is older than yours, nothing on your laptop changes.
+
+That key has no backup. If I lose that Mac, updates stop until everyone runs one line once more. What you have keeps working.
 
 ### What if I lose a laptop?
 

@@ -112,6 +112,10 @@ export default defineSchema({
     replyTo: v.optional(v.string()),
     sentAt: v.number(),
     sig: v.string(),
+    // The trace it belongs to: the traceparent its sender signed (its id is made from it), or just the trace's id where
+    // the board worked it out (a reply stays in its parent's; a laptop older than traces signs none). traceLinks finds
+    // a trace's messages, so this needs no index here.
+    trace: v.optional(v.string()),
     // When the first of the recipient's laptops took it (for the board's "delivered"). Each laptop keeps its own
     // place (devices.cursor), so this never decides what a laptop is sent.
     deliveredAt: v.optional(v.number()),
@@ -160,6 +164,39 @@ export default defineSchema({
     .index('by_from_kind', ['from', 'kind', 'sentAt'])
     .index('by_to_kind', ['to', 'kind', 'sentAt'])
     .index('by_kind', ['kind', 'sentAt']),
+
+  // Which messages are in a trace, once for each of the two people: anyone who has a trace's id can send in it, so each
+  // person's own are found without reading past everyone else's. A small table of its own: an index costs another copy of
+  // its whole table, and messages carry their words.
+  traceLinks: defineTable({ trace: v.string(), person: v.string(), mid: v.string() })
+    .index('by_trace', ['trace'])
+    .index('by_person', ['trace', 'person']),
+
+  // What a laptop did about a message (answered it, showed it to its person): one row per piece of work, or one per 100
+  // steps of a long one. Structure only: ids, numbers and words from the lists in spans.js, never anything anyone wrote.
+  traceRuns: defineTable({
+    trace: v.string(),
+    mid: v.string(), // the message it was about
+    thread: v.string(), // that message's conversation: who may read this
+    by: v.string(), // whose laptop, and which
+    device: v.string(),
+    run: v.string(),
+    part: v.number(),
+    at: v.number(), // when it started, on the board's clock
+    work: v.string(),
+    ms: v.optional(v.number()),
+    end: v.string(),
+    why: v.optional(v.string()),
+    model: v.optional(v.string()),
+    tokensIn: v.optional(v.number()),
+    tokensOut: v.optional(v.number()),
+    steps: v.string(), // JSON, each step as spans.js checkStep makes it
+    lost: v.number(), // steps left out because they weren't in a shape the board keeps
+  })
+    .index('by_trace', ['trace', 'run', 'part'])
+    // What one person's laptops did in one conversation, so nobody's records can crowd out another's. `work` is in it
+    // because a card's record is read for its own person and the owner only.
+    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),
@@ -223,6 +260,9 @@ export default defineSchema({
     changedByKey: v.optional(v.string()), // or the name of the stop-only key that did
     changes: v.array(v.object({ on: v.boolean(), at: v.number(), by: v.optional(v.string()), key: v.optional(v.string()) })), // the last 20
   }),
+  // The one key that switches it on: made in the owner's Mac, where it signs only after their Touch ID. At most one row,
+  // put here with the deployment's own key (setOnKey).
+  codeRedTouch: defineTable({ publicKey: v.string(), label: v.string(), at: v.number() }),
   // Who may switch it off besides the owner. The owner keeps this list.
   codeRedOff: defineTable({ pid: v.string(), at: v.number() }).index('by_pid', ['pid']),
   // Keys for another tool of the owner's: each can look at the switch and turn it off, never on. Only the hash is kept.

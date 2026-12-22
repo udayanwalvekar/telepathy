@@ -7,7 +7,7 @@ import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
-import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
+import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, signedTrace, threadKey, traceOf, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
 import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
@@ -25,6 +25,7 @@ const view = (m: {
   sentAt: number;
   sig: string;
   system?: 'joined';
+  trace?: string;
 }) => ({
   id: m.mid,
   from: m.from,
@@ -35,6 +36,7 @@ const view = (m: {
   reply_to: m.replyTo ?? null,
   sent_at: m.sentAt,
   sig: m.sig,
+  trace: m.trace ?? null,
   ...(m.system ? { system: m.system } : {}),
 });
 
@@ -48,6 +50,8 @@ export const send = mutation({
     replyTo: v.optional(v.string()),
     sentAt: v.number(),
     sig: v.string(),
+    // The traceparent this message's id was made from (lib.signedTrace). Laptops older than traces send none.
+    trace: v.optional(v.string()),
     // A reply to a task its person got: the chat it's sent from, and how the task ended (else the reply
     // itself ends it, as answered). See tasks.ts.
     chat: v.optional(v.string()),
@@ -58,6 +62,8 @@ export const send = mutation({
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
     if (!/^m_[0-9a-f]{24}$/.test(a.mid)) throw refuse('bad-request', 'A message needs an id made by its sender');
+    const mine = a.trace === undefined ? null : await signedTrace(a.mid, a.trace);
+    if (a.trace !== undefined && !mine) throw refuse('bad-request', 'A message’s id must be made from its trace');
     if (!a.text.trim() || a.text.length > MAX_TEXT) throw refuse('bad-request', `A message needs text, up to ${MAX_TEXT} characters`);
     if (Math.abs(Date.now() - a.sentAt) > SKEW_MS) throw refuse('stale', 'A message must be sent when it’s signed');
     // A message stays on the board, where the team's owner can read it: never a key, a token or a password.
@@ -111,6 +117,9 @@ export const send = mutation({
     checkChat(a.chat);
     checkChat(a.takeOver);
     if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
+    // A reply stays in its parent's trace, whatever it was signed with. Any other message starts the one it names, or
+    // one worked out from its id.
+    const trace = parent ? await traceOf(parent) : (mine ?? (await traceOf({ mid: a.mid })));
     const row = {
       mid: a.mid,
       from: me.pid,
@@ -121,15 +130,27 @@ export const send = mutation({
       replyTo: a.replyTo,
       sentAt: a.sentAt,
       sig: a.sig,
+      trace: mine === trace ? a.trace : trace,
       ...(a.kind === 'task' ? newTask(Date.now()) : {}),
     };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
-    await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind });
+    await toTrace(ctx, trace, row);
+    // The message it answers is from before traces: it joins its own trace now.
+    if (parent && !parent.trace) {
+      await ctx.db.patch('messages', parent._id, { trace });
+      await toTrace(ctx, trace, parent);
+    }
+    await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind, trace });
     return view(row);
   },
 });
 
-type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' };
+type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined'; trace?: string };
+
+/** Files a message in its trace, for each of its two people. */
+async function toTrace(ctx: MutationCtx, trace: string, m: { mid: string; from: string; to: string }) {
+  for (const person of new Set([m.from, m.to])) await ctx.db.insert('traceLinks', { trace, person, mid: m.mid });
+}
 
 /** Files a message in its conversation and in its recipient's inbox (its place, rseq), so every laptop of theirs is
  * sent it. Used by send and by the board's own lines (auth.joinTx). */

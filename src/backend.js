@@ -12,21 +12,24 @@
 //                                laptop off, why 'clock' or 'bad-key' when it stopped for that. Returns stop().
 //                                onReceipt({ id, to, kind, how, at }) when someone first dealt with a message this
 //                                person sent (how: read, replied, claude).
-//   send(to, text, { kind, replyTo, chat })   send a message to a person, by id (chat: the chat it came from)
+//   send(to, text, { kind, replyTo, chat, trace })   send a message to a person, by id (chat: the chat it came from;
+//                                trace: the one it belongs to)
 //   seen(id, how)                this person dealt with a message in Claude (read, replied, claude): its sender hears
 //                                onTask({ id, from, to, here, state, at, how, why, result }) when a task of theirs changed
 //   takeTask(id, how, chat), releaseTask(id, chat)   one chat takes a task, or gives it back (src/tasks.js)
 //   people()                     { people: [{ id, name, group, agent_of }], devices: [{ id, person_id }] }
 //   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
-//   codeRed                      the team's Code Red switch: read() asks the board afresh, switch(on) changes it,
+//   codeRed                      the team's Code Red switch: read() asks the board afresh, off() stops it,
 //                                heard(version) waits a moment for the laptops to say they heard. connect's
 //                                onCodeRed(state) hears it live. Each resolves with what the board said, or throws
 //                                with a code ('no-answer' when it can't tell).
 //   claimAnswer(id)              true for exactly one of this person's laptops: that one answers the question
+//   connected()                  whether the connection to the board is up right now
+//   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';
-import { followCodeRed, heardBy, readCodeRed, switchCodeRed } from './code-red.js';
+import { followCodeRed, heardBy, readCodeRed, switchOffCodeRed } from './code-red.js';
 import { releaseTask, sendTaking, takeOrTakeOver } from './tasks.js';
 
 // A chat waiting on the helper falls back to the command after about 6 s, so the helper gives up a little sooner.
@@ -57,9 +60,11 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     people: () => c.people(),
     // This laptop's own check of a message, against its pins as they are now (after a look at the team).
     verify: m => c.verify(m),
-    codeRed: { read: () => readCodeRed(c, CHAT_MS), switch: on => switchCodeRed(c, on, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
+    codeRed: { read: () => readCodeRed(c, CHAT_MS), off: () => switchOffCodeRed(c, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
     settings: () => c.settings(),
     claimAnswer: id => c.claimAnswer(id),
+    connected: () => c.connected(),
+    recordTrace: (mid, record) => c.recordTrace(mid, record),
     close: () => c.close(),
   };
 }

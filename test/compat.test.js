@@ -5,19 +5,27 @@
 //   - a 0.1.2 laptop on a board still running 0.1.1: it joins, invites and adds a laptop the old way, with codes
 //   - a 0.1.1 laptop on a 0.1.2 board: it joins, sends, listens and opens the board; what it invites keeps the old
 //     terms its screen promises (seven days, a code to approve)
+//   - traces: what 0.1.1, 0.1.2 and 0.1.3 laptops send still lands in a trace, both ways, with every proof checked; a laptop of
+//     today on a 0.1.2 board sends, asks and answers as before, and the records that board can't take don't pile up
 // The 0.1.1 code comes from this repo's own history; the test is skipped where that or Convex's backend isn't here.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ConvexClient } from 'convex/browser';
 import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import { Client, parseToken } from '../src/client.js';
-import { freshTeam, takeBoardLines, tmpHome, waitFor } from './convex-helpers.js';
+import { anyApi } from 'convex/server';
+import { derivedTrace } from '../src/crypto.js';
+import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
+import { READER_TOOLS } from '../src/reader.js';
+import { markTold } from '../src/trace.js';
+import { admin, freshTeam, takeBoardLines, tmpHome, waitFor } from './convex-helpers.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
 import { ROOT, person } from './sandbox.js';
+import { cli, watchFolder } from './traces-live.mjs';
 
 const OLD = '5acf0d3a1954ce4e035e02d9139dd94f90174c2f';
 const V012 = 'ca3599dbc742cd464bc516efa8c8c14572340932';
@@ -33,6 +41,7 @@ let oldDir;
 let Old;
 const older = {}; // version -> its Client class, from its own copy of the code
 const oldDirs = [];
+const dirs = {}; // version -> the folder of its code
 /** A copy of Telepathy at an older commit, with this copy's node_modules. */
 async function oldCode(commit, version) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-old-'));
@@ -49,6 +58,7 @@ before(async () => {
   older['0.1.1'] = Old;
   older['0.1.2'] = (await oldCode(V012, '0.1.2')).Client;
   older['0.1.3'] = (await oldCode(V013, '0.1.3')).Client; // from before Code Red
+  [dirs['0.1.1'], dirs['0.1.2'], dirs['0.1.3']] = oldDirs;
 });
 after(() => {
   for (const d of oldDirs) fs.rmSync(d, { recursive: true, force: true });
@@ -292,7 +302,10 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
   });
 
   it('while Code Red goes on and off, 0.1.1, 0.1.2 and 0.1.3 laptops send and hear notes as before, and count as not having heard it', async () => {
-    const { switchCodeRed, readCodeRed } = await import('../src/code-red.js');
+    const { switchOnCodeRed, switchOffCodeRed, readCodeRed } = await import('../src/code-red.js');
+    const [{ standInTouch }, { touchKey }] = await Promise.all([import('./touch-id-standin.mjs'), import('../src/touch-id.js')]);
+    standInTouch(owner.dir);
+    await admin().mutation(anyApi.codeRed.setOnKey, { public_key: await touchKey(owner.dir), label: 'Udayan’s Mac' });
     const olds = [];
     for (const [name, C] of [['Uma', older['0.1.1']], ['Zoya', older['0.1.2']], ['Omar', older['0.1.3']]]) {
       const c = new C(tmpHome());
@@ -305,7 +318,7 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
     await takeBoardLines(owner);
     await owner.people();
     for (const on of [true, false]) {
-      assert.equal((await switchCodeRed(owner, on)).state.on, on);
+      assert.equal((await (on ? switchOnCodeRed : switchOffCodeRed)(owner)).state.on, on);
       for (const o of olds) {
         const m = await owner.send(o.name, `Code Red is ${on ? 'on' : 'off'}`);
         await waitFor(() => o.got.some(x => x.id === m.id && x.verified));
@@ -337,6 +350,217 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
     await waitFor(() => got.some(m => m.id === q.id));
     stop();
     assert.equal(got.find(m => m.id === q.id).new_device, true);
+  });
+});
+
+/** Runs an older version's own command, as that laptop would. */
+const oldCli = (version, home, args) => cli(home, args, { file: path.join(dirs[version], 'src', 'cli.js') });
+/** An older version's own `telepathy listen`, running: what it hears, line by line. */
+function oldListen(version, home, env = {}) {
+  const child = spawn(process.execPath, ['--no-warnings', path.join(dirs[version] ?? ROOT, 'src', 'cli.js'), 'listen', '--json'], {
+    env: { ...process.env, TELEPATHY_HOME: home, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const gone = new Promise(r => child.once('exit', r)); // from the start: stopping it twice is fine
+  const got = [];
+  let buf = '';
+  let err = '';
+  child.stdout.on('data', d => {
+    buf += d;
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      try {
+        got.push(JSON.parse(buf.slice(0, i)));
+      } catch {}
+      buf = buf.slice(i + 1);
+    }
+  });
+  child.stderr.on('data', d => (err += d));
+  return {
+    got,
+    errors: () => err,
+    stop: () => {
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 10_000).unref();
+      return gone;
+    },
+  };
+}
+/** Claude Code's part, played by a small program (the answers' words don't matter here): reports the start the answerer
+ * expects, reads nothing, answers. */
+function playedClaude() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-played-'));
+  oldDirs.push(dir);
+  const f = path.join(dir, 'claude.mjs');
+  fs.writeFileSync(
+    f,
+    `const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
+say({ type: 'system', subtype: 'init', cwd: process.cwd(), model: 'claude-haiku-5-5', tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], memory_paths: {}, permissionMode: 'dontAsk', apiKeySource: 'none' });
+setTimeout(() => say({ type: 'result', subtype: 'success', is_error: false, result: 'On 14 January.' }), 50);
+`,
+  );
+  return { TELEPATHY_CLAUDE: `${process.execPath} ${f}` };
+}
+/** Its answerer may answer from one small folder. */
+function mayAnswer(home) {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-notes-')));
+  oldDirs.push(folder);
+  fs.writeFileSync(path.join(folder, 'plan.md'), 'Launch is on 14 January.\n');
+  writeLocks(home, { ...DEFAULT_LOCKS, folders: [folder] });
+}
+const hexOf = t => /^00-([0-9a-f]{32})-/.exec(t ?? '')?.[1] ?? t;
+
+describe('traces with 0.1.1, 0.1.2 and 0.1.3 laptops on today’s board', { skip }, () => {
+  let team, owner, claude;
+  const clients = [];
+  const lines = [];
+  before(async () => {
+    team = await freshTeam();
+    owner = team.owner; // Udayan: today's laptop
+    clients.push(owner);
+    claude = playedClaude();
+    mayAnswer(owner.dir);
+    markTold(owner.dir); // Udayan was told what a trace keeps
+  });
+  after(async () => {
+    for (const l of lines) await l.stop();
+    for (const c of clients) await c.close().catch(() => {});
+    await team.cleanup([]);
+  });
+
+  for (const version of ['0.1.1', '0.1.2', '0.1.3'])
+    it(`a ${version} laptop asks and is answered, answers, sends, replies and listens; proofs hold both ways, and all of it lands in a trace`, async () => {
+      const name = { '0.1.1': 'Tara', '0.1.2': 'Ravi', '0.1.3': 'Isha' }[version];
+      const old = new older[version](tmpHome());
+      clients.push(old);
+      assert.equal((await old.join(team.url, await owner.invite({ name }), { label: `${name}’s laptop` })).status, 'active');
+      await takeBoardLines(owner);
+      await owner.people();
+      const mayTell = async (id, n = 1) => {
+        let t;
+        await waitFor(async () => (t = await owner.trace(id)).runs.filter(r => r.end !== 'open').length >= n, 60_000);
+        return t;
+      };
+
+      // It asks; Udayan's answerer (today's `telepathy listen`) answers; it hears the answer with the proof checked.
+      const mine = oldListen(null, owner.dir, claude);
+      const theirs = oldListen(version, old.dir, claude);
+      lines.push(mine, theirs);
+      const asked = await oldCli(version, old.dir, ['ask', 'Udayan', 'When is launch?', '--json']);
+      assert.equal(asked.json?.ok, true, asked.stdout + asked.stderr);
+      const q = asked.json.id;
+      await waitFor(() => theirs.got.some(m => m.type === 'message' && m.kind === 'result'), 60_000).catch(() => {});
+      const answer = theirs.got.find(m => m.kind === 'result');
+      assert.equal(answer?.verified, true, JSON.stringify(theirs.got) + theirs.errors() + mine.errors());
+      const t1 = await mayTell(q);
+      assert.deepEqual(t1.messages.map(m => [m.id, m.kind]), [[q, 'question'], [answer.id, 'result']]);
+      assert.deepEqual(t1.runs.map(r => [r.work, r.end, r.device]), [['answer', 'ok', owner.identity.did]]);
+      // It signed no trace: both sides work out the same one from the message's own id.
+      assert.equal(t1.trace, derivedTrace(q));
+      // The older command prints what it always did.
+      assert.equal(asked.json.kind, 'question');
+
+      // It sends a note, and today's laptop hears it with the proof checked.
+      const note = await oldCli(version, old.dir, ['send', 'Udayan', `Hello from ${version}`, '--json']);
+      await waitFor(() => mine.got.some(m => m.id === note.json.id), 60_000);
+      assert.equal(mine.got.find(m => m.id === note.json.id).verified, true);
+      // Today's laptop replies, and it hears that; it replies in turn: one trace, three messages.
+      const back = await cli(owner.dir, ['reply', note.json.id, 'Hello back', '--json']);
+      assert.equal(back.json?.ok, true, back.stdout + back.stderr);
+      await waitFor(() => theirs.got.some(m => m.id === back.json.id), 60_000);
+      assert.equal(theirs.got.find(m => m.id === back.json.id).verified, true, 'an older laptop checks a traced message as before');
+      const again = await oldCli(version, old.dir, ['reply', back.json.id, 'And once more', '--json']);
+      assert.equal(again.json?.ok, true, again.stdout + again.stderr);
+      await waitFor(() => mine.got.some(m => m.id === again.json.id), 60_000);
+      assert.equal(mine.got.find(m => m.id === again.json.id).verified, true);
+      assert.deepEqual((await owner.trace(note.json.id)).messages.map(m => m.id), [note.json.id, back.json.id, again.json.id]);
+      assert.equal(hexOf(back.json.trace), derivedTrace(note.json.id));
+
+      // Today's laptop asks; the older one's own answerer answers; the answer is in the question's trace, and the board
+      // says that laptop took it though it keeps no steps.
+      mayAnswer(old.dir);
+      const mineAsked = await cli(owner.dir, ['ask', name, 'And yours?', '--json']);
+      assert.equal(mineAsked.json?.ok, true, mineAsked.stdout + mineAsked.stderr);
+      await waitFor(() => mine.got.some(m => m.type === 'message' && m.kind === 'result'), 60_000).catch(() => {});
+      const heard = mine.got.find(m => m.kind === 'result');
+      assert.equal(heard?.verified, true, JSON.stringify(mine.got) + theirs.errors());
+      const t2 = await owner.trace(mineAsked.json.id);
+      assert.equal(t2.trace, mineAsked.json.trace);
+      assert.deepEqual(t2.messages.map(m => m.id), [mineAsked.json.id, heard.id]);
+      assert.deepEqual([t2.runs, t2.messages[0].claimed_by], [[], old.identity.did]);
+      const shown = await cli(owner.dir, ['trace', mineAsked.json.id, '--json']);
+      assert.equal(shown.code, 0, shown.stdout + shown.stderr);
+      assert.deepEqual(shown.json.items.map(i => [i.kind ?? i.work, i.laptop, i.recorded]), [['question', 'Udayan’s laptop', undefined], ['answer', `${name}’s laptop`, false], ['result', `${name}’s laptop`, undefined]]);
+      await theirs.stop();
+      await mine.stop();
+    });
+});
+
+// A production board (setup makes one) keeps its errors to itself: all a laptop hears is "Server Error".
+for (const production of [false, true])
+describe(`a laptop of today on a 0.1.2 board (no traces there)${production ? ', in production' : ''}`, { skip }, () => {
+  let backend, boss, bossClient, nina, claude;
+  const lines = [];
+  before(async () => {
+    backend = await freshBackend({ production });
+    boss = person(`v012owner${production ? 'p' : ''}`);
+    claude = playedClaude();
+    const r = await boss.run(
+      ['--no-warnings', path.join(dirs['0.1.2'], 'src', 'cli.js'), 'setup', '--json', '--convex-url', backend.url, '--convex-admin-key', backend.adminKey, '--source', dirs['0.1.2'], '--team-source', `github:udayanwalvekar/telepathy#${V012}`, '--name', 'Udayan', '--team', 'Last week’s board', '--use', 'solo', '--people', 'none', '--answers', 'send', '--no-board'],
+      { bin: process.execPath, timeout: 300_000 },
+    );
+    assert.equal(r.json?.status, 'done', r.stdout.slice(-2000) + r.stderr.slice(-2000));
+    bossClient = new older['0.1.2'](boss.tp);
+    nina = new Client(tmpHome());
+    assert.equal((await nina.join(backend.url, await bossClient.invite({ name: 'Nina' }), { label: 'Nina’s laptop' })).status, 'active');
+    await nina.people();
+    mayAnswer(nina.dir);
+    markTold(nina.dir);
+  });
+  after(async () => {
+    for (const l of lines) await l.stop();
+    await nina?.close().catch(() => {});
+    await bossClient?.close().catch(() => {});
+    if (nina) fs.rmSync(nina.dir, { recursive: true, force: true });
+    boss?.cleanup();
+    await backend?.stop();
+  });
+
+  it('it sends, asks, answers and replies as before; the records that board doesn’t know go nowhere and don’t pile up', async () => {
+    const theirs = oldListen('0.1.2', boss.tp);
+    lines.push(theirs);
+    const sent = await cli(nina.dir, ['send', 'Udayan', 'Hello from today', '--json']);
+    assert.equal(sent.json?.ok, true, sent.stdout + sent.stderr);
+    await waitFor(() => theirs.got.some(m => m.id === sent.json.id), 60_000);
+    assert.equal(theirs.got.find(m => m.id === sent.json.id).verified, true, 'the proof still holds without the trace beside it');
+
+    const disk = watchFolder(path.join(nina.dir, 'traces'));
+    const mine = oldListen(null, nina.dir, claude);
+    lines.push(mine);
+    const asked = await oldCli('0.1.2', boss.tp, ['ask', 'Nina', 'When is launch?', '--json']);
+    assert.equal(asked.json?.ok, true, asked.stdout + asked.stderr);
+    await waitFor(() => theirs.got.some(m => m.kind === 'result'), 60_000).catch(() => {});
+    const answer = theirs.got.find(m => m.kind === 'result');
+    assert.equal(answer?.verified, true, JSON.stringify([theirs.got, mine.got]) + mine.errors());
+    const history = await bossClient.history([bossClient.identity.pid, nina.identity.pid].sort().join('|'));
+    assert.equal(history.messages.find(m => m.id === answer.id).reply_to, asked.json.id);
+
+    // The record had nowhere to go: dropped, not kept for ever.
+    const waiting = () => (fs.existsSync(path.join(nina.dir, 'traces')) ? fs.readdirSync(path.join(nina.dir, 'traces')) : []);
+    await waitFor(() => !waiting().length, 60_000).catch(() => {});
+    assert.deepEqual(waiting(), []);
+    assert.ok(disk.seen().some(f => f.text.includes(asked.json.id)), 'there was one, until that board refused it');
+    disk.stop();
+    assert.equal(mine.errors(), '', 'and it says nothing about it');
+
+    const reply = await cli(nina.dir, ['reply', asked.json.id, 'It’s the 14th', '--json']);
+    assert.equal(reply.json?.ok, true, reply.stdout + reply.stderr);
+    await waitFor(() => theirs.got.some(m => m.id === reply.json.id), 60_000);
+    assert.equal(theirs.got.find(m => m.id === reply.json.id).verified, true);
+
+    // Asking that board for a trace says why there is none.
+    const t = await cli(nina.dir, ['trace', asked.json.id, '--json']);
+    assert.notEqual(t.code, 0);
+    assert.equal(t.json.code, 'old-board', t.stdout);
   });
 });
 

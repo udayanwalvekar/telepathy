@@ -37,12 +37,14 @@ import {
   helloFor,
   relayArgv,
   relayRetry,
+  updatedWords,
 } from './core.js'
 import type { CodeRed, CodeRedAnswer } from './code-red.js'
 import {
   CANT_TELL,
   CODE_RED_USAGE,
   NOTHING_RUNS,
+  TOUCH_ID,
   TYPE_IT_YOURSELF,
   codeRedAnswer,
   codeRedArgv,
@@ -73,6 +75,7 @@ const waiting = new Map<number, (r: Result) => void>()
 const inFlight = new Set<string>()
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
+let noticeShown = false // the helper knows this chat drew the card about traces
 // The notes put off with Later, as the helper last said: the quiet line by the prompt says when the first is back.
 let putOff: { from_name?: string; until: number }[] = []
 let laterShown = ''
@@ -154,6 +157,10 @@ async function handle($: $, raw: string) {
     done?.({ ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red })
   } else if (ev.type === 'code-red') {
     await heardCodeRed($, ev)
+  } else if (ev.type === 'updated') {
+    // Telepathy updated itself: said once, in the first chat the new helper hears from.
+    const words = updatedWords(ev.version)
+    if (words) $.ui.toast(words)
   }
 }
 
@@ -388,15 +395,22 @@ async function heardCodeRed($: $, s: CodeRed) {
 }
 
 /**
- * Asks the laptop's helper; when it can't say (it isn't running, it's older, it didn't answer), the command itself. An
- * on is asked once, of the helper only: it may have gone through and been switched off by someone since, so a second try
- * would undo their off. The command then only looks.
+ * Asks the laptop's helper; when it can't say (it isn't running, it's older, it didn't answer), the command itself. On
+ * goes only through the command, which shows the Touch ID window. It's asked once: an on that got no answer may have gone
+ * through and been switched off by someone since, so this then only looks.
  */
 async function askCodeRed($: $, what: 'status' | 'on' | 'off'): Promise<CodeRedAnswer> {
+  if (what === 'on') {
+    const r = await runCodeRed($, 'on', 180_000)
+    return codeRedSettled(r) ? r : askCodeRed($, 'status')
+  }
   const r = await helper($, { op: 'code-red', do: what }, 6000)
-  if (codeRedSettled(r)) return r
+  return codeRedSettled(r) ? r : runCodeRed($, what, 30_000)
+}
+
+async function runCodeRed($: $, what: 'status' | 'on' | 'off', timeoutMs: number): Promise<CodeRedAnswer> {
   try {
-    return codeRedAnswer((await $.process.run(codeRedArgv(await ownCli($), what === 'on' ? 'status' : what), { timeoutMs: 30_000 })).stdout)
+    return codeRedAnswer((await $.process.run(codeRedArgv(await ownCli($), what), { timeoutMs })).stdout)
   } catch {
     return { ok: false, code: 'no-answer' }
   }
@@ -406,7 +420,8 @@ async function askCodeRed($: $, what: 'status' | 'on' | 'off'): Promise<CodeRedA
 async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
   codeReds++
   try {
-    if (what !== 'status') sayCodeRed($, `Switching Code Red ${what}…`, 2500)
+    if (what === 'on') sayCodeRed($, TOUCH_ID)
+    else if (what === 'off') sayCodeRed($, 'Switching Code Red off…', 2500)
     const r = await askCodeRed($, what)
     const s = r.ok ? r.code_red : undefined
     if (!s) return sayCodeRed($, codeRedSettled(r) && r.error ? clean(r.error).text : CANT_TELL)
@@ -453,12 +468,12 @@ export const register: Register = on => {
     return started
   })
 
-  // Typed in any chat, at any time, tools off or Claude in the middle of something. Off always goes; on only when the
-  // person typed it here or on their phone, never from another add-on, a schedule or a message.
+  // Typed in any chat, at any time, tools off or Claude in the middle of something. Off always goes. On takes the
+  // owner's Touch ID whoever asks; asked by another add-on, a schedule or a message, not even the window shows.
   on('command.run', { command: 'code-red' }, ($, e) => {
     const what = e.args.trim().toLowerCase().replace(/[.!]+$/, '') || 'status'
     if (what !== 'status' && what !== 'on' && what !== 'off') sayCodeRed($, CODE_RED_USAGE)
-    else if (what === 'on' && e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') sayCodeRed($, TYPE_IT_YOURSELF)
+    else if (what === 'on' && !['composer', 'bridge', 'sdk'].includes(e.origin.kind)) sayCodeRed($, TYPE_IT_YOURSELF)
     else void codeRedCommand($, what).catch(() => sayCodeRed($, CANT_TELL))
     return {}
   })
@@ -502,7 +517,11 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await update($, lock, s => lockTurnStart(s, e))
+    if (e.agentId === undefined) {
+      await update($, lock, s => lockTurnStart(s, e))
+      // What this turn sends gets one trace: the helper keeps its random id on this laptop. Never waited for.
+      void helper($, { op: 'turn' }).catch(() => {})
+    }
     return next(e)
   })
 
@@ -611,8 +630,35 @@ export const register: Register = on => {
       )
     }
 
+    // Telepathy's own words about traces (src/trace.js), whole. Nothing is recorded until they were on screen, and this
+    // is where that's known, so the helper is told (again at the next drawing, if it couldn't be).
+    const traceCard = (n: CardNote) => {
+      if (!noticeShown) {
+        noticeShown = true
+        void helper($, { op: 'shown', id: n.id }).then(r => {
+          if (!r.ok) noticeShown = false
+        })
+      }
+      return (
+        <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+            <Box flexShrink={0}>
+              <Text color="claude">{'▌ ● '}</Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text wrap="wrap">{clean(n.text).text.replace(/\s+/g, ' ').trim()}</Text>
+            </Box>
+          </Box>
+          <Box flexShrink={0}>
+            <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+          </Box>
+        </Box>
+      )
+    }
+
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
+      if (n.board_line === 'trace') return traceCard(n)
       if (n.board_line) {
         // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
         // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing
