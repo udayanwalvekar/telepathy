@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#65a66a84cb45cb92ba6334965d830b93e187b8f1 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -233,7 +233,7 @@ whole team when the board goes back too. A board that can't say which version it
 yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#<commit> update
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a update
 ```
 
 The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops
