@@ -15,6 +15,8 @@
 //   send(to, text, { kind, replyTo, chat, trace })   send a message to a person, by id (chat: the chat it came from;
 //                                trace: the one it belongs to)
 //   seen(id, how)                this person dealt with a message in Claude (read, replied, claude): its sender hears
+//                                onTask({ id, from, to, here, state, at, how, why, result }) when a task of theirs changed
+//   takeTask(id, how, chat), releaseTask(id, chat)   one chat takes a task, or gives it back (src/tasks.js)
 //   people()                     { people: [{ id, name, group, agent_of }], devices: [{ id, person_id }] }
 //   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
 //   codeRed                      the team's Code Red switch: read() asks the board afresh, switch(on) changes it,
@@ -28,6 +30,7 @@
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';
 import { followCodeRed, heardBy, readCodeRed, switchCodeRed } from './code-red.js';
+import { releaseTask, sendTaking, takeOrTakeOver } from './tasks.js';
 
 // A chat waiting on the helper falls back to the command after about 6 s, so the helper gives up a little sooner.
 const CHAT_MS = 2500;
@@ -37,15 +40,21 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     joined: c.joined,
     me: c.identity?.name ?? null,
     pid: c.identity?.pid ?? null,
-    connect: (onMessage, { onReady, onClose, onReceipt, onCodeRed } = {}) =>
+    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed } = {}) =>
       c.connect(onMessage, {
         onReady,
         onReceipt,
+        onTask,
         ...(onCodeRed ? { also: () => followCodeRed(c, onCodeRed) } : {}),
         onClose: code => onClose?.({ cutOff: code === 4003, ...(typeof code === 'string' ? { why: code } : {}) }),
       }),
     send: (to, text, opts) => c.send(to, text, opts),
     seen: (id, how) => c.markSeen(id, how),
+    // Tasks: this person's id, and one chat taking a task or giving it back (src/tasks.js).
+    meId: c.identity?.pid ?? null,
+    takeTask: (id, how, chat) => takeOrTakeOver(c, id, how, chat),
+    sendTaking: (to, text, opts) => sendTaking(c, to, text, opts),
+    releaseTask: (id, chat) => releaseTask(c, id, chat),
     // Which chat of this laptop's sent a message (its Claude Code process), if one did.
     sentFrom: id => sentFrom(c.dir, id)?.chat ?? null,
     people: () => c.people(),

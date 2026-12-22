@@ -359,7 +359,8 @@ describe('step 2: each chat’s helper, through the one backend door', () => {
     const r = await two.ask({ op: 'reply', id: m.id, text: 'Yes, since 11.' });
     assert.deepEqual([r.ok, r.to], [true, 'Kabir']);
     // The reply carries the chat it was sent from (its Claude Code process), so a receipt for it is said there.
-    assert.deepEqual(sent, [{ to: 'p_kabir', text: 'Yes, since 11.', kind: 'note', replyTo: m.id, chat: process.ppid }]);
+    // ...and its name on the board (session), which a reply to a task uses to know which chat has it.
+    assert.deepEqual(sent, [{ to: 'p_kabir', text: 'Yes, since 11.', kind: 'note', replyTo: m.id, chat: process.ppid, session: 'chat-2' }]);
     await waitFor(() => two.view().length === 0);
 
     // A note whose proof didn't check out can be read, never answered from here.

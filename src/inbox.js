@@ -142,6 +142,19 @@ export class Inbox {
     return true;
   }
 
+  /** Gone from every chat, whoever held it: the board says it's over (a task taken on another laptop, or ended). */
+  close(id, how) {
+    if (!fs.existsSync(this.file(id, 'json')) || this.isDone(id)) return false;
+    this.create(this.file(id, 'done'), { how, session: this.session, at: this.now() });
+    fs.rmSync(this.file(id, 'taken'), { force: true });
+    return true;
+  }
+
+  /** Lets go of one note this chat took (a task the board gave to another chat): the other chats show it again. */
+  let(id) {
+    if (this.holder(id)?.session === this.session) fs.rmSync(this.file(id, 'taken'), { force: true });
+  }
+
   /** Put off for an hour (or until `until`), in every chat. Lets go of it if this chat held it. */
   later(id, until = this.now() + 3600_000) {
     if (this.isDone(id)) return false;

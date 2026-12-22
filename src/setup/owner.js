@@ -153,7 +153,7 @@ async function setup(flags, ui, home) {
       id: 'tasks',
       question: 'Can teammates’ agents give each other tasks?',
       short: 'Tasks',
-      hint: 'Tasks aren’t built yet: this sets who may give them once they are. Each will wait for a yes before it runs.',
+      hint: 'A task waits as a card until its person takes it in Claude: nothing runs by itself. Each person can also say who may give them tasks.',
       options: [
         { value: 'none', label: 'No tasks, only notes and questions' },
         { value: 'group', label: 'Within a group', note: 'e.g. Design to Design' },

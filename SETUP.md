@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#a27a3f2defca1d1ede5f25c94eddb9741831f2cb setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#84d6f3d848e65b1772b8ee72f29b6b9a87c3ff0a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -85,7 +85,7 @@ Each run prints one JSON line. Act on its `status`:
 
 Every run can be repeated safely; it never redoes what's done, and it keeps what the person changed since (their
 locks, their answer mode). After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `invite`, `board`. In Codex there are no cards above the
+else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `invite`, `board`. In Codex there are no cards above the
 prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 

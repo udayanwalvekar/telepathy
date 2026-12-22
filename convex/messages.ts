@@ -10,6 +10,7 @@ import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, signedTrace, threadKey, traceOf, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
+import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
 
@@ -51,6 +52,12 @@ export const send = mutation({
     sig: v.string(),
     // The traceparent this message's id was made from (lib.signedTrace). Laptops older than traces send none.
     trace: v.optional(v.string()),
+    // A reply to a task its person got: the chat it's sent from, and how the task ended (else the reply
+    // itself ends it, as answered). See tasks.ts.
+    chat: v.optional(v.string()),
+    ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
+    // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
+    takeOver: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -74,7 +81,12 @@ export const send = mutation({
     if (!(await verifyEd(device.publicKey, signed, a.sig)))
       throw refuse('bad-proof', 'The message’s own proof doesn’t match the laptop');
     const rules = await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES);
-    const why = refusal(rules, me, to, a.kind);
+    // A task to yourself, and its result, always go (background work for your own laptop); other people's lists of who
+    // may give them tasks are theirs to keep.
+    const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result') && me.role !== 'guest';
+    const why = self ? null : (refusal(rules, me, to, a.kind) ?? (a.kind === 'task' ? tasksFromRefusal(me, to) : null));
+    // PERMISSIONS HOOK (lanes/contracts/permissions.md): for a task, the permissions lane adds its own check here,
+    // after the team's rules and the person's tasksFrom list: const no = await mayTask(ctx, me, to).
     if (why) {
       await log(ctx, me.pid, 'message.refused', { to: to.pid, kind: a.kind, why });
       throw refuse('rules', why);
@@ -99,10 +111,28 @@ export const send = mutation({
     }
     if (await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.mid)).unique())
       throw refuse('exists', 'A message with this id was already sent');
+    // A reply from a task's person ends the task in this same write (or is refused: another laptop or chat has it).
+    const endsTask = parent?.kind === 'task' && parent.to === me.pid;
+    if (a.ends && !endsTask) throw refuse('bad-request', 'Only a reply to a task you got can say how it ended');
+    checkChat(a.chat);
+    checkChat(a.takeOver);
+    if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
     // A reply stays in its parent's trace, whatever it was signed with. Any other message starts the one it names, or
     // one worked out from its id.
     const trace = parent ? await traceOf(parent) : (mine ?? (await traceOf({ mid: a.mid })));
-    const row = { mid: a.mid, from: me.pid, fromDevice: device.did, to: to.pid, kind: a.kind, text: a.text, replyTo: a.replyTo, sentAt: a.sentAt, sig: a.sig, trace: mine === trace ? a.trace : trace };
+    const row = {
+      mid: a.mid,
+      from: me.pid,
+      fromDevice: device.did,
+      to: to.pid,
+      kind: a.kind,
+      text: a.text,
+      replyTo: a.replyTo,
+      sentAt: a.sentAt,
+      sig: a.sig,
+      trace: mine === trace ? a.trace : trace,
+      ...(a.kind === 'task' ? newTask(Date.now()) : {}),
+    };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await toTrace(ctx, trace, row);
     // The message it answers is from before traces: it joins its own trace now.
@@ -195,7 +225,8 @@ export const pending = query({
       .query('messages')
       .withIndex('by_to_rseq', q => q.eq('to', c.person.pid).gt('rseq', c.device.cursor ?? 0))
       .take(50);
-    return { status: 'ok' as const, messages: rows.map(view) };
+    // A task carries `tasks: true`: this board keeps task records, so a laptop can say what a reply does to it.
+    return { status: 'ok' as const, messages: rows.map(m => (m.kind === 'task' ? { ...view(m), tasks: true } : view(m))) };
   },
 });
 
