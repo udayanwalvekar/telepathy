@@ -27,7 +27,7 @@ test('a receipt is said in the chat; a note put off shows a quiet line by the pr
     return { value: { token: 'relay-1' } } as never
   })
   // The relay prints its lines, then stays open.
-  on('process.read', () => (pieces.length ? { value: pieces.shift() } : (new Promise(() => {}) as never)))
+  on('process.read', () => (pieces.length ? ({ value: pieces.shift() } as never) : (new Promise(() => {}) as never)))
   on('process.send', () => ({ value: undefined }))
   on('ui.toast', ($, e) => {
     toasts.push({ text: e.text, place: e.place, key: e.key, isRemoval: e.isRemoval })

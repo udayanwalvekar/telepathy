@@ -430,6 +430,8 @@ export class LineHub {
       untake: async x => {
         const n = inbox.note(x.id);
         if (n?.kind === 'task' && this.backend.releaseTask) await this.backend.releaseTask(x.id, c.session).catch(() => {});
+        // And on this laptop: the other chats can take it again.
+        inbox.let(x.id);
         return { ok: true };
       },
       done: x => {
@@ -460,8 +462,15 @@ export class LineHub {
         if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
         if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
         // A reply on an answer card answers the teammate's question itself.
-        // A reply to a task is its result: it ends the task, or is refused if another laptop or chat has it.
-        await this.backend.send(n.from, text, { kind: n.kind === 'task' ? 'result' : 'note', replyTo: n.question_id ?? n.id, chat: c.pid, session: c.session });
+        // A reply to a task is its result: it ends the task, or is refused if another laptop or chat has it (this chat
+        // lets go of the card) or it has ended (the card goes).
+        try {
+          await this.backend.send(n.from, text, { kind: n.kind === 'task' ? 'result' : 'note', replyTo: n.question_id ?? n.id, chat: c.pid, session: c.session });
+        } catch (e) {
+          if (n.kind === 'task' && e?.code === 'taken') inbox.let(x.id);
+          if (n.kind === 'task' && e?.code === 'ended') inbox.close(x.id, 'task-ended');
+          throw e;
+        }
         inbox.done(x.id, 'replied');
         this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };
