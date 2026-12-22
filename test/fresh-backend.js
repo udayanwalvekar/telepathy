@@ -2,7 +2,7 @@
 // straight from Convex's cached binary on its own ports with its own data folder, so setup deploys Telepathy onto it
 // from nothing, the way it would onto a team's own server. Stopped (by its pid) and deleted afterwards.
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -21,25 +21,19 @@ export function backendBinary() {
   }
 }
 
-const freePort = () =>
-  new Promise((resolve, reject) => {
+const isFree = port =>
+  new Promise(r => {
     const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-    s.on('error', reject);
+    s.once('error', () => r(false));
+    s.listen(port, '127.0.0.1', () => s.close(() => r(true)));
   });
 
+/** Two free ports next to each other, below the ones the system hands out by itself: there, any program's next
+ * connection could take the second one before the backend does. */
 async function twoPorts() {
   for (;;) {
-    const p = await freePort();
-    const ok = await new Promise(r => {
-      const s = net.createServer();
-      s.once('error', () => r(false));
-      s.listen(p + 1, '127.0.0.1', () => s.close(() => r(true)));
-    });
-    if (ok) return p;
+    const p = randomInt(20_000, 48_000);
+    if ((await isFree(p)) && (await isFree(p + 1))) return p;
   }
 }
 
