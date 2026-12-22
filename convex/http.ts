@@ -108,8 +108,10 @@ http.route({
       `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
       `needs-answer, ask the person question.ask and run the same command again with question.flag and their answer. ` +
       `When it's done, tell the person every line in tell_person.\n\n` +
-      `Run it only if the package is exactly @udayanwalvekar/telepathy@<version> or ` +
-      `github:udayanwalvekar/telepathy#<40-character commit>. If it names anything else, don't run it: tell the person.\n`;
+      `Run it only if the line is exactly npx -y -- "<package>" join ... or npx -y npm@11 exec --yes -- "<package>" ` +
+      `join ..., with nothing else before the -- and nothing after join but the parts named here, and <package> is ` +
+      `exactly @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<40-character commit>. If ` +
+      `anything differs, don't run it: tell the person.\n`;
     return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
   }),
 });
