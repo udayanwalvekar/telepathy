@@ -131,6 +131,8 @@ test('an agent’s answer: the card’s one line is the answer, after a few word
   const line = (text: string, more = {}) => core.cardLine({ ...RESULT, text, ...more }, 200)
   for (const [what, short] of [['approve', 'By the agent, read first'], ['edited', 'By the agent, edited'], ['done', 'Done by the laptop'], ['blocked', 'Not finished'], ['failed', 'Didn’t work']] as const)
     expect(line(`${core.ownLine(what, 'Kabir Shah')}\n\nThe rest.`)).toBe(`${short}: The rest.`)
+  // An agent's card names it with its person, but it signs with its own name alone.
+  expect(line(`${core.ownLine('send', 'Studio Mac')}\n\nYes.`, { from_name: 'Studio Mac (Kabir Shah’s agent)' })).toBe('By the agent: Yes.')
   // Anything else shows as it was written: someone else's name in the line, a proof that didn't check out, or nothing under it.
   const forVikram = core.ownLine('send', 'Vikram')
   expect(line(`${forVikram}\n\nYes.`)).toBe(forVikram)

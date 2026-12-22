@@ -227,7 +227,9 @@ export const ownLine = (what, owner) => (OWN_LINES[what] ?? OWN_LINES.failed).li
  * its proof checked, that's the line below, with ours in short: "By the agent: Yes, all 212 passed." */
 export function cardLine(n, max = 120) {
   const [first, ...rest] = clean(n.text).text.split('\n');
-  const own = n.verified && Object.values(OWN_LINES).find(o => o.line(cleanName(n.from_name)) === first.trim());
+  // A card names an agent with its person ("Studio Mac (Kabir’s agent)", src/line.js); the agent signs with its name alone.
+  const names = [n.from_name, String(n.from_name ?? '').replace(/ \([^()]*’s agent\)$/, '')].map(cleanName);
+  const own = n.verified && Object.values(OWN_LINES).find(o => names.some(name => o.line(name) === first.trim()));
   const below = own ? firstLine(rest.join('\n'), max) : '';
   return below ? oneLine(`${own.short}: ${below}`, max) : firstLine(n.text, max);
 }

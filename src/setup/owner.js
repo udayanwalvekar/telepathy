@@ -284,6 +284,7 @@ async function setup(flags, ui, home) {
     }
     await adminCall(target, 'mutation', 'setup:configure', { team: A.team, ...(kept && !flags['team-source'] ? {} : { install: st.teamSource }) });
 
+    const joined = client.joined; // before this run
     if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
     if (!client.joined) {
       const code = newInviteCode();
@@ -306,6 +307,14 @@ async function setup(flags, ui, home) {
         'other-team',
         `This laptop is already on another Telepathy team (${client.identity.url}).`,
       );
+    }
+
+    // Joined before, they keep the name they joined with, whatever --name says now: the board has no way to change one.
+    const kept_name = joined && client.identity.name && client.identity.name !== A.name ? `“${A.name}” wasn’t used: a name on the board can’t be changed later.` : null;
+    if (kept_name) {
+      A.name = client.identity.name;
+      save();
+      ui.skip(`You’re on the board as ${A.name}. ${kept_name}`);
     }
 
     // Telepathy switches Code Red on with the owner's Touch ID: this Mac's key goes on the board now, beside the rest.
@@ -359,7 +368,7 @@ async function setup(flags, ui, home) {
     const { folders, mode } = readLocks(home).locks;
     if (back) showOlder(home);
     if (ui.interactive) await askTeam(client, home);
-    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null, login: installed.claude_addon ? loginFirst(home) : null }); // no Claude Code: no agent to sign in
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null, login: installed.claude_addon ? loginFirst(home) : null, kept_name }); // no Claude Code: no agent to sign in
     return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();
@@ -739,7 +748,7 @@ async function openBoard(ui, client, flags, st, save) {
   return { approved: false, link: link.url };
 }
 
-function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces, login }) {
+function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces, login, kept_name }) {
   const lines = A.people.map(n => ({
     name: n,
     line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
@@ -827,7 +836,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
     installed,
     teammates_install: st.teamSource,
     tell_person: [
-      `You’re on the board as ${A.name}.`,
+      `You’re on the board as ${A.name}.${kept_name ? ` ${kept_name}` : ''}`,
       ...(where ? [where] : []),
       OWNER_READS,
       ...(toSend.length

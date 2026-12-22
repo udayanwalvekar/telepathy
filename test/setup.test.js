@@ -286,8 +286,10 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     const before = JSON.parse(fs.readFileSync(file, 'utf8'));
     // Since setup, the owner switched to approving answers first.
     assert.equal((await owner.installed(['locks', 'mode', 'approve'])).code, 0);
-    const r = await owner.run(['setup', '--json', ...ownerFlags()]);
+    const r = await owner.run(['setup', '--json', ...ownerFlags(), '--name', 'Udayan W']);
     assert.equal(r.json.status, 'done');
+    // A name on the board can't be changed, so setup never says a new one is on it.
+    assert.deepEqual([r.json.you, r.json.tell_person[0]], ['Udayan', 'You’re on the board as Udayan. “Udayan W” wasn’t used: a name on the board can’t be changed later.']);
     assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
     // Kabir and Vikram used their lines (the board says so): no new line for either, and none shown again.
     const after = JSON.parse(fs.readFileSync(file, 'utf8'));

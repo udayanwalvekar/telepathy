@@ -163,6 +163,9 @@ describe('a trace on the board', () => {
     assert.equal(stands('failed', { why: 'stopped' }, [run({ work: 'run', end: 'stopped', why: 'stopped' })]), 'Stopped before it finished');
     assert.deepEqual([stands('cancelled'), stands('blocked'), stands('expired'), stands('waiting'), stands('running', { how: 'laptop' })], ['Cancelled', 'Blocked', 'Nobody took it within 3 days', 'Not started yet', 'Meera’s laptop is doing it']);
     assert.equal(stands('done'), 'Done', 'said done in the terminal, with no result sent');
+    // One its person couldn't finish ends through a reply, so it's answered too: never "Done in 9.0 s".
+    for (const [state, says] of [['blocked', 'Blocked'], ['failed', 'Didn’t finish'], ['done', 'Done in 5.0 s']])
+      assert.equal(of([task({ answered_by: 'a', task: { state, at: T0 + 5000, how: 'command', why: null, result: 'a' } }), reply({ kind: 'result' })]), says);
     assert.equal(of([msg('q', { kind: 'note', delivered_at: null }), reply({ delivered_at: null })]), '5.0 s from start to end');
   });
 

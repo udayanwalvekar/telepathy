@@ -609,6 +609,9 @@ describe('Code Red: a laptop follows it', () => {
       const { asCodeRed } = await codeRed();
       const mine = heard => asCodeRed({ state: state(true, 1, 1), laptops: heard.map(h => ({ person_id: 'p_me', heard: h })) }, { me: 'p_me', name: () => 'Udayan' }).not_yet;
       assert.deepEqual([mine([false]), mine([true, false]), mine([false, false])], [['your laptop'], ['1 of your 2 laptops'], ['your 2 laptops']], 'your own isn’t called by your name');
+      const { heardWords } = await import('../plugin/hooks/code-red.js');
+      const agent = asCodeRed({ state: state(true, 1, 1), laptops_heard: 1, laptops_total: 2, laptops: [true, false].map(h => ({ person_id: 'p_s', heard: h })) }, { name: () => 'Studio Mac (Kabir Shah’s agent)' });
+      assert.match(heardWords(agent), /Not yet: Studio Mac \(Kabir Shah’s agent\) \(1 of 2 laptops\)\./, 'a long name keeps its count');
       assert.deepEqual(asked, ['off'], 'only a plain off switches it: any program on the laptop can write here');
       lost = true;
       await a.onLine(JSON.stringify({ req: 6, op: 'code-red', do: 'off' }));

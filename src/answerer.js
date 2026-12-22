@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, cleanName, ownLine } from '../plugin/hooks/core.js';
-import { mayAsk, readLocks, savedLogin } from './locks.js';
+import { claudeCommand, mayAsk, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
@@ -550,23 +550,19 @@ export class Answerer {
   }
 
   command(locks) {
-    if (this.claude) return this.claude;
-    if (locks.claude) return locks.claude;
-    if (this.env.TELEPATHY_CLAUDE) return this.env.TELEPATHY_CLAUDE.split(/\s+/).filter(Boolean);
-    return ['claude'];
+    return this.claude ?? claudeCommand(locks, this.env);
   }
 
   /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
   signedOut(locks) {
     const command = this.command(locks);
-    if (path.basename(command[0]) !== 'claude') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
+    if (!usesSavedLogin(command)) return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
     return `${savedLogin(this.home) ? 'its Claude login has stopped working' : 'it has no Claude login of its own yet'}. In a terminal, run this once: telepathy locks login`;
   }
 
   /** The login `telepathy locks login` saved, for runs started with plain `claude`. */
   token(command) {
-    if (command.length !== 1 || path.basename(command[0]) !== 'claude') return null;
-    return savedLogin(this.home);
+    return usesSavedLogin(command) ? savedLogin(this.home) : null;
   }
 
   /** While answers run, the locks are read every watchMs: a run whose locks changed is stopped at once. */

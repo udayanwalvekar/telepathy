@@ -46,7 +46,7 @@ laptops (the whole line: the part after the link lets it vouch). A teammate's la
 that laptop stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
 days, and the code is approved.
 
-On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's about 20.
+On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's about 20 seconds.
 
 ## For the agent
 

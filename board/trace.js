@@ -51,15 +51,17 @@ function outcomeOf(view, works, total, live, say) {
   const ask = view.messages[0];
   const task = ask.kind === 'task';
   if (!task && ask.kind !== 'question') return total ? `${lasted(total)} ${live ? 'so far' : 'from start to end'}` : null;
+  const last = works.filter(w => w.mid === ask.id && w.work !== 'card').at(-1);
+  const going = last?.state === 'going';
+  // The board's own word for how a task stands, as the conversation says it: "Stopped before it finished", "Blocked".
+  // First of all: a task its person couldn't finish was answered too.
+  if (ask.task && ask.task.state !== 'done') return going && !TASK_ENDED.includes(ask.task.state) ? 'Still going' : taskStands(ask.task, say.who(ask.to));
   if (ask.answered_by) {
     const answer = view.messages.find(m => m.id === ask.answered_by);
     return `${task ? 'Done' : 'Answered'}${answer ? ` in ${lasted(answer.at - ask.at)}` : ''}`;
   }
-  const last = works.filter(w => w.mid === ask.id && w.work !== 'card').at(-1);
-  if (last?.state === 'going') return task ? 'Still going' : 'Still answering';
-  // The board's own word for how a task stands, as the conversation says it: "Stopped before it finished", "Cancelled".
-  const stands = task && taskStands(ask.task, say.who(ask.to));
-  if (stands) return stands;
+  if (going) return task ? 'Still going' : 'Still answering';
+  if (ask.task) return taskStands(ask.task, say.who(ask.to)); // done, with no result sent
   if (last?.bad) return task ? 'Didn’t finish' : 'Didn’t answer';
   return task ? 'No result yet' : 'No answer yet';
 }

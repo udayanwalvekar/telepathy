@@ -165,8 +165,12 @@ export function savedLogin(home) {
 /** Said wherever a person hears that their agent answers for them, until it can: it runs with empty settings of its own, so
  * the login their chats use isn't there. */
 export const LOGIN_FIRST = 'Your agent can’t answer teammates until it has a Claude login of its own. In a terminal, run this once: telepathy locks login';
-/** LOGIN_FIRST, or null when it has one, or is started some other way (`telepathy locks claude ...`). */
-export const loginFirst = (home, l = readLocks(home).locks) => (l.claude || process.env.TELEPATHY_CLAUDE || savedLogin(home) ? null : LOGIN_FIRST);
+/** The words the answerer starts Claude with: the locks' own (`telepathy locks claude ...`), then TELEPATHY_CLAUDE, then plain claude. */
+export const claudeCommand = (l, env = process.env) => l.claude ?? (env.TELEPATHY_CLAUDE ? env.TELEPATHY_CLAUDE.split(/\s+/).filter(Boolean) : ['claude']);
+/** Whether Claude started this way signs in with the login kept here: plain claude, by name or by its path. Anything else signs in its own way. */
+export const usesSavedLogin = command => command.length === 1 && path.basename(command[0]) === 'claude';
+/** LOGIN_FIRST, or null when it has one, or signs in its own way. */
+export const loginFirst = (home, l = readLocks(home).locks) => (savedLogin(home) || !usesSavedLogin(claudeCommand(l)) ? null : LOGIN_FIRST);
 
 /** Your locks in plain words, for `telepathy locks` and the add-on. */
 export function describeLocks(l, names = {}) {

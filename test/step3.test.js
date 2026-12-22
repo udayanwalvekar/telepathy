@@ -15,6 +15,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { scrub } from '../src/scrub.js';
 import { DEFAULT_LOCKS, NEVER_READ, checkFolder, mayAsk, neverRead, readLocks, writeLocks } from '../src/locks.js';
+import * as locks from '../src/locks.js';
 import { Guard, READER_TOOLS, makeTools } from '../src/reader.js';
 import { Answerer, answerText, checkStart, questionPrompt, runArgs, runEnv } from '../src/answerer.js';
 import { answerCard, runLine } from '../src/line.js';
@@ -521,6 +522,10 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.equal(await error([stub]), 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login');
     fs.writeFileSync(path.join(home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
     assert.equal(await error([stub]), 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login');
+    // `telepathy locks` says there's no login exactly when that Claude would sign in with one: plain claude, also by its path.
+    const missing = claude => locks.loginFirst(tmp(), { ...DEFAULT_LOCKS, claude }) !== null;
+    assert.deepEqual([missing(null), missing(['/opt/homebrew/bin/claude']), missing(['claude', '--foo']), missing(['ccd'])], [true, true, false, false]);
+    assert.equal(await error([stub, '--foo']), 'the Claude it starts (claude) isn’t signed in');
     // Started some other way (`telepathy locks claude ...`), that login isn't used, so it isn't what to fix.
     const other = path.join(path.dirname(stub), 'my-claude');
     fs.copyFileSync(stub, other);
