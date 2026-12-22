@@ -21,6 +21,9 @@ import { ROOT, person } from './sandbox.js';
 
 const OLD = '5acf0d3a1954ce4e035e02d9139dd94f90174c2f';
 const V012 = 'ca3599dbc742cd464bc516efa8c8c14572340932';
+// 0.1.4: Code Red's switch, no task records. Its board is played in production's way: errors reach a laptop as "Server
+// Error", never by name.
+const V014 = '9f5dbc1';
 const V013 = '5d55e05cc9ed980add1e604bf120002f3ee11cbc';
 const have = c => spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${c}^{commit}`]).status === 0;
 const haveOld = have(OLD) && have(V012) && have(V013);
@@ -146,6 +149,28 @@ describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
       const j = JSON.parse(r.stdout.trim().split('\n').at(-1));
       assert.deepEqual([r.status, j.status, j.code, j.code_red], [1, 'error', 'old-board', undefined], r.stdout);
     }
+  });
+  it('a task on a board that keeps no task records: where it stands says the board needs updating; an end goes as words', async () => {
+    const nina = clients.find(x => x instanceof Client && x.identity?.name === 'Nina');
+    await ownerClient.people();
+    const task = await ownerClient.send('Nina', 'Fix the coupon test', { kind: 'task' });
+    const run = args => {
+      const r = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'src', 'cli.js'), ...args, '--json'], {
+        env: { ...process.env, TELEPATHY_HOME: nina.dir },
+        encoding: 'utf8',
+      });
+      return { code: r.status, json: JSON.parse(r.stdout.trim().split('\n').at(-1) || 'null'), stderr: r.stderr };
+    };
+    for (const args of [['task', task.id], ['task', 'take', task.id], ['tasks']]) {
+      const r = run(args);
+      assert.deepEqual([r.code, r.json?.code], [1, 'no-tasks'], JSON.stringify(args) + r.stderr);
+      assert.match(r.json.message, /doesn’t keep tasks yet/);
+    }
+    const ended = run(['task', 'blocked', task.id, 'I need the staging password from you']);
+    assert.equal(ended.code, 0, ended.stderr + JSON.stringify(ended.json));
+    assert.equal(ended.json.recorded, false);
+    const { messages } = await ownerClient.between(nina.identity.pid);
+    assert.ok(messages.some(m => m.reply_to === task.id && m.text === 'Blocked: I need the staging password from you'));
   });
 });
 
@@ -312,5 +337,43 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
     await waitFor(() => got.some(m => m.id === q.id));
     stop();
     assert.equal(got.find(m => m.id === q.id).new_device, true);
+  });
+});
+
+describe('a laptop with tasks on a production board still running 0.1.4 (no task records, errors hidden)', { skip: skip || !have(V014) }, () => {
+  let backend, team, kim, prev;
+  before(async () => {
+    const { dir } = await oldCode(V014, '0.1.4');
+    backend = await freshBackend({ production: true });
+    const env = { ...process.env, CONVEX_SELF_HOSTED_URL: backend.url, CONVEX_SELF_HOSTED_ADMIN_KEY: backend.adminKey, CONVEX_DEPLOYMENT: '' };
+    const cx = (...a) => {
+      const r = spawnSync(path.join(dir, 'node_modules', '.bin', 'convex'), a, { cwd: dir, env, encoding: 'utf8', timeout: 240_000 });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+    };
+    cx('env', 'set', 'TELEPATHY_ALLOW_RESET', '1');
+    cx('deploy', '-y', '--codegen', 'disable', '--typecheck', 'disable');
+    prev = [process.env.TELEPATHY_TEST_URL, process.env.TELEPATHY_TEST_ADMIN_KEY];
+    process.env.TELEPATHY_TEST_URL = backend.url;
+    process.env.TELEPATHY_TEST_ADMIN_KEY = backend.adminKey;
+    team = await freshTeam();
+    kim = await team.add('Kim');
+    await team.owner.people();
+  });
+  after(async () => {
+    if (prev) {
+      for (const [k, val] of [['TELEPATHY_TEST_URL', prev[0]], ['TELEPATHY_TEST_ADMIN_KEY', prev[1]]])
+        if (val === undefined) delete process.env[k];
+        else process.env[k] = val;
+    }
+    await team?.cleanup([team.owner, kim].filter(Boolean));
+    await backend?.stop();
+  });
+
+  it('a reply from a chat still goes, and says the task part wasn’t recorded', async () => {
+    const q = await team.owner.send('Kim', 'Is the release out?', { kind: 'question' });
+    const r = await kim.send(team.owner.identity.pid, 'Yes, since 10', { kind: 'result', replyTo: q.id, session: 'chat-123' });
+    assert.equal(r.task_recorded, false);
+    const { messages } = await team.owner.between(kim.identity.pid);
+    assert.ok(messages.some(m => m.id === r.id && m.reply_to === q.id));
   });
 });

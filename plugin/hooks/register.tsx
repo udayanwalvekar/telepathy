@@ -681,7 +681,7 @@ export const register: Register = on => {
               <Input
                 key={`reply-box-${n.id}`}
                 // A reply to a task is its result: sending it ends the task (convex/tasks.ts), so the box says so first.
-                label={n.kind === 'task' ? `Reply to ${name} (ends the task)` : `Reply to ${name}`}
+                label={n.kind === 'task' && n.task_records ? `Reply to ${name} (ends the task)` : `Reply to ${name}`}
                 placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
                 submitLabel="send"
                 autoFocus
@@ -798,7 +798,7 @@ export const register: Register = on => {
             <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
           )}
           {n.answer_error && <Text color="warning">{`Your answerer didn’t answer it: ${n.answer_error}`}</Text>}
-          {n.kind === 'task' && n.verified && (
+          {n.kind === 'task' && n.verified && n.task_records && (
             <Text dimColor wrap="wrap">
               {`A task: ${cleanName(n.from_name)} asks for something to be done. Nothing runs by itself. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it.`}
             </Text>

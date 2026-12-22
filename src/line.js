@@ -48,9 +48,9 @@ import { boardWords, homeDir } from './client.js';
 import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
-import { TASK_ENDED, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
+import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line', 'task_records'];
 export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
@@ -245,6 +245,11 @@ export class LineHub {
     if (!me || !this.inbox) return;
     if (t.to === me && (TASK_ENDED.includes(t.state) || (t.state === 'running' && !t.here)))
       if (this.inbox.close(t.id, `task-${t.state}`)) this.showAll();
+    // Called off while a chat here works on it: that chat hears it at once.
+    if (t.to === me && t.state === 'cancelled' && t.chat) {
+      if (!this.names[t.from]) await this.loadNames();
+      for (const c of this.chats) if (c.session === t.chat) c.emit({ type: 'task', id: t.id, state: t.state, text: cancelNews(this.names[t.from]) });
+    }
     if (t.from !== me) return;
     if (!this.names[t.to]) await this.loadNames();
     const self = t.to === me;
@@ -275,6 +280,8 @@ export class LineHub {
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
       // A line the board wrote itself: the card says so, and offers nothing but Done.
       ...(m.board_line ? { board_line: m.board_line } : {}),
+      // A task on a board that keeps task records: the card can say what a reply does to it.
+      ...(m.kind === 'task' && m.tasks === true ? { task_records: true } : {}),
     };
   }
 
@@ -405,17 +412,16 @@ export class LineHub {
       take: async x => {
         const n = inbox.note(x.id);
         if (!inbox.take(x.id, x.how)) return { ok: false, ...(n?.kind === 'task' ? { error: 'Another chat of yours already has this task.' } : {}) };
-        // Ask Claude on a task: the board's one taker decides, across every laptop of theirs. A board without tasks
-        // has no takers: it goes on as before.
-        if (x.how === 'ask' && n?.kind === 'task' && n.verified === true && this.backend.takeTask) {
+        // Ask Claude on a task: on a board that keeps task records (its task messages say so), the board's one taker
+        // decides, across every laptop of theirs, and if the board can't be asked, nothing goes: never two takers. A
+        // board without task records has no takers: it goes on as before.
+        if (x.how === 'ask' && n?.kind === 'task' && n.verified === true && n.task_records === true && this.backend.takeTask) {
           let r;
           try {
             r = await this.backend.takeTask(x.id, 'claude', c.session);
           } catch (e) {
-            if (!/Could not find/i.test(String(e?.message ?? ''))) {
-              inbox.let(x.id);
-              return { ok: false, error: `Not handed to Claude: ${e.message}` };
-            }
+            inbox.let(x.id);
+            return { ok: false, error: `Not handed to Claude: the board couldn’t say whether another chat has this task (${e?.code === 'error' || !e?.code ? 'try again in a moment' : e.message}).` };
           }
           if (r && !r.ok) {
             inbox.let(x.id);

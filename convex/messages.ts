@@ -52,8 +52,8 @@ export const send = mutation({
     // itself ends it, as answered). See tasks.ts.
     chat: v.optional(v.string()),
     ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
-    // This laptop checked that the chat of its own that has the task is gone: it takes it over (tasks.ts take).
-    takeOver: v.optional(v.boolean()),
+    // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
+    takeOver: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -109,6 +109,7 @@ export const send = mutation({
     const endsTask = parent?.kind === 'task' && parent.to === me.pid;
     if (a.ends && !endsTask) throw refuse('bad-request', 'Only a reply to a task you got can say how it ended');
     checkChat(a.chat);
+    checkChat(a.takeOver);
     if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
     const row = {
       mid: a.mid,
@@ -203,7 +204,8 @@ export const pending = query({
       .query('messages')
       .withIndex('by_to_rseq', q => q.eq('to', c.person.pid).gt('rseq', c.device.cursor ?? 0))
       .take(50);
-    return { status: 'ok' as const, messages: rows.map(view) };
+    // A task carries `tasks: true`: this board keeps task records, so a laptop can say what a reply does to it.
+    return { status: 'ok' as const, messages: rows.map(m => (m.kind === 'task' ? { ...view(m), tasks: true } : view(m))) };
   },
 });
 

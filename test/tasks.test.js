@@ -247,7 +247,7 @@ describe('one taker holds up when chats close, and nothing is lost', () => {
     const n = await give('Tidy the release checklist again');
     assert.equal((await tasks.takeTask(kabir, n.id, 'claude', closed)).ok, true);
     assert.equal((await tasks.takeOrTakeOver(kabir, n.id, 'claude', 'chat-new')).ok, true, 'a closed chat’s task is taken over');
-    const other = await tasks.takeTask(kabir2, n.id, 'claude', closed, true);
+    const other = await tasks.takeTask(kabir2, n.id, 'claude', closed, 'chat-new');
     assert.deepEqual([other.ok, other.why], [false, 'other-laptop'], 'another laptop never takes over');
   });
 
@@ -279,6 +279,72 @@ describe('one taker holds up when chats close, and nothing is lost', () => {
     all.push(gita);
     await gita.people();
     await assert.rejects(gita.send('me', 'Note to self', { kind: 'task' }), e => e.code === 'rules' && /Guests can read but never send/.test(e.message));
+  });
+});
+
+describe('review, round 2: take-over names the chat it checked, ends nobody wrote can be corrected, no news missed', () => {
+  const dead = () => Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+
+  it('a take-over is for the very chat this laptop checked: one that took over since is still refused, named', async () => {
+    const a = `chat-${dead()}`;
+    const b = `chat-${process.pid}`;
+    const m = await give('Update the status page copy');
+    assert.equal((await tasks.takeTask(kabir, m.id, 'claude', a)).ok, true);
+    assert.equal((await tasks.takeTask(kabir, m.id, 'claude', b, a)).ok, true, 'B takes over from A, which is gone');
+    const late = await tasks.takeTask(kabir, m.id, 'claude', 'chat-c', a);
+    assert.deepEqual([late.ok, late.why, late.holder], [false, 'another-chat', b], 'C checked A, but B has it now');
+    await assert.rejects(
+      kabir.send(owner.identity.pid, 'Done from C', { kind: 'result', replyTo: m.id, session: 'chat-c', takeOver: a }),
+      e => e.code === 'taken' && e.holder === b,
+    );
+    assert.equal((await taskOf(m.id)).state, 'running');
+  });
+
+  it('"expired" isn’t final: its person’s late reply settles it', async () => {
+    const m = await give('Rename the billing cron');
+    await admin().mutation(anyApi.devtools.ageTask, { mid: m.id, ms: 3 * 86_400_000 + 1000 });
+    await sweep();
+    assert.equal((await taskOf(m.id)).state, 'expired');
+    await kabir.send(owner.identity.pid, 'Renamed it on Monday, sorry for the silence', { kind: 'result', replyTo: m.id });
+    const t = await taskOf(m.id);
+    assert.deepEqual([t.state, t.how], ['done', 'reply']);
+  });
+
+  it('a task an older laptop handed to Claude (seen, never taken on the board) ends as "not sure", not "nobody took it"', async () => {
+    const m = await give('Check the backup job');
+    await kabir.markSeen(m.id, 'claude');
+    await admin().mutation(anyApi.devtools.ageTask, { mid: m.id, ms: 3 * 86_400_000 + 1000 });
+    await sweep();
+    const t = await taskOf(m.id);
+    assert.deepEqual([t.state, t.why], ['unknown', 'no-end-heard']);
+  });
+
+  it('the sender still hears an end written with an earlier time than one it already read (a sweep that finished late)', async () => {
+    const m = await give('Prune the old preview builds');
+    const sender = new Client(owner.dir);
+    // This laptop's place is already a few seconds past the time the sweep will write.
+    sender.keepCursor('tasks', Date.now() + 5000);
+    const heard = [];
+    let ready = false;
+    const stop = sender.connect(() => {}, { onReady: () => (ready = true), onTask: t => heard.push(t) });
+    closers.push(stop);
+    await waitFor(() => ready);
+    await admin().mutation(anyApi.devtools.ageTask, { mid: m.id, ms: 3 * 86_400_000 + 1000 });
+    await sweep();
+    await waitFor(() => heard.some(t => t.id === m.id && t.state === 'expired'), 4000);
+    stop();
+    await sender.close();
+  });
+
+  it('a cancel reaches the chat working on the task, and only that chat', async () => {
+    const m = await give('Draft the incident summary');
+    assert.equal((await k1.ask({ op: 'take', id: m.id, how: 'ask' })).ok, true);
+    assert.equal((await k1.ask({ op: 'done', id: m.id, how: 'ask' })).ok, true);
+    assert.equal(cli(owner.dir, ['task', 'cancel', m.id], 'chat-u').code, 0);
+    await waitFor(() => k1.news().some(e => e.id === m.id && e.state === 'cancelled'), 4000);
+    assert.equal(k1.news().find(e => e.id === m.id).text, 'Udayan called off the task this chat has. You can stop working on it.');
+    await sleep(300);
+    assert.equal(k2.news().some(e => e.id === m.id), false);
   });
 });
 

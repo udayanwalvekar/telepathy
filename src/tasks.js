@@ -7,9 +7,10 @@ import { anyApi as api } from 'convex/server';
 export const chatName = pid => (pid ? `chat-${pid}` : undefined);
 
 /** This chat takes the task (how: 'claude' for Ask Claude, 'command' for `telepathy task take`). { ok, why?, state,
- * holder? }. `takeOver`: this laptop checked that the chat of its own that has it is gone (chatGone). */
-export const takeTask = (c, id, how, chat, takeOver = false) =>
-  c.call('mutation', api.tasks.take, { id, how, ...(chat ? { chat } : {}), ...(takeOver ? { takeOver: true } : {}) });
+ * holder? }. `takeOver`: the chat of this laptop's that has it, checked gone (chatGone): taken over only if that very
+ * chat still has it on the board. */
+export const takeTask = (c, id, how, chat, takeOver = null) =>
+  c.call('mutation', api.tasks.take, { id, how, ...(chat ? { chat } : {}), ...(takeOver ? { takeOver } : {}) });
 
 /** Whether a chat of this laptop's, by its name on the board ("chat-<its Claude Code process>"), is gone: closed, or
  * restarted as a new process. A name this laptop can't read as one of its chats counts as still there. */
@@ -27,7 +28,7 @@ export function chatGone(holder, mine) {
 /** Takes a task for this chat, taking it over from a chat of this laptop's that's gone. */
 export async function takeOrTakeOver(c, id, how, chat) {
   const r = await takeTask(c, id, how, chat);
-  return !r.ok && r.why === 'another-chat' && chatGone(r.holder, chat) ? takeTask(c, id, how, chat, true) : r;
+  return !r.ok && r.why === 'another-chat' && chatGone(r.holder, chat) ? takeTask(c, id, how, chat, r.holder) : r;
 }
 
 /** Sends a reply that ends a task, taking it over from a chat of this laptop's that's gone. */
@@ -35,7 +36,7 @@ export async function sendTaking(c, to, text, opts) {
   try {
     return await c.send(to, text, opts);
   } catch (e) {
-    if (e?.code === 'taken' && e.why === 'another-chat' && chatGone(e.holder, opts.session)) return c.send(to, text, { ...opts, takeOver: true });
+    if (e?.code === 'taken' && e.why === 'another-chat' && chatGone(e.holder, opts.session)) return c.send(to, text, { ...opts, takeOver: e.holder });
     throw e;
   }
 }

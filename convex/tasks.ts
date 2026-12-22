@@ -24,8 +24,9 @@ import { callerByPass, getSetting, log, person, refuse, requireLaptop, setSettin
 export const TASK_WAIT_MS = 3 * 86_400_000; // waiting this long with nobody taking it: expired
 export const TASK_RUN_MS = 86_400_000; // taken, then nothing heard for this long: unknown
 const ENDED = ['done', 'blocked', 'failed', 'cancelled', 'unknown', 'expired'];
-// An end someone wrote can still settle a task nobody heard about.
-const SETTLED = ['done', 'blocked', 'failed', 'cancelled', 'expired'];
+// An end its person writes can still settle a task the board ended for want of news: unknown, and expired (an older
+// laptop never takes a task on the board, so "nobody took it" may not be true).
+const SETTLED = ['done', 'blocked', 'failed', 'cancelled'];
 
 type Message = Doc<'messages'>;
 type Person = Doc<'people'>;
@@ -79,7 +80,7 @@ async function closeAsk(ctx: MutationCtx, m: Message) {
 export async function endByReply(
   ctx: MutationCtx,
   task: Message,
-  a: { device: Device; chat?: string; ends?: 'done' | 'blocked' | 'failed'; mid: string; takeOver?: boolean },
+  a: { device: Device; chat?: string; ends?: 'done' | 'blocked' | 'failed'; mid: string; takeOver?: string },
 ) {
   const state = stateOf(task);
   if (SETTLED.includes(state)) {
@@ -88,8 +89,9 @@ export async function endByReply(
   }
   if (state === 'running' && task.taskBy && task.taskBy !== a.device.did)
     throw refuse('taken', 'Your other laptop already has this task', { why: 'other-laptop' });
-  // Another chat on this same laptop: refused, naming it to this laptop, unless the laptop says that chat is gone.
-  if (state === 'running' && a.chat && task.taskChat && task.taskChat !== a.chat && !a.takeOver)
+  // Another chat on this same laptop: refused, naming it to this laptop, unless the laptop checked that exactly that
+  // chat is gone (takeOver names it). One that took it over since is still there: refused, naming it.
+  if (state === 'running' && a.chat && task.taskChat && task.taskChat !== a.chat && a.takeOver !== task.taskChat)
     throw refuse('taken', 'Another chat of yours already has this task', { why: 'another-chat', holder: task.taskChat });
   const how = a.ends ? (state === 'running' ? task.taskHow : undefined) ?? ('command' as const) : ('reply' as const);
   await ctx.db.patch('messages', task._id, {
@@ -120,19 +122,20 @@ export function checkChat(chat?: string) {
  * same chat asking again keeps it. Another laptop or chat of theirs, or an end, and it's refused with why.
  */
 export const take = mutation({
-  // takeOver: this laptop checked that the chat of its own that has the task is gone (closed, or restarted as a new
-  // process), so it takes it over. Another laptop's hold is never taken over.
-  args: { pass: v.string(), id: v.string(), how: v.union(v.literal('claude'), v.literal('command')), chat: chatArg, takeOver: v.optional(v.boolean()) },
+  // takeOver: the chat of this laptop's that this laptop checked is gone (closed, or restarted as a new process). The
+  // task is taken over only if that very chat still has it. Another laptop's hold is never taken over.
+  args: { pass: v.string(), id: v.string(), how: v.union(v.literal('claude'), v.literal('command')), chat: chatArg, takeOver: chatArg },
   handler: async (ctx, a) => {
     const { person: me, device } = await requireLaptop(ctx, a.pass);
     checkChat(a.chat);
+    checkChat(a.takeOver);
     const m = await myTask(ctx, a.id, me.pid, 'to');
     const state = stateOf(m);
     if (state === 'running') {
       if (m.taskBy === device.did && (m.taskChat ?? null) === (a.chat ?? null)) return { ok: true as const, state };
       if (m.taskBy !== device.did) return { ok: false as const, why: 'other-laptop', state };
       // The same laptop: which chat has it is said only to this laptop, so it can tell whether that chat is still open.
-      if (!a.takeOver) return { ok: false as const, why: 'another-chat', state, holder: m.taskChat ?? null };
+      if (!a.takeOver || a.takeOver !== m.taskChat) return { ok: false as const, why: 'another-chat', state, holder: m.taskChat ?? null };
       await ctx.db.patch('messages', m._id, { taskHow: a.how, taskAt: Date.now(), taskChat: a.chat });
       return { ok: true as const, state };
     }
@@ -236,7 +239,15 @@ export const updates = query({
     const kept = rows.filter(m => (m.taskAt ?? 0) <= upTo);
     return {
       status: 'ok' as const,
-      tasks: kept.map(m => ({ id: m.mid, from: m.from, to: m.to, here: m.taskBy === c.device.did, ...taskView(m)! })),
+      // `chat`: which chat of this laptop's has it, said only to that laptop (so a cancel can reach that chat).
+      tasks: kept.map(m => ({
+        id: m.mid,
+        from: m.from,
+        to: m.to,
+        here: m.taskBy === c.device.did,
+        ...(m.taskBy === c.device.did && m.taskChat ? { chat: m.taskChat } : {}),
+        ...taskView(m)!,
+      })),
       // When a list was full, the next read starts just before its last time, so a change at that same moment isn't
       // skipped (the laptop drops what it already had).
       last: full.length ? Math.max(a.since, upTo - 1) : kept.length ? (kept[kept.length - 1].taskAt ?? a.since) : a.since,
@@ -272,8 +283,12 @@ export async function settleTasks(ctx: MutationCtx, now: number) {
   for (const m of await ctx.db
     .query('messages')
     .withIndex('by_taskState', q => q.eq('taskState', 'waiting').lt('taskAt', now - TASK_WAIT_MS))
-    .take(200))
-    await ctx.db.patch('messages', m._id, { taskState: 'expired', taskWhy: 'nobody-took-it', taskAt: at++, ...(await closeAsk(ctx, m)) });
+    .take(200)) {
+    // Handed to Claude by a laptop too old to take tasks on the board: someone did take it, so it's "not sure how it
+    // ended", never "nobody took it".
+    const end = m.seenHow === 'claude' ? ({ taskState: 'unknown', taskWhy: 'no-end-heard' } as const) : ({ taskState: 'expired', taskWhy: 'nobody-took-it' } as const);
+    await ctx.db.patch('messages', m._id, { ...end, taskAt: at++, ...(await closeAsk(ctx, m)) });
+  }
   for (const m of await ctx.db
     .query('messages')
     .withIndex('by_taskState', q => q.eq('taskState', 'running').lt('taskAt', now - TASK_RUN_MS))

@@ -3,9 +3,15 @@
 // is read with `telepathy read <who> --text`.
 import { takeRefusal, taskWords } from '../plugin/hooks/tasks.js';
 import { chatAbove } from './grants.js';
+import { hiddenError } from './client.js';
 import { cancelTask, chatName, listTasks, sendTaking, setTasksFrom, takeOrTakeOver } from './tasks.js';
 
 const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+/** A board without task records (set up before tasks): what to say, and how to tell. */
+export const NO_TASKS =
+  'Your team’s board doesn’t keep tasks yet, so it can’t say where one stands or who has it. Its owner updates it with: telepathy setup';
+// A board without the task functions says so by name (a dev board), or only "Server Error" (a production one).
+const noTasksFn = e => /Could not find public function/i.test(String(e?.message ?? '')) || hiddenError(e);
 const ID = /^m_[0-9a-f]{24}$/;
 
 export const TASKS_HELP = `Tasks (a task asks a teammate's agent, or your own laptop, to do something; nothing runs by itself yet):
@@ -29,12 +35,13 @@ function shape(t, me, name) {
     to: t.to,
     to_name: name(t.to),
     sent_at: t.sent_at,
-    state: t.task.state,
-    words: taskWords(t.task, { who: theirs, clock: when }),
-    at: t.task.at,
-    how: t.task.how,
-    why: t.task.why,
-    result: t.task.result,
+    // A board without task records has none to show.
+    state: t.task?.state ?? null,
+    words: t.task ? taskWords(t.task, { who: theirs, clock: when }) : 'Not kept on this board',
+    at: t.task?.at ?? null,
+    how: t.task?.how ?? null,
+    why: t.task?.why ?? null,
+    result: t.task?.result ?? null,
   };
 }
 const line = (t, me) =>
@@ -45,6 +52,7 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   const name = await nameOf();
   const forbidden = e => {
     if (e?.code === 'forbidden') fail('Only the team’s owner can see everyone’s tasks.', 'forbidden');
+    if (noTasksFn(e)) fail(NO_TASKS, 'no-tasks');
     throw e;
   };
 
@@ -68,7 +76,7 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
           else for (const w of rest) list.push((await c.findPerson(w)).id);
         }
       }
-      await setTasksFrom(c, list);
+      await setTasksFrom(c, list).catch(forbidden);
     }
     const from = (await c.me()).person.tasks_from ?? null;
     const said =
@@ -95,6 +103,10 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   const { message: m } = await c.message(id);
   if (!m || m.kind !== 'task') fail('No task you can see with that id.', 'not-found');
   const t = shape({ ...m, task: m.task }, me, name);
+  // A board set up before tasks keeps no record: where it stands, taking and calling off need it updated. Saying how it
+  // ended still goes, as a plain reply in words.
+  const recorded = !!m.task;
+  if (!recorded && ['show', 'take', 'cancel'].includes(verb)) fail(NO_TASKS, 'no-tasks');
 
   if (verb === 'show') return out({ task: t }, line(t, me));
 
@@ -117,6 +129,16 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   const words = pos.slice(2).join(' ').trim();
   if (verb !== 'done' && !words) fail(`Say why: telepathy task ${verb} ${id} <why>`, 'bad-request');
   const text = words || 'Done.';
+  if (!recorded) {
+    // No record to change: the reply carries how it ended in its own words.
+    const said = verb === 'done' ? text : `${verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${text}`;
+    const r = await c.send(m.from, said, { kind: 'result', replyTo: id, chat: pid });
+    const who = name(m.from).split(' ')[0];
+    return out(
+      { ok: true, id: r.id, recorded: false },
+      `Sent to ${who}. Your team's board doesn't keep tasks yet, so it can't record how this one ended: its owner updates it with telepathy setup.`,
+    );
+  }
   try {
     const r = await sendTaking(c, m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb });
     const who = name(m.from).split(' ')[0];

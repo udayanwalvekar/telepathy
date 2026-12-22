@@ -177,7 +177,7 @@ test('the frame: only a task gets the line on telling its sender; the note is st
 })
 
 test('a task card says it’s a task (even as a reply), and its reply box says a reply ends it', async ($, on) => {
-  const asReply = { ...TASK, reply_to: 'm_ffffffffffffffffffffffff' }
+  const asReply = { ...TASK, reply_to: 'm_ffffffffffffffffffffffff', task_records: true }
   on('clock.now', () => ({ value: NOW }))
   on('state.get', ($, e, next) =>
     e.plugin === 'telepathy' && e.key === 'notes'
@@ -190,6 +190,21 @@ test('a task card says it’s a task (even as a reply), and its reply box says a
   expect((await ui.find({ type: 'Text', text: / · task · 4m$/ }))?.text).toBe(' · task · 4m')
   const box = await ui.find({ key: `reply-box-${TASK.id}` })
   expect((box as { props?: { label?: string } })?.props?.label).toBe('Reply to Kabir Shah (ends the task)')
+  await ui.unmount()
+})
+
+test('on a board that keeps no task records, the reply box doesn’t promise a reply ends the task', async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'notes'
+      ? { value: { value: { shape: 'notes-2', value: [TASK] }, version: 1 } }
+      : e.plugin === 'telepathy' && e.key === 'replying'
+        ? { value: { value: TASK.id, version: 1 } }
+        : next(e),
+  )
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const box = await ui.find({ key: `reply-box-${TASK.id}` })
+  expect((box as { props?: { label?: string } })?.props?.label).toBe('Reply to Kabir Shah')
   await ui.unmount()
 })
 

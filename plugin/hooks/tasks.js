@@ -77,6 +77,12 @@ const ENDED_WORDS = {
   expired: `This task ended: nobody took it within ${TASK_WAIT_DAYS} days.`,
 };
 
+/** What the chat working on a task hears when its sender calls it off. */
+export function cancelNews(fromName = 'Its sender') {
+  const who = String(fromName ?? '').trim().split(/\s+/)[0] || 'Its sender';
+  return `${who} called off the task this chat has. You can stop working on it.`;
+}
+
 /** Why one chat couldn't take a task (the board's fixed words), in one plain line. */
 export function takeRefusal(why, state) {
   if (why === 'other-laptop') return 'Your other laptop already has this task.';

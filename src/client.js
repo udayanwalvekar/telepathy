@@ -126,6 +126,9 @@ export function siteFor(url) {
 /** A one-use invite code, made here: only its hash goes to the team. 128 random bits: the invite is the key. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
 /** Whether the team's board turned a call away only because it's older than this laptop and doesn't know `field`. */
+/** A production board keeps its errors to itself: a laptop hears only "Server Error", also when what it asked for is
+ * something an older board doesn't know. */
+export const hiddenError = e => /\bServer Error\s*(?:Called by client\s*)?$/.test(String(e?.message ?? ''));
 export const olderBoard = (e, field) => new RegExp('extra field `?' + field + '\\b', 'i').test(String(e?.message ?? ''));
 /** How long an invite works (convex/lib.ts INVITE_MS), and how long after it its vouch still counts (VOUCH_GRACE_MS). */
 export const INVITE_MS = 24 * 3600_000;
@@ -257,6 +260,7 @@ const RECEIPT_START_MS = 24 * 3600_000;
  * twenty, or the board says there are more, it opens again from the newest, so the read stays small. open() with the
  * client's current pass; close() ends it.
  */
+const FOLLOW_OVERLAP_MS = 15_000;
 function follower(c, fn, name, list, keyOf, onItem, stopped) {
   let since = c.cursor(name);
   const done = new Set();
@@ -266,19 +270,21 @@ function follower(c, fn, name, list, keyOf, onItem, stopped) {
     off = null;
     o?.();
   };
-  const open = () => {
+  // overlap: read a few seconds back from `since`, so a change written with an earlier time than one already read (a
+  // sweep that finished late) still comes; anything handed on before is dropped by its key. Without it when a full page
+  // of the overlap made no headway, so the read always moves on.
+  const open = (overlap = true) => {
     close();
     if (stopped()) return;
     let taken = 0;
     let closed = false;
     const sub = c.convex.onUpdate(
       fn,
-      { pass: c.pass, since },
+      { pass: c.pass, since: overlap ? Math.max(0, since - FOLLOW_OVERLAP_MS) : since },
       res => {
         if (stopped() || closed || res?.status !== 'ok') return;
         let last = since;
         for (const r of res[list] ?? []) {
-          // The board gives only what changed after `since`; one handed on before isn't again.
           if (done.has(keyOf(r))) continue;
           done.add(keyOf(r));
           taken++;
@@ -287,10 +293,13 @@ function follower(c, fn, name, list, keyOf, onItem, stopped) {
           } catch {}
           last = Math.max(last, r.at);
         }
-        last = Math.max(last, res.last ?? last);
-        if (last > since) c.keepCursor(name, last);
+        // With more to come, the board's own `last` is where it's safe to go on from (it re-reads its boundary);
+        // otherwise the newest taken here.
+        const next = res.more ? Math.max(since, res.last ?? since) : Math.max(last, res.last ?? last);
+        if (next > since) c.keepCursor(name, next);
+        if (res.more && next <= since) return open(false);
         if (res.more || taken >= 20) {
-          since = last;
+          since = next;
           open();
         }
       },
@@ -594,17 +603,19 @@ export class Client {
    * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
    * blocked or failed); a board without tasks keeps neither, and the words still go.
    */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = false } = {}) {
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
     const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
-    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: true } : {}) } : {};
+    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: String(takeOver) } : {}) } : {};
     let out;
     try {
       out = await this.call('mutation', api.messages.send, { ...args, ...task });
     } catch (e) {
-      if (!Object.keys(task).some(f => olderBoard(e, f))) throw e;
+      // A board without tasks turns the task fields away: by name on a dev board, as a bare "Server Error" on a
+      // production one. The words still go.
+      if (!Object.keys(task).length || (!hiddenError(e) && !Object.keys(task).some(f => olderBoard(e, f)))) throw e;
       out = { ...(await this.call('mutation', api.messages.send, args)), task_recorded: false };
     }
     if (chat) keepSent(this.dir, m.id, chat);
