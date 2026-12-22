@@ -280,7 +280,7 @@ export default defineSchema({
     lastSeq: v.number(),
     lastMid: v.string(),
     lastFrom: v.string(),
-    lastKind: v.string(),
+    lastKind: v.string(), // note, question, task, result; or a line the board wrote (messages.system)
     preview: v.string(),
     nA: v.number(),
     nB: v.number(),

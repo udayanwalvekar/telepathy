@@ -122,6 +122,8 @@ async function shown(c, m, name, { anyone = false } = {}) {
  * label is the joiner's own words: shown whole only where a teammate's words are (the protected words path, a
  * terminal); anywhere else (an agent's output, a card) it's fixed words and the name from the team's list. */
 const boardLine = m => ({ id: m.id, board_line: m.system, from_name: 'Board', kind: m.system, sent_at: m.sent_at, text: cleanName(m.text) });
+/** Whom a conversation's last message is from: one that's no message a person sends is a line the board wrote. */
+const lastFrom = (t, name) => (['note', 'question', 'task', 'result'].includes(t.last_kind) ? name(t.last_from) : 'Board');
 const boardFixed = (m, name) => ({ id: m.id, board_line: m.system ?? m.board_line, from_name: 'Board', kind: m.system ?? m.board_line, sent_at: m.sent_at, text: boardWords(m, name) });
 function quotedLines(items) {
   const out = [];
@@ -550,7 +552,7 @@ async function main() {
         if (flags.everyone) {
           // The owner's view of the whole team: who talks with whom, no words. Anyone else is refused by the board.
           const { threads, more } = await ownerOnly(() => c.call('query', api.board.threads, { scope: 'team' }));
-          const convs = threads.map(t => ({ between: [t.a, t.b], names: [name(t.a), name(t.b)], last_from: name(t.last_from), last_kind: t.last_kind, last_at: t.last_at }));
+          const convs = threads.map(t => ({ between: [t.a, t.b], names: [name(t.a), name(t.b)], last_from: lastFrom(t, name), last_kind: t.last_kind, last_at: t.last_at }));
           // The newest 40; older ones are on the board.
           const older = more ? `These are the newest ${convs.length}. Older conversations are on the board: telepathy board --open` : null;
           return out({ conversations: convs, more: !!more, ...(older ? { more_words: older } : {}) }, () =>
@@ -575,7 +577,7 @@ async function main() {
           .filter(t => t.unseen > 0)
           .map(t => {
             const other = t.a === c.identity.pid ? t.b : t.a;
-            return { with: other, with_name: name(other), new: t.unseen, last_from: name(t.last_from), last_kind: t.last_kind, last_at: t.last_at };
+            return { with: other, with_name: name(other), new: t.unseen, last_from: lastFrom(t, name), last_kind: t.last_kind, last_at: t.last_at };
           });
         const notice = text ? (TERMINAL ? NOTICE_PERSON : NOTICE_AGENT) : undefined;
         return out({ waiting, more_waiting: more, conversations: convs, ...(notice ? { notice } : {}) }, () => {

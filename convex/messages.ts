@@ -193,7 +193,7 @@ const previewOf = (text: string) => {
  * the conversation's one row, so two messages at once can't get the same place (Convex retries the loser). */
 async function toThread(
   ctx: MutationCtx,
-  m: { mid: string; from: string; to: string; kind: string; text: string },
+  m: { mid: string; from: string; to: string; kind: string; text: string; system?: string },
   answers: { _id: Id<'messages'> } | null,
 ) {
   const key = threadKey(m.from, m.to);
@@ -219,7 +219,7 @@ async function toThread(
     lastSeq: seq,
     lastMid: m.mid,
     lastFrom: m.from,
-    lastKind: m.kind,
+    lastKind: m.system ?? m.kind, // a line the board wrote goes by which one it is: it isn't its sender's note
     preview: previewOf(m.text),
     nA,
     nB,
