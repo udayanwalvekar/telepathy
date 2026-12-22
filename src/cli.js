@@ -8,7 +8,7 @@ import readline from 'node:readline';
 import { clean, cleanName } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
-import { Client, homeDir } from './client.js';
+import { Client, boardWords, homeDir } from './client.js';
 import { takeGrant } from './grants.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
@@ -80,9 +80,11 @@ async function shown(c, m, name) {
   if (!v.ok) return { ...base, problem: PROBLEM[v.why] ?? v.why };
   return { ...base, ...(v.newDevice ? { new_laptop: true, laptop_code: v.deviceCode } : {}), text: clean(m.text).text };
 }
-/** A line the board wrote itself ("Riya Sen joined from …"): never a message from anyone, so no proof and no words of
- * theirs beyond the names it carries, kept to one clean line. */
+/** A line the board wrote itself ("Riya Sen joined from …"): never a message from anyone, so no proof. Its laptop
+ * label is the joiner's own words: shown whole only where a teammate's words are (the protected words path, a
+ * terminal); anywhere else (an agent's output, a card) it's fixed words and the name from the team's list. */
 const boardLine = m => ({ id: m.id, board_line: m.system, from_name: 'Board', kind: m.system, sent_at: m.sent_at, text: cleanName(m.text) });
+const boardFixed = (m, name) => ({ id: m.id, board_line: m.system ?? m.board_line, from_name: 'Board', kind: m.system ?? m.board_line, sent_at: m.sent_at, text: boardWords(m, name) });
 function quotedLines(items) {
   const out = [];
   for (const m of items) {
@@ -298,19 +300,19 @@ async function main() {
         const before = (await c.devices()).devices;
         if (/^\d{3}-\d{3}$/.test(id ?? '')) id = before.find(d => d.pairCode === id && d.status !== 'removed')?.id ?? id;
         await c.removeDevice(id);
-        // Laptops it vouched for were trusted on its word: teammates' laptops now treat them as new, but they're still
-        // on the team. Name them, so a stolen laptop's additions can go too.
-        const vouched = before
-          .filter(d => d.vouched_by === id && d.status !== 'removed')
+        // Every laptop it added with its invite lines, vouched for or not, is still on the team: name them, so a lost
+        // or stolen laptop's additions can go too. (Teammates' laptops already stop trusting the ones it vouched for.)
+        const added = before
+          .filter(d => (d.added_by === id || d.vouched_by === id) && d.status !== 'removed')
           .map(d => ({ id: d.id, label: cleanName(d.label ?? ''), person: cleanName(d.person ?? '') }));
         return out(
-          { ok: true, id, vouched_for: vouched },
+          { ok: true, id, added },
           [
             'Cut off. That laptop or browser can no longer send, receive or read.',
-            ...(vouched.length
+            ...(added.length
               ? [
-                  `It added ${vouched.length === 1 ? 'this laptop' : 'these laptops'}, which are still on the team. Cut ${vouched.length === 1 ? 'it' : 'them'} off too if ${vouched.length === 1 ? 'it isn’t' : 'they aren’t'} yours:`,
-                  ...vouched.map(d => `  ${d.person}: ${d.label || 'a laptop'}  telepathy remove ${d.id}`),
+                  `It added ${added.length === 1 ? 'this laptop' : 'these laptops'}, still on the team. Cut ${added.length === 1 ? 'it' : 'them'} off too if ${added.length === 1 ? 'it isn’t' : 'they aren’t'} yours:`,
+                  ...added.map(d => `  ${d.person}: ${d.label || 'a laptop'}  telepathy remove ${d.id}`),
                 ]
               : []),
           ].join('\n'),
@@ -416,7 +418,7 @@ async function main() {
         const { messages } = await c.history([c.identity.pid, p.id].sort().join('|'));
         const who = { id: p.id, name: name(p.id) };
         if (!text) {
-          const list = messages.map(m => (m.system ? boardLine(m) : { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null }));
+          const list = messages.map(m => (m.system ? boardFixed(m, name) : { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null }));
           return out({ with: who, count: list.length, messages: list }, () =>
             list.length
               ? [...list.map(m => (m.board_line ? `${when(m.sent_at)}  Board: ${m.text}` : `${when(m.sent_at)}  ${m.from_name} · ${m.kind} (${m.id})`)), `Their words: telepathy read ${p.name.split(' ')[0]} --text`].join('\n')
@@ -438,10 +440,11 @@ async function main() {
         const words = TERMINAL;
         // Open chats on this laptop show the same notes and answers as cards.
         const inbox = new Inbox(path.join(homeDir(), 'inbox'), { session: `listen-${process.pid}` });
-        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
         const plain = m => {
           if (m.board_line) {
-            const b = boardLine({ ...m, system: m.board_line });
+            // The label only in a terminal, where a person reads it; an agent gets fixed words.
+            const b = words ? boardLine({ ...m, system: m.board_line }) : boardFixed(m, name);
             if (JSON_OUT) return say(JSON.stringify({ type: 'board', ...b }));
             return say(`\n· Board: ${b.text}`);
           }

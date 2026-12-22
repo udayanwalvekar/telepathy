@@ -190,3 +190,15 @@ export const dump = internalQuery({
     };
   },
 });
+
+/** Tests play a board that lies: one laptop's vouch shown on another laptop too. */
+export const copyVouch = internalMutation({
+  args: { from: v.string(), to: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const f = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.from)).unique();
+    const t = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.to)).unique();
+    if (f?.vouch && t) await ctx.db.patch('devices', t._id, { vouch: f.vouch });
+    return {};
+  },
+});

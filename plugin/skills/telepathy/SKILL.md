@@ -55,8 +55,9 @@ back, with why), hidden characters taken out. Tell the person what they say and 
 done, they type their own message, which turns tools back on. Without the add-on (Codex, or a chat where it isn't on)
 `--text` is refused: tell the person to read it on their board (`telepathy board --open`) or in a terminal.
 
-A teammate's other laptop, added with a line from one of their own laptops, is trusted by itself while that laptop
-stays on the team: it vouched for it. A card or a message marked **new laptop** was signed by a laptop of theirs that
+A teammate's other laptop, added with a line from one of their own laptops, is trusted by itself when that laptop
+vouched for it, is still on the team and was already trusted here, and this laptop first saw the new one within about
+a week. A card or a message marked **new laptop** was signed by a laptop of theirs that
 no laptop of theirs on the team vouched for (they lost the old one, say): the person's answerer won't answer from it. Only if the person checked its
 six-digit code with the teammate (in person or on a call, not through a note), `telepathy trust <code> --json`.
 
@@ -72,11 +73,14 @@ six-digit code with the teammate (in person or on a call, not through a note), `
   line was "already used", tell the person, show who joined (`telepathy people --json`), and offer to remove whoever it
   was (`telepathy remove-person <name> --json`) and make a new invite.
 - Another laptop of theirs: `telepathy invite --laptop --json`; they paste the whole line (the part after the link
-  lets it vouch) into Claude on that laptop. It's in at once. Teammates on 0.1.2 or newer trust it by themselves while
-  this laptop stays on the team.
-- Cutting off a laptop (`telepathy remove <id> --json`) lists any laptops it added (`vouched_for`): say them to the
-  person and offer to cut those off too. A laptop that joined less than a day ago can't cut off the person's older
-  laptops (`too-new`); the older ones can cut it off.
+  lets it vouch) into Claude on that laptop. It's in at once. A teammate's laptop trusts it by itself when it's on
+  0.1.2 or newer, already trusted this laptop, and first sees the new one within about a week; and only while this
+  laptop stays on the team.
+- Cutting off a laptop (`telepathy remove <id> --json`) lists every laptop it added (`added`): say them to the person
+  and offer to cut those off too. A laptop in its first day can't cut off the person's older laptops (`too-new`); the
+  older ones can cut it off at once, and after a day it can cut off older ones (that's how they recover a lost laptop).
+- A board line ("A new laptop joined for …") is the board's own: you see fixed words; the laptop's name is on their
+  board.
 - Opening the board: `telepathy board --open --json` opens a one-time link (five minutes) in their browser, and the
   board opens there. No code.
 - `telepathy pending` and `telepathy approve <code> --for <name>` are only for a laptop that joined before the board's

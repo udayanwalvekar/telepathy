@@ -1,7 +1,7 @@
 // The team: who is on it, invites, laptops, rules, guidelines and goals.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import { INVITE_MS, LEGACY_INVITE_MS, NEW_LAPTOP_MS, SKEW_MS, VOUCH_GRACE_MS, callerByPass, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting, sha256, verifyEd, vouchText } from './lib';
+import { INVITE_MS, LEGACY_INVITE_MS, NEW_LAPTOP_MS, SKEW_MS, VOUCH_GRACE_MS, callerByPass, cleanText, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting, verifyEd, vouchText } from './lib';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -65,10 +65,13 @@ export const invite = mutation({
     group: v.optional(v.string()),
     vouch: v.optional(v.object({ key: v.string(), until: v.number(), sig: v.string() })),
     instant: v.optional(v.boolean()),
+    // An invite of mine this one replaces (setup, for a line that may still work): it stops working in this same write.
+    replaces: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     const { person: me, device: mine } = await requireLaptop(ctx, a.pass);
     if (!/^[0-9a-f]{64}$/.test(a.hash)) throw refuse('bad-request', 'An invite hash is 64 hex characters');
+    if (a.name !== undefined) a.name = cleanText(a.name);
     if (await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', a.hash)).unique())
       throw refuse('exists', 'That invite was already made');
     const instant = a.instant === true;
@@ -102,7 +105,12 @@ export const invite = mutation({
       if (!a.name) throw refuse('bad-request', 'Say who the invite is for');
       await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, createdBy: me.pid, madeByDevice, instant, expiresAt });
     }
-    await log(ctx, me.pid, 'invite.created', { kind: a.kind, name: a.name, role: a.role, group: a.group, instant });
+    if (a.replaces) {
+      const old = await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', a.replaces!)).unique();
+      if (!old || old.createdBy !== me.pid) throw refuse('not-found', 'No invite of yours to replace');
+      if (!old.usedAt && old.expiresAt > Date.now()) await ctx.db.patch('invites', old._id, { expiresAt: Date.now() - 1 });
+    }
+    await log(ctx, me.pid, 'invite.created', { kind: a.kind, name: a.name, role: a.role, group: a.group, instant, replaces: !!a.replaces });
     return { expiresAt, instant };
   },
 });
@@ -114,12 +122,25 @@ export const inviteStates = query({
   handler: async (ctx, a) => {
     const c = await callerByPass(ctx, a.pass);
     if ('error' in c) return { status: c.error, invites: {} };
+    // Asked in batches: more than 100 at once is refused, never cut short (a missing answer would read as unknown).
+    if (a.hashes.length > 100) return { status: 'too-many' as const, invites: {} };
     const now = Date.now();
-    const out: Record<string, { state: 'unused' | 'used' | 'expired' | 'unknown'; expiresAt?: number; instant?: boolean }> = {};
-    for (const h of a.hashes.slice(0, 100)) {
+    const out: Record<string, { state: 'unused' | 'used' | 'expired' | 'unknown'; expiresAt?: number; instant?: boolean; waiting?: boolean }> = {};
+    for (const h of a.hashes) {
       const i = /^[0-9a-f]{64}$/.test(h) ? await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', h)).unique() : null;
-      if (!i || i.createdBy !== c.person.pid) out[h] = { state: 'unknown' };
-      else out[h] = { state: i.usedAt ? 'used' : i.expiresAt <= now ? 'expired' : 'unused', expiresAt: i.expiresAt, instant: i.instant === true };
+      if (!i || i.createdBy !== c.person.pid) {
+        out[h] = { state: 'unknown' };
+        continue;
+      }
+      // Used, but its laptop still waits for its code to be approved (an invite from before 0.1.2).
+      let waiting = false;
+      if (i.usedAt) {
+        const d = i.usedBy ? await device(ctx, i.usedBy) : null;
+        if (d) waiting = d.status === 'pending';
+        else if (i.kind === 'person' && i.name)
+          waiting = (await ctx.db.query('people').take(1000)).some(p => !p.removed && !p.approved && p.name === i.name);
+      }
+      out[h] = { state: i.usedAt ? 'used' : i.expiresAt <= now ? 'expired' : 'unused', expiresAt: i.expiresAt, instant: i.instant === true, ...(waiting ? { waiting } : {}) };
     }
     return { status: 'ok' as const, invites: out };
   },
@@ -152,8 +173,10 @@ export const devices = query({
         agent: !!p?.agentOf,
         pairCode: await pairCode(d.publicKey),
         joined_at: d._creationTime,
-        // The laptop that vouched for this one, if any: cutting that one off names this one too.
+        // The laptop that vouched for this one, if any, and the laptop whose invite added it (vouched or not): cutting
+        // that one off names this one too.
         vouched_by: d.vouch?.by ?? null,
+        added_by: d.addedBy ?? d.vouch?.by ?? null,
       });
     }
     return { status: 'ok' as const, devices: out };

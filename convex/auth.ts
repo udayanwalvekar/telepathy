@@ -5,7 +5,7 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery } from './_generated/server';
-import { INVITE_MS, SKEW_MS, device, inboxCount, joinText, log, pairCode, passMsFor, person, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig, vouchedText } from './lib';
+import { INVITE_MS, SKEW_MS, cleanText, device, inboxCount, joinText, log, pairCode, passMsFor, person, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig, vouchedText } from './lib';
 import { deliver } from './messages';
 import { slowDown } from './limits';
 
@@ -98,7 +98,7 @@ export const joinTx = internalMutation({
     if (inv.kind === 'laptop') {
       pid = forPerson!.pid;
     } else {
-      const name = (inv.name ?? a.name ?? '').trim();
+      const name = cleanText(inv.name ?? a.name ?? '');
       if (!name) throw refuse('bad-request', 'Say your name when you join');
       if (inv.kind === 'agent') {
         // An agent never takes a person's name (it's always shown with its person's, too).
@@ -129,9 +129,10 @@ export const joinTx = internalMutation({
     // someone's it goes to their own laptops, and it's filed before this laptop's place, so the new one doesn't get it.
     let told = false;
     if (status === 'active' && maker && !maker.removed && inv.createdBy) {
-      const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-      const where = oneLine(a.label ?? '');
-      const who = oneLine(me?.name ?? '');
+      // The label is the joiner's own words: kept clean here, and laptops show it only where a teammate's words are
+      // safe (their board page, or read with --text); elsewhere they say fixed words.
+      const where = cleanText(a.label ?? '');
+      const who = cleanText(me?.name ?? '');
       const text =
         inv.kind === 'laptop'
           ? `${where ? `“${where}”` : 'A new laptop'} joined as another laptop of yours`
@@ -154,7 +155,7 @@ export const joinTx = internalMutation({
       did: a.did,
       pid,
       publicKey: a.publicKey,
-      label: (a.label ?? '').slice(0, 80),
+      label: cleanText(a.label ?? ''),
       kind: 'laptop',
       status,
       alg: 'ed25519',
@@ -163,10 +164,11 @@ export const joinTx = internalMutation({
       inviteKind: inv.kind,
       vouch,
       joinedAt: Date.now(),
+      ...(inv.kind === 'laptop' && inv.madeByDevice ? { addedBy: inv.madeByDevice } : {}),
       // A new laptop starts after what its person already has: its other laptops took the older messages.
       cursor: (await inboxCount(ctx, pid)).n,
     });
-    await ctx.db.patch('invites', inv._id, { usedAt: Date.now() });
+    await ctx.db.patch('invites', inv._id, { usedAt: Date.now(), usedBy: a.did });
     await log(ctx, pid, 'device.joined', { did: a.did, status, kind: inv.kind, by: inv.createdBy });
     const p = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
     return {

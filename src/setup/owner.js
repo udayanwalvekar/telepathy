@@ -297,31 +297,13 @@ async function setup(flags, ui, home) {
     if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && locks.mode !== flags.answers))
       writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
-    // A saved line is shown again only if the board says it's unused, still good for a while, and lets its user in at
-    // once (made by 0.1.2). One that was used means that person joined: no new line for them.
-    const invites = readInvites(home);
-    const saved = A.people.map(n => invites[n]).filter(i => i?.url === target.url && !i.joined && parseToken(i.line).code);
-    let states = {};
-    if (saved.length)
-      try {
-        states = (await client.inviteStates(saved.map(i => sha256(parseToken(i.line).code)))).invites ?? {};
-      } catch {
-        states = {};
-      }
-    for (const name of A.people) {
-      const had = invites[name];
-      if (had?.url === target.url && had.joined) continue;
-      const st8 = had?.url === target.url && parseToken(had.line).code ? states[sha256(parseToken(had.line).code)] : null;
-      if (st8?.state === 'used') {
-        invites[name] = { ...had, joined: true };
-        writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
-        continue;
-      }
-      if (st8?.state === 'unused' && st8.instant && st8.expiresAt > Date.now() + 15 * 60_000) continue;
-      const made = await client.makeInvite({ name });
-      invites[name] = { line: client.inviteLine(made.token), at: Date.now(), url: target.url, expiresAt: made.expiresAt, instant: made.instant };
-      writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
-    }
+    const invites = await refreshInvites({
+      client,
+      invites: readInvites(home),
+      people: A.people,
+      url: target.url,
+      onWrite: all => writeSecret(invitesFile(home), JSON.stringify(all, null, 2)),
+    });
     if (A.people.length)
       ui.ok(`${A.people.length === 1 ? 'An invite' : `${A.people.length} invites`} made: ${A.people.join(', ')}`);
 
@@ -341,6 +323,57 @@ async function setup(flags, ui, home) {
 }
 
 const invitesFile = home => path.join(ownerDir(home), 'invites.json');
+
+/**
+ * The invite line each person gets, checked with the board first. A saved line is shown again only if the board says
+ * it's unused, made by 0.1.2 (in at once) and good for a while. Used: that person joined, or waits for their code to be
+ * approved; no new line. Otherwise a new line, and one that might still work stops working in the same write. If the
+ * board can't say where a line stands (the lookup fails, or an answer is missing), it stops: never a second line while
+ * the first may still let someone in. Looked up 50 at a time. Returns the invites, saved after each change by onWrite.
+ */
+export async function refreshInvites({ client, invites, people, url, onWrite = () => {}, now = () => Date.now() }) {
+  const saved = people.filter(n => invites[n]?.url === url && parseToken(invites[n].line).code);
+  const hashOf = n => sha256(parseToken(invites[n].line).code);
+  const states = {};
+  const cantSay = why =>
+    new ConvexStepError(
+      'invites',
+      'Couldn’t check your saved invite lines with your board, so no new line was made (an old one may still work). Run the same line again.',
+      why,
+    );
+  for (let i = 0; i < saved.length; i += 50) {
+    const batch = saved.slice(i, i + 50).map(hashOf);
+    let r;
+    try {
+      r = await client.inviteStates(batch);
+    } catch (e) {
+      throw cantSay(String(e?.message ?? e));
+    }
+    for (const h of batch) {
+      if (!r?.invites?.[h]?.state) throw cantSay(`no answer for one saved line (${r?.status ?? 'no status'})`);
+      states[h] = r.invites[h];
+    }
+  }
+  for (const name of people) {
+    const had = invites[name];
+    const st8 = saved.includes(name) ? states[hashOf(name)] : null;
+    if (st8?.state === 'used') {
+      const next = { ...had, joined: !st8.waiting, waiting: !!st8.waiting };
+      if (JSON.stringify(next) !== JSON.stringify(had)) {
+        invites[name] = next;
+        onWrite(invites);
+      }
+      continue;
+    }
+    if (st8?.state === 'unused' && st8.instant && st8.expiresAt > now() + 15 * 60_000) continue;
+    // Confirmed gone (ran out, or the board doesn't have it), or still working (made before 0.1.2, or nearly out): a
+    // still-working one is ended by the same write that makes its replacement.
+    const made = await client.makeInvite({ name, ...(st8?.state === 'unused' ? { replaces: hashOf(name) } : {}) });
+    invites[name] = { line: client.inviteLine(made.token), at: now(), url, expiresAt: made.expiresAt, instant: made.instant };
+    onWrite(invites);
+  }
+  return invites;
+}
 function readInvites(home) {
   try {
     return JSON.parse(fs.readFileSync(invitesFile(home), 'utf8'));
@@ -627,7 +660,12 @@ async function openBoard(ui, client, flags, st, save) {
 }
 
 function handover(ui, { st, A, target, invites, point, installed, board, client }) {
-  const lines = A.people.map(n => ({ name: n, line: invites[n]?.joined ? null : invites[n]?.line, ...(invites[n]?.joined ? { joined: true } : {}) }));
+  const lines = A.people.map(n => ({
+    name: n,
+    line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
+    ...(invites[n]?.joined ? { joined: true } : {}),
+    ...(invites[n]?.waiting ? { waiting: true } : {}),
+  }));
   const toSend = lines.filter(l => l.line);
   ui.line('');
   ui.line(`${ui.mark()}  ${ui.bold(`${A.team} is set up`)}`);
@@ -659,6 +697,8 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     }
   }
   for (const l of lines.filter(x => x.joined)) ui.ok(`${l.name} already joined`);
+  for (const l of lines.filter(x => x.waiting))
+    ui.skip(`${l.name} used their line and is waiting for your approval: telepathy pending shows their code`);
   if (st.convex.kind === 'try') {
     ui.line('');
     ui.para('This board is on a temporary Convex project, for trying Telepathy: it stops after a day.', {

@@ -27,6 +27,19 @@ export const VOUCH_GRACE_MS = 7 * 24 * 3600_000;
 export const NEW_LAPTOP_MS = 24 * 3600_000;
 export const MAX_TEXT = 20_000;
 
+/** A name or a laptop's label as people typed it, made safe to show: one line, no hidden or control characters
+ * (zero-width, direction marks, line breaks), at most `max` characters. */
+export const cleanText = (s: string, max = 80) =>
+  String(s ?? '')
+    .normalize('NFKC')
+    // Invisible ones (zero-width, direction marks and overrides) go; line breaks and control characters become spaces.
+    .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim();
+
 export const refuse = (code: string, message: string, more: Record<string, string> = {}) =>
   new ConvexError({ ...more, code, message });
 

@@ -35,8 +35,9 @@ only while the laptop that made it is on the team. What that gives up: if a line
 whoever uses it first is on the team under your teammate's name, until you remove them (`telepathy remove-person
 <name>`, or ask your agent). Your board shows who joined from which laptop, and your teammate would see "This invite
 was already used", so you'd know at once. Another laptop of yours joins the same way, with a line from one of your
-laptops (the whole line: the part after the link lets it vouch). Teammates on 0.1.2 or newer trust it by themselves
-while the laptop that vouched for it stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
+laptops (the whole line: the part after the link lets it vouch). A teammate's laptop trusts it by itself when it's on
+0.1.2 or newer, already trusted the laptop that vouched, and first sees the new one within about a week; and only while
+that laptop stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
 days, and the code is approved.
 
 On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds.

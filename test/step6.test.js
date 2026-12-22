@@ -374,8 +374,9 @@ describe('step 6 on a real board (Convex)', () => {
     assert.equal(vouchHolds(B, { d_a: { ...pins.d_a, removed: true } }, [A, B]), false);
     assert.equal(vouchHolds(B, { ...pins, d_b: { removed: true } }, [A, B]), false);
     assert.equal(vouchHolds({ ...B, status: 'removed' }, pins, [A, { ...B, status: 'removed' }]), false);
-    // The one vouching must be active now, not just listed.
+    // The one vouching must be active now, not just listed; so must the one vouched for.
     assert.equal(vouchHolds(B, pins, [{ ...A, status: 'pending' }, B]), false);
+    assert.equal(vouchHolds({ ...B, status: 'pending' }, pins, [A, { ...B, status: 'pending' }]), false);
     // The vouching laptop isn't trusted here, or is pinned as someone else's.
     assert.equal(vouchHolds(B, { d_a: { ...pins.d_a, trusted: false } }, [A, B]), false);
     assert.equal(vouchHolds(B, { d_a: { ...pins.d_a, person_id: 'p_' + '2'.repeat(24) } }, [A, B]), false);
@@ -442,7 +443,7 @@ describe('step 6 on a real board (Convex)', () => {
     // Kabir's first laptop cuts off B: `remove` names C, which B added and which is still on the team.
     const r = await cli(kabir.dir, ['remove', b.identity.did, '--json']);
     assert.equal(r.json.ok, true, r.stdout);
-    assert.deepEqual(r.json.vouched_for.map(d => [d.id, d.label]), [[c3.identity.did, 'Kabir’s spare']]);
+    assert.deepEqual(r.json.added.map(d => [d.id, d.label]), [[c3.identity.did, 'Kabir’s spare']]);
     // Udayan's next look: B is remembered as cut off, and C, trusted only on B's word, is a new laptop again.
     await owner.people();
     assert.equal(pins()[b.identity.did].removed, true);
@@ -450,6 +451,69 @@ describe('step 6 on a real board (Convex)', () => {
     await dev.people();
     const devPin = JSON.parse(fs.readFileSync(path.join(dev.dir, 'pins.json'), 'utf8'))[c3.identity.did];
     assert.deepEqual([devPin.trusted, devPin.by_hand], [true, true]);
+  });
+
+  it('3: one vouch key shown for a second laptop spoils it for good: every trust that came from it goes, for both; trust by hand stays', async () => {
+    const { c: b } = await newLaptop(ana, { label: 'Ana’s Mac mini' });
+    await owner.people();
+    await dev.people();
+    const pinsOf = who => JSON.parse(fs.readFileSync(path.join(who.dir, 'pins.json'), 'utf8'));
+    assert.equal(pinsOf(owner)[b.identity.did].trusted, true);
+    // Dev checked B's code with Ana and trusted it by hand.
+    await dev.trust(pairCodeOf(b.identity.publicKey));
+    // A laptop of Ana's added with only the link (no vouch), then the board shows B's vouch on it too.
+    const token = await ana.invite({ kind: 'laptop' });
+    const f = new Client(tmpHome());
+    clients.push(f);
+    team.homes.push(f.dir);
+    await f.join(team.url, parseToken(token).code, { label: 'Ana’s other' });
+    await admin().mutation(anyApi.devtools.copyVouch, { from: b.identity.did, to: f.identity.did });
+    await owner.people();
+    assert.equal(pinsOf(owner)[b.identity.did].trusted, false, 'B’s trust came only from that vouch');
+    assert.equal(pinsOf(owner)[f.identity.did].trusted, false);
+    const spoiled = JSON.parse(fs.readFileSync(path.join(owner.dir, 'vouches.json'), 'utf8'));
+    assert.ok(Object.values(spoiled).includes('!spoiled'));
+    // The board stops showing it twice: still spoiled here.
+    await admin().mutation(anyApi.devtools.copyVouch, { from: f.identity.did, to: f.identity.did });
+    await owner.people();
+    assert.equal(pinsOf(owner)[b.identity.did].trusted, false);
+    // Dev's trust by hand stays.
+    await dev.people();
+    assert.deepEqual([pinsOf(dev)[b.identity.did].trusted, pinsOf(dev)[b.identity.did].by_hand], [true, true]);
+  });
+
+  it('4: a question kept in the queue is answered only if its laptop is still trusted after the answerer’s look at the team', async () => {
+    // Kabir's laptop vouches for B, B for C; C asks Udayan, and Udayan's laptop takes it as trusted.
+    const { c: b } = await newLaptop(kabir, { label: 'Kabir’s B' });
+    const { c: c3 } = await newLaptop(b, { label: 'Kabir’s C' });
+    await owner.people();
+    const q = await c3.send('Udayan', 'What is in the launch notes?', { kind: 'question' });
+    const got = [];
+    const stop = owner.connect(x => got.push(x));
+    await waitFor(() => got.some(x => x.id === q.id));
+    stop();
+    const m = got.find(x => x.id === q.id);
+    assert.equal(m.new_device, undefined, 'trusted when it arrived');
+    // Before it's answered, Kabir cuts off B, whose word C's trust stood on.
+    await kabir.removeDevice(b.identity.did);
+    const home = tmp();
+    writeLocks(home, { ...DEFAULT_LOCKS, folders: [tmp()] });
+    const a = new Answerer({ home, backend: openBackend(owner.dir, owner) });
+    const d = await a.decide(m);
+    assert.deepEqual([d.answer, d.why], [false, 'new-laptop']);
+  });
+
+  it('3: `remove` names every laptop the removed one added, vouched for or not', async () => {
+    const { c: b } = await newLaptop(dev, { label: 'Dev’s B' });
+    const token = await b.invite({ kind: 'laptop' });
+    const plain = new Client(tmpHome());
+    clients.push(plain);
+    team.homes.push(plain.dir);
+    // Only the link: no vouch, but B still added it.
+    await plain.join(team.url, parseToken(token).code, { label: 'Dev’s plain one' });
+    const r = await cli(dev.dir, ['remove', b.identity.did, '--json']);
+    assert.equal(r.json.ok, true, r.stdout);
+    assert.deepEqual(r.json.added.map(x => [x.id, x.label]), [[plain.identity.did, 'Dev’s plain one']]);
   });
 
   it('5: a laptop seen cut off stays cut off here, even if the board later says it’s back, and its vouches grant nothing', async () => {
@@ -835,9 +899,10 @@ describe('step 6, 4: teammates’ words from the command', () => {
   it('by default, read and inbox say who sent what, never their words', async () => {
     const r = await cli(owner.dir, ['read', 'Kabir', '--json']);
     assert.equal(r.code, 0, r.stderr);
-    // The board's own line that Kabir joined comes first: one clean line, never a message from Kabir.
+    // The board's own line that Kabir joined comes first: fixed words (the laptop's label is the joiner's own words,
+    // kept for the board page and the protected words path), never a message from Kabir.
     assert.deepEqual(r.json.messages.map(m => [m.from_name, m.kind, m.text]), [
-      ['Board', 'joined', 'Kabir joined from Kabir’s laptop'],
+      ['Board', 'joined', 'A new laptop joined for Kabir'],
       ['Kabir', 'question', undefined],
       ['Kabir', 'note', undefined],
     ]);

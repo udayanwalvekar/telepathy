@@ -40,6 +40,9 @@ export default defineSchema({
     // When it joined (since 0.1.2; older rows use their creation time): a laptop in its first day can't cut off its
     // person's older laptops.
     joinedAt: v.optional(v.number()),
+    // Another laptop of a person's: the laptop whose invite it used, vouched for or not. Cutting that one off names
+    // this one.
+    addedBy: v.optional(v.string()),
     // Another laptop of a person, vouched for by one of theirs (lib.vouchText): which laptop, the one-time key, until
     // when, that laptop's signature, and this laptop's own signature with the one-time key. Teammates check it.
     vouch: v.optional(v.object({ by: v.string(), key: v.string(), until: v.number(), sig: v.string(), proof: v.string() })),
@@ -78,6 +81,8 @@ export default defineSchema({
     instant: v.optional(v.boolean()),
     expiresAt: v.number(),
     usedAt: v.optional(v.number()),
+    // The laptop that used it (since 0.1.2): setup says "waiting for your approval" while that laptop waits.
+    usedBy: v.optional(v.string()),
   })
     .index('by_hash', ['hash'])
     .index('by_expiresAt', ['expiresAt']),

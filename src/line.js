@@ -32,7 +32,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
-import { homeDir } from './client.js';
+import { boardWords, homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
@@ -163,7 +163,9 @@ export class LineHub {
       from: m.from,
       from_name: this.names[m.from] ?? m.from_name ?? 'someone',
       kind: m.kind,
-      text: m.text,
+      // A board line's label is the joiner's own words: a card shows fixed words instead (it's never handed to Claude,
+      // but its title sits in the chat's view).
+      text: m.board_line ? boardWords(m, id => this.names[id] ?? 'someone') : m.text,
       reply_to: m.reply_to ?? null,
       sent_at: m.sent_at,
       verified: m.verified === true,

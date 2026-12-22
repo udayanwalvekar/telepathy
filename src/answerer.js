@@ -459,6 +459,13 @@ export class Answerer {
     } catch {
       return { answer: false, why: 'no-team-list' };
     }
+    // Trust is checked again now, after that look at the team, not taken from when the question arrived: a laptop
+    // whose vouch has since gone (the one that vouched was cut off, say) is a new laptop again, and gets a card.
+    if (this.backend.verify) {
+      const now = await this.backend.verify(m).catch(() => ({ ok: false, why: 'unverified' }));
+      if (!now.ok) return { answer: false, why: 'unverified' };
+      if (now.newDevice) return { answer: false, why: 'new-laptop' };
+    }
     const person = team.people.find(p => p.id === m.from);
     // The laptop that signed the question must be the asker's own.
     const device = team.devices?.find(d => d.id === m.from_device);

@@ -95,7 +95,7 @@ Not by changing their messages. Every message carries the sending laptop's own p
 
 But an invite line is the key. If one leaks before your teammate uses it, whoever uses it joins under your teammate's name, until someone removes them. Whoever made the invite sees on their board who joined and from which laptop, and your teammate finds their line already used.
 
-A teammate's new laptop counts as theirs when another of their laptops, still on the team, vouched for it, and you're on Telepathy 0.1.2 or newer. Otherwise it's marked as a new laptop, and your agent won't answer it until you check its code with them.
+A teammate's new laptop counts as theirs by itself only when all of this holds: another laptop of theirs vouched for it and is still on the team, your laptop already trusted that one, your laptop is on Telepathy 0.1.2 or newer, and it first sees the new laptop within about a week of the invite. Otherwise it's marked as a new laptop, and your agent won't answer it until you check its code with them.
 
 ### What if someone else uses an invite?
 
@@ -123,11 +123,13 @@ Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who 
 
 ### What if I lose a laptop?
 
-Cut it off from another laptop of yours. An admin can do it for you, unless you're the owner. It can no longer send, receive or read anything new, and invite lines it made stop working. If it added another laptop, Telepathy names it so you can cut that off too. If you opened the board in a browser on it, cut that off too. A laptop that joined less than a day ago can't cut off your older ones, so someone who got in with a stolen line can't lock you out.
+Cut it off from another laptop of yours. An admin can do it for you, unless you're the owner. It can no longer send, receive or read anything new, and invite lines it made stop working. If it added other laptops, Telepathy names each one so you can cut those off too. If you opened the board in a browser on it, cut that off too.
+
+A laptop in its first day can't cut off your older laptops. After that it can, because that's how you get back in control when you've lost one. When a new laptop of yours joins, your other laptops see the board's line at once, so cut off any laptop you don't recognise that same day.
 
 ### How do I add another laptop?
 
-Ask your Claude to invite your other laptop, and paste the whole line it gives you into Claude on that laptop. It's in at once. Teammates on Telepathy 0.1.2 or newer trust it by themselves, because your old laptop vouched for it, for as long as that laptop stays on the team.
+Ask your Claude to invite your other laptop, and paste the whole line it gives you into Claude on that laptop. It's in at once. A teammate's laptop trusts it by itself when it's on Telepathy 0.1.2 or newer, already trusted your old laptop, and first sees the new one within about a week; and only while your old laptop stays on the team. Otherwise they see it as a new laptop and check its code with you.
 
 ## Licence
 

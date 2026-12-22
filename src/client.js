@@ -136,8 +136,18 @@ export function parseToken(text) {
   };
 }
 
-/** The vouch keys this laptop has seen used, each for the one laptop it vouched for (~/.telepathy/vouches.json). */
+/** The vouch keys this laptop has seen used, each for the one laptop it vouched for (~/.telepathy/vouches.json), or
+ * SPOILED once a key was shown for a second laptop: it never vouches for anything again here. */
 const readVouches = dir => readJson(file(dir, 'vouches.json'), {}) ?? {};
+const SPOILED = '!spoiled';
+
+/** What a line the board wrote itself says where a teammate's words aren't safe (a chat with tools on, a card's
+ * title, an agent's command output): fixed words and the name from the team's list, never the laptop's label, which
+ * the joiner typed. The label shows on the board page and with --text. */
+export function boardWords(m, nameOf) {
+  if (m.system !== 'joined' && m.board_line !== 'joined') return 'The board wrote a line';
+  return m.from === m.to ? 'A new laptop of yours joined' : `A new laptop joined for ${nameOf(m.from)}`;
+}
 
 /**
  * Whether a teammate's laptop `d` (from the team's list) was vouched for by another laptop of the same person that this
@@ -152,7 +162,8 @@ export function vouchHolds(d, pins, devices, { vouches = {}, now = Date.now() } 
   // A one-time key vouches for one laptop: two in today's list, or another one seen before, and it counts for none.
   if (devices.filter(x => x.vouch?.key === v.key).length !== 1) return false;
   if (vouches[v.key] && vouches[v.key] !== d.id) return false;
-  if (d.status === 'removed' || pins[d.id]?.removed) return false;
+  // The laptop vouched for must be on the team now, not just "not cut off".
+  if (d.status !== 'active' || pins[d.id]?.removed) return false;
   const by = pins[v.by];
   if (!by || by.trusted !== true || by.removed || by.person_id !== d.person_id || v.by === d.id) return false;
   const issuer = devices.find(x => x.id === v.by);
@@ -357,18 +368,31 @@ export class Client {
       pins[d.id] = { person_id: d.person_id, key: d.public_key, first_seen: now, trusted, ...(d.status === 'removed' ? { removed: true } : {}) };
       changed = true;
     }
-    // Trust that came only from a vouch is checked again on every look: if the laptop that vouched has been cut off (or
-    // is no longer trusted here), the one it vouched for is a new laptop again, unless the person trusted it by hand.
+    // A one-time key shown for a second laptop (now, or against the one it was kept with) is spoiled for good: every
+    // trust that came from it, for both laptops, goes. Trust a person gave by hand stays.
+    for (const d of out.devices) {
+      const k = d.vouch?.key;
+      if (!k || vouches[k] === SPOILED) continue;
+      const twice = out.devices.filter(x => x.vouch?.key === k).length > 1;
+      if (twice || (vouches[k] && vouches[k] !== d.id)) {
+        vouches[k] = SPOILED;
+        vouchesChanged = true;
+      }
+    }
+    // Trust that came only from a vouch is checked again on every look: it goes if the laptop that vouched has been
+    // cut off or is no longer trusted here, if the laptop vouched for isn't active, or if its vouch key was spoiled.
     for (let more = true; more; ) {
       more = false;
       for (const [id, p] of Object.entries(pins)) {
         if (!p.trusted || !p.vouched_by || p.by_hand) continue;
         const by = pins[p.vouched_by];
         const issuer = out.devices.find(x => x.id === p.vouched_by);
-        if (by?.trusted === true && !by.removed && issuer?.status === 'active') continue;
+        const self = out.devices.find(x => x.id === id);
+        const key = p.vouch_key ?? self?.vouch?.key;
+        if (by?.trusted === true && !by.removed && issuer?.status === 'active' && self?.status === 'active' && !p.removed && !(key && vouches[key] === SPOILED))
+          continue;
         p.trusted = false;
         changed = more = true;
-        void id;
       }
     }
     // A laptop an active, trusted laptop of the same person vouched for is trusted too (and one it vouched for, and so
@@ -379,8 +403,10 @@ export class Client {
         const p = pins[d.id];
         if (!p || p.trusted || p.removed || p.key !== d.public_key || p.person_id !== d.person_id) continue;
         if (!vouchHolds(d, pins, out.devices, { vouches, now })) continue;
+        if (vouches[d.vouch.key] === SPOILED) continue;
         p.trusted = true;
         p.vouched_by = d.vouch.by;
+        p.vouch_key = d.vouch.key;
         if (vouches[d.vouch.key] !== d.id) {
           vouches[d.vouch.key] = d.id;
           vouchesChanged = true;
@@ -621,7 +647,7 @@ export class Client {
    * another laptop of mine also the vouch secret after it). On a 0.1.2 board the line lets its user in at once, for a
    * day; a board older than that keeps its old terms (seven days, and their code to approve): `instant` says which.
    */
-  async makeInvite({ kind = 'person', name, role, group } = {}) {
+  async makeInvite({ kind = 'person', name, role, group, replaces } = {}) {
     const code = newInviteCode();
     // Another laptop of mine: this laptop vouches for whichever laptop joins with this line (see vouchHolds). The
     // secret stays in the line; only the one-time key's public half goes to the team.
@@ -636,10 +662,10 @@ export class Client {
     const args = { hash: sha256(code), kind, name, role, group };
     let out;
     try {
-      out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}) });
+      out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}), ...(replaces ? { replaces } : {}) });
     } catch (e) {
-      // A board older than 0.1.2 knows neither: the laptop joins the old way, and teammates trust it by hand.
-      if (!olderBoard(e, 'instant') && !olderBoard(e, 'vouch')) throw e;
+      // A board older than 0.1.2 knows none of these: the laptop joins the old way, and teammates trust it by hand.
+      if (!['instant', 'vouch', 'replaces'].some(f => olderBoard(e, f))) throw e;
       out = await this.call('mutation', api.team.invite, args);
       secret = null;
     }

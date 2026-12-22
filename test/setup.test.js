@@ -231,7 +231,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.deepEqual(
       read.json.messages.map(m => [m.from_name, m.kind, m.text]),
       [
-        ['Board', 'joined', 'Kabir joined from Kabir’s MacBook Pro'],
+        ['Board', 'joined', 'A new laptop joined for Kabir'],
         ['Kabir', 'question', undefined],
         ['Udayan', 'result', undefined],
       ],

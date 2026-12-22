@@ -29,6 +29,8 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
       }),
     send: (to, text, opts) => c.send(to, text, opts),
     people: () => c.people(),
+    // This laptop's own check of a message, against its pins as they are now (after a look at the team).
+    verify: m => c.verify(m),
     settings: () => c.settings(),
     claimAnswer: id => c.claimAnswer(id),
     close: () => c.close(),

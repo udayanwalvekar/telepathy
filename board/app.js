@@ -71,7 +71,29 @@ function idb(mode, fn) {
 }
 const loadKey = () => idb('readonly', s => s.get(cloud));
 const saveKey = k => idb('readwrite', s => s.put(k, cloud));
-const dropKey = () => idb('readwrite', s => s.delete(cloud)).catch(() => {});
+/** Forgets this browser's saved key only if it's still the one `did` was signed in with, in one storage step: an old
+ * tab whose session ended (signed out by a newer link) never deletes the key the newer link saved. */
+const dropKey = did =>
+  new Promise(resolve => {
+    const open = indexedDB.open('telepathy', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('keys');
+    open.onerror = () => resolve(false);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('keys', 'readwrite');
+      const store = tx.objectStore('keys');
+      let dropped = false;
+      const req = store.get(cloud);
+      req.onsuccess = () => {
+        if (req.result && did && req.result.did === did) {
+          store.delete(cloud);
+          dropped = true;
+        }
+      };
+      tx.oncomplete = () => resolve(dropped);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    };
+  });
 
 // ---------- Sign-in screens ----------
 
@@ -199,8 +221,9 @@ const otherIn = key => {
 const rowFor = key => S.lists.mine.rows.get(key) || S.lists.team.rows.get(key);
 
 function onEnd(why) {
+  const did = S.s?.key?.did;
   S.s?.close();
-  dropKey();
+  dropKey(did);
   ended(S.signingOut ? 'signed-out' : why === 'network' ? 'network' : 'cut-off');
 }
 
@@ -805,7 +828,7 @@ async function boot() {
       }
     }
     // Cut off, or left waiting from before links opened the board by themselves: this browser starts over.
-    await dropKey();
+    await dropKey(key.did);
     return ended(st.status === 'cut-off' ? 'cut-off' : 'none');
   }
   ended('none');
