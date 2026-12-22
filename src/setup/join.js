@@ -20,6 +20,7 @@ import { Pending, finish, laptopName, loadState, moveAside, saveState } from './
 import { ConvexStepError } from './convex.js';
 import {
   VERSION,
+  cannotInstall,
   installApp,
   installClaudeAddon,
   installCodexSkill,
@@ -113,6 +114,7 @@ async function join(words, flags, ui, home) {
   };
   save();
   const given = st.given;
+  const changed = [];
   try {
     // ---------- 1, 2. Find the team and join it ----------
     if (!client.joined) {
@@ -124,9 +126,21 @@ async function join(words, flags, ui, home) {
       const info = await teamInfo(inv.site);
       if (info.version && info.version !== VERSION)
         ui.skip(`Your team runs Telepathy ${info.version}; this is ${VERSION}.`);
+      // Before the invite is used (it works once): the Telepathy this laptop will install must be one npm can install.
+      const from = st.source || joinSource(flags.source);
+      const why = cannotInstall(home, from);
+      if (why)
+        throw new ConvexStepError(
+          'source',
+          `Telepathy can’t be installed from ${from} (${why}), so this laptop hasn’t joined and the invite still works. Run the same command again with --source "<the package the invite page names>".`,
+        );
       const s = ui.step('Joining the team');
       const label = laptopName();
-      const out = await client.join(info.cloud, inv.secret ? `${inv.code} ${inv.secret}` : inv.code, { label, site: info.site || inv.site });
+      const out = await client.join(info.cloud, inv.secret ? `${inv.code} ${inv.secret}` : inv.code, {
+        label,
+        site: info.site || inv.site,
+        version: info.version ?? null,
+      });
       Object.assign(st, {
         site: info.site || inv.site,
         code: inv.code,
@@ -182,10 +196,7 @@ async function join(words, flags, ui, home) {
           question: 'When a teammate’s agent asks yours something, should it answer by itself?',
           short: 'Your agent answers',
           hint: 'Only from the folders you picked. It never opens password or key files.',
-          options: [
-            { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
-            { value: 'approve', label: 'Only after I approve each answer' },
-          ],
+          options: ANSWER_OPTIONS,
           given: given.answers,
           flag: '--answers',
         });
@@ -196,6 +207,33 @@ async function join(words, flags, ui, home) {
       writeLocks(home, { ...DEFAULT_LOCKS, ...locksNow, folders, mode });
       st.asked = { folders, mode };
       save();
+    } else if (flags.answers !== undefined || flags.folders !== undefined || flags['no-folders']) {
+      // Run again with an answer: that answer counts, as with setup's --answers, and it's said. Without one, a rerun
+      // keeps whatever the person changed since (telepathy locks).
+      const change = {};
+      if (flags.folders !== undefined || flags['no-folders']) change.folders = await askFolders(ui, flags, locksNow);
+      if (flags.answers !== undefined)
+        change.mode = await ui.pick({
+          id: 'answers',
+          question: 'When a teammate’s agent asks yours something, should it answer by itself?',
+          short: 'Your agent answers',
+          options: ANSWER_OPTIONS,
+          given: flags.answers,
+          flag: '--answers',
+        });
+      if (change.folders && JSON.stringify(change.folders) === JSON.stringify(locksNow.folders)) delete change.folders;
+      if (change.mode === locksNow.mode) delete change.mode;
+      if (Object.keys(change).length) {
+        writeLocks(home, { ...DEFAULT_LOCKS, ...locksNow, ...change });
+        st.asked = { ...st.asked, ...change };
+        save();
+        changed.push(
+          ...(change.folders
+            ? [`Changed: your agent may now read ${change.folders.length ? change.folders.map(tilde).join(', ') : 'no folders'}.`]
+            : []),
+          ...(change.mode ? [`Changed: your agent now answers ${change.mode === 'send' ? 'by itself, and you see each answer after' : 'only after you approve each answer'}.`] : []),
+        );
+      }
     }
 
     // ---------- 5. The command, the add-on and the skill ----------
@@ -278,6 +316,7 @@ async function join(words, flags, ui, home) {
         : st.invitedBy?.name
           ? `${st.invitedBy.name} sees that you joined, on their board.`
           : null;
+    for (const c of changed) ui.para(c, { lead: '  ', indent: '  ' });
     if (said) ui.para(said, { lead: '  ', indent: '  ', style: ui.dim });
     // Said to everyone who joins (the board's own rule: the team's owner reads every conversation).
     const readsAll = await ownerReadsAll(client, me.person);
@@ -291,6 +330,7 @@ async function join(words, flags, ui, home) {
         indent: '  ',
         style: ui.dim,
       });
+    else ui.para(READS_NOTHING, { lead: '  ', indent: '  ', style: ui.dim });
     return {
       status: 'done',
       you: me.person.name,
@@ -298,12 +338,21 @@ async function join(words, flags, ui, home) {
       answers: locks.mode,
       folders: locks.folders,
       installed: st.installed,
-      tell_person: ['You’re in.', ...(said ? [said] : []), readsAll, ...next],
+      tell_person: ['You’re in.', ...changed, ...(said ? [said] : []), readsAll, ...next, ...(locks.folders.length ? [] : [READS_NOTHING])],
     };
   } finally {
     await client.close();
   }
 }
+
+const ANSWER_OPTIONS = [
+  { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
+  { value: 'approve', label: 'Only after I approve each answer' },
+];
+
+/** Said when a person's agent has no folders to read: it answers nothing by itself until they add some. */
+export const READS_NOTHING =
+  'Your agent reads nothing yet, so teammates’ questions show as cards for you. To let it answer, add the folders it may read: telepathy locks folders add <folder>, or ask your agent.';
 
 /** What the person does next, true to what was installed: Claude Code shows notes as cards after a restart; Codex
  * has no cards. The shell profile line, if one was added, is said too. */

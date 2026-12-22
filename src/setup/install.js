@@ -33,21 +33,75 @@ const readJson = f => {
  * Where this copy of Telepathy came from, as something `npx` can run on another laptop: the npm package at this exact
  * version, a GitHub repo at a commit, or (before it's published) this folder. TELEPATHY_SOURCE or --source wins.
  */
-export function sourceSpec(given) {
+export function sourceSpec(given, root = APP_ROOT) {
   const s = given || process.env.TELEPATHY_SOURCE;
   if (s) return s;
-  const parts = APP_ROOT.split(path.sep);
+  const parts = root.split(path.sep);
   const nm = parts.lastIndexOf('node_modules');
-  if (nm < 0) return APP_ROOT; // a checkout of the repo
+  if (nm < 0) return root; // a checkout of the repo
   // Installed by npm or npx: its lock file says where from.
   const lock = readJson(path.join(parts.slice(0, nm + 1).join(path.sep), '.package-lock.json'));
-  const entry = lock?.packages?.[`node_modules/${PKG.name}`];
+  const entry = lockEntry(lock?.packages, root);
   const resolved = entry?.resolved ?? '';
   const gh = /github\.com[/:]([^/]+\/[^/#.]+)(?:\.git)?#([0-9a-f]{7,40})/.exec(resolved);
   if (gh) return `github:${gh[1]}#${gh[2]}`;
   if (resolved.startsWith('file:'))
     return path.resolve(path.join(parts.slice(0, nm).join(path.sep)), resolved.slice(5));
+  // What npx was asked to run, from the folder it made for it (its package.json names it).
+  const asked = readJson(path.join(parts.slice(0, nm).join(path.sep), 'package.json'))?.dependencies?.[PKG.name];
+  if (isOfficial(asked)) return asked;
   return `${PKG.name}@${PKG.version}`;
+}
+
+/**
+ * This copy's entry in npm's lock file. npm keys it "node_modules/<name>", but when the folder it installed into is
+ * reached through a symlink (a home folder or npm cache behind one), the key is a path through the real folder
+ * instead ("../../../real/_npx/<id>/node_modules/<name>"). Any key that ends where this copy really is counts.
+ */
+export function lockEntry(packages, root = APP_ROOT) {
+  if (!packages) return null;
+  const key = `node_modules/${PKG.name}`;
+  if (packages[key]) return packages[key];
+  let real = root;
+  try {
+    real = fs.realpathSync(root);
+  } catch {}
+  for (const [k, v] of Object.entries(packages)) {
+    if (!k.endsWith(`/${key}`)) continue;
+    const tail = k.split('/').filter(p => p && p !== '..' && p !== '.').join(path.sep);
+    if (real.endsWith(path.sep + tail)) return v;
+  }
+  return null;
+}
+
+/**
+ * Whether npm can install this source, asked before anything is used up (an invite works once). Nothing to ask when
+ * this laptop already has it from there. Otherwise a folder or package file must be there, and the official package at
+ * a version must be one npm's registry has. A GitHub source was just fetched to run this, so it's taken as it is.
+ * Returns null when it can, else why not, in plain words.
+ */
+export function cannotInstall(home, spec, { view = npmView } = {}) {
+  if (!spec) return 'there’s nothing to install';
+  const marker = readJson(path.join(appDir(home), 'telepathy-source.json'));
+  if (marker?.spec === spec && readJson(path.join(installedRoot(home), 'package.json'))?.version === marker.version) return null;
+  if (path.isAbsolute(spec)) return fs.existsSync(spec) ? null : 'there’s nothing there';
+  if (/^(github:|git\+|https?:)/.test(spec)) return null;
+  const r = view(spec);
+  return r.ok ? null : r.why || 'npm can’t find it';
+}
+
+/** Asks npm's registry whether a package at a version exists. */
+function npmView(spec) {
+  const npm = npmCommand();
+  const r = spawnSync(npm.cmd, [...npm.args, 'view', '--json', '--loglevel=error', '--', spec, 'version'], {
+    encoding: 'utf8',
+    env: { ...process.env, npm_config_update_notifier: 'false' },
+    timeout: 60_000,
+  });
+  if (r.status === 0 && r.stdout.trim()) return { ok: true };
+  const said = `${r.stdout}${r.stderr}`;
+  if ((r.status === 0 && !r.stdout.trim()) || /E404|is not in this registry/.test(said)) return { ok: false, why: 'npm’s registry doesn’t have it' };
+  return { ok: false, why: `npm couldn’t look it up: ${(r.stderr || String(r.error ?? '')).trim().split('\n').at(-1)?.slice(0, 200)}` };
 }
 
 /**

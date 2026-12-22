@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
+import { boardHas, readBoardVersion } from './board-version.js';
 import { joinText, messageText, newId, newKeyPair, newVouchSecret, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
@@ -343,7 +344,7 @@ export class Client {
 
   /** Joins a team with an invite. The key pair is made here, and the private half never leaves this laptop. `site` is
    * where the team's project serves its pages (the board, invites), when it isn't the usual next door to `url`. */
-  async join(url, invite, { name, label = os.hostname(), site } = {}) {
+  async join(url, invite, { name, label = os.hostname(), site, version } = {}) {
     // The key and ids are kept before asking, so if the answer is lost on the way back (the join went through), the
     // next try finds this laptop already on the team instead of being locked out by its own used invite.
     const pendingFile = file(this.dir, 'joining.json');
@@ -364,15 +365,19 @@ export class Client {
       const vk = vouchKeyFrom(secret);
       vouchProof = signText(vk.privateKey, vouchedText({ did: j.did, publicKey: j.publicKey, key: vk.publicKey }));
     }
+    // A board older than 0.1.2 doesn't know vouches: it's joined the old way. Its version says which (`version`, from
+    // its invite page, else asked here); when it can't be asked, an error that names the field, or a production board's
+    // bare "Server Error", says the same.
+    const has = vouchProof ? boardHas(version !== undefined ? version : await readBoardVersion(site ?? siteFor(url)), 'invites') : false;
+    const vouching = !!vouchProof && has !== false;
     const c = new ConvexClient(url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
     const args = { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did };
     let out;
     try {
       try {
-        out = await c.action(api.auth.join, vouchProof ? { ...args, vouchProof } : args);
+        out = await c.action(api.auth.join, vouching ? { ...args, vouchProof } : args);
       } catch (e) {
-        // A board older than 0.1.2 doesn't know vouches: join it the old way.
-        if (!vouchProof || !olderBoard(e, 'vouchProof')) throw e;
+        if (!vouching || !(olderBoard(e, 'vouchProof') || (has === null && hiddenError(e)))) throw e;
         out = await c.action(api.auth.join, args);
       }
     } catch (e) {
@@ -624,8 +629,26 @@ export class Client {
 
   /** This person dealt with a message in Claude (how: read, replied or claude): it counts as seen, and its sender hears.
    * (`seen`, without a call, is this laptop's record of messages it took.) */
-  markSeen(id, how) {
-    return this.call('mutation', api.messages.seen, { id, how });
+  async markSeen(id, how) {
+    try {
+      return await this.call('mutation', api.messages.seen, { id, how });
+    } catch (e) {
+      // A board older than 0.1.3 has no receipts. A production board says only "Server Error": its version decides.
+      if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && (await this.boardHas('receipts')) === false))
+        throw new TelepathyError('old-board', 'Your team’s board doesn’t have read receipts yet. They come when its owner updates it with telepathy setup.');
+      throw e;
+    }
+  }
+
+  /** The board's version, read once per connection (again after ten minutes): src/board-version.js. */
+  boardVersion() {
+    if (!this._boardVersion || this._boardVersion.at < Date.now() - 600_000)
+      this._boardVersion = { at: Date.now(), version: readBoardVersion(this.site) };
+    return this._boardVersion.version;
+  }
+  /** Whether the team's board has a feature (FEATURE_SINCE): true, false, or null when it couldn't be asked. */
+  async boardHas(feature) {
+    return boardHas(await this.boardVersion(), feature);
   }
 
   /** Where a live read of this laptop's (receipts, tasks) reached: the board's time of the last one taken here. */
@@ -849,12 +872,15 @@ export class Client {
       vouch = { key, until, sig: signText(this.identity.privateKey, vouchText({ pid: this.identity.pid, key, until })) };
     }
     const args = { hash: sha256(code), kind, name, role, group };
+    // A board older than 0.1.2 knows none of these: the laptop joins the old way, and teammates trust it by hand. The
+    // board's version says which; when it can't be asked, an error that names one of them, or a bare "Server Error".
+    const has = await this.boardHas('invites');
     let out;
     try {
+      if (has === false) throw Object.assign(new Error('older board'), { older: true });
       out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}), ...(replaces ? { replaces } : {}) });
     } catch (e) {
-      // A board older than 0.1.2 knows none of these: the laptop joins the old way, and teammates trust it by hand.
-      if (!['instant', 'vouch', 'replaces'].some(f => olderBoard(e, f))) throw e;
+      if (!e.older && !['instant', 'vouch', 'replaces'].some(f => olderBoard(e, f)) && !(has === null && hiddenError(e))) throw e;
       out = await this.call('mutation', api.team.invite, args);
       secret = null;
     }
