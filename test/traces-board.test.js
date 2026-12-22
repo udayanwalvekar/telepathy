@@ -46,8 +46,11 @@ async function send(c, to, text, { kind = 'note', replyTo = null, tp, mid, trace
 }
 /** What the board says to this laptop, word for word (a client turns anything but "ok" into an error). */
 async function one(c, id) {
-  await c.me(); // its pass, renewed where it has run out
-  return admin().query('traces:one', { pass: c.pass, id });
+  for (let i = 0; ; i++) {
+    await c.me(); // its pass, renewed where it has run out
+    const t = await admin().query('traces:one', { pass: c.pass, id });
+    if (t.status !== 'no-pass' || i === 2) return t; // a pass here lasts 4 s, and this one ran out in between
+  }
 }
 const record = (c, mid, r) => c.call('mutation', anyApi.traces.record, { mid, record: typeof r === 'string' ? r : JSON.stringify(r) });
 const forget = (c, id) => c.call('mutation', anyApi.traces.forget, { id });
