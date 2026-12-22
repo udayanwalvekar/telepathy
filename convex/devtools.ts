@@ -4,7 +4,7 @@ import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedOff', 'codeRedKeys', 'codeRedHeard'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },

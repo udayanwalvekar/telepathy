@@ -1,6 +1,6 @@
 // Code Red in a chat (claude plugin test plugin): `/code-red off` goes through the laptop's helper, and through the
 // telepathy command when the helper can't; its answer is a toast. It works while the chat's tools are off and leaves
-// that lock alone. On goes only when the person typed it. A change made elsewhere is said once, as news.
+// that lock alone. On goes only through the command, which asks for Touch ID. A change made elsewhere is said once, as news.
 import { expect, test } from 'claude-code/testing'
 
 const NOW = Date.UTC(2026, 11, 22, 8, 30)
@@ -134,10 +134,11 @@ test('a helper that says nothing for 6 s: the command does it', async (...kit) =
 })
 
 test('an on that got no answer is never sent again: someone may have switched it off since', async (...kit) => {
-  const c = await chat(kit, { answer: () => ({ ok: false, code: 'no-answer', error: 'No answer' }), ran: () => COMMAND_OFF })
+  let n = 0
+  const c = await chat(kit, { answer: () => ({ ok: false, code: 'no-answer', error: 'No answer' }), ran: () => (n++ ? COMMAND_OFF : '') })
   await c.type('on')
   await c.until(() => c.toasts.length >= 2)
-  expect(c.runs.map(r => r.slice(5))).toEqual([['code-red', '--json']])
+  expect(c.runs.map(r => r.slice(5))).toEqual([['code-red', 'on', '--json'], ['code-red', '--json']])
   expect(c.toasts[1]).toBe('Code Red is off. You switched it off just now. To switch it on, type /code-red on again.')
 })
 
@@ -160,22 +161,34 @@ test('when nothing answers it says it can’t tell, never that it’s off', asyn
   expect(c.toasts[2]).toMatch(/^I can’t tell whether Code Red is on/)
 })
 
-test('on goes only when the person typed it; anything else typed changes nothing', async (...kit) => {
-  const c = await chat(kit, { answer: () => ({ ok: true, code_red: { ...STATE, changed_at: NOW, by_me: true } }) })
-  for (const kind of ['plugin', 'scheduled-trigger', 'peer', 'channel', 'sdk']) await c.type('on', kind)
+test('on says a Touch ID window is coming, and goes only through the command, never the helper', async (...kit) => {
+  const on = JSON.stringify({ code_red: 'on', changed: true, version: 3, changed_at: NOW, by: 'Udayan', by_me: true, key: null, laptops_heard: 2, laptops_total: 2 }) + '\n'
+  const c = await chat(kit, { answer: () => ({ ok: true, code_red: OFF }), ran: () => on })
+  // No window for another add-on, a schedule or a message.
+  for (const kind of ['plugin', 'scheduled-trigger', 'peer', 'channel']) await c.type('on', kind)
   await c.type('of')
-  await c.until(() => c.toasts.length >= 6)
-  expect(c.asked.length).toBe(0)
+  await c.until(() => c.toasts.length >= 5)
+  expect(c.asked.length + c.runs.length).toBe(0)
   expect(c.toasts.every(t => t.startsWith('Nothing changed.'))).toBe(true)
   await c.type('on')
   await c.until(() => c.toasts.length >= 8)
-  await c.until(() => c.asked.length >= 2)
-  expect(c.asked.map(x => x.do)).toEqual(['on', 'heard'])
-  expect(c.toasts[7]).toMatch(/^Code Red is on\. You switched it on just now\. Nothing runs on it yet/)
+  expect(c.toasts[5]).toBe('If you’re the owner, a window will ask for your Touch ID to switch Code Red on.')
+  expect(c.toasts[6]).toMatch(/^Code Red is on\. You switched it on just now\. Nothing runs on it yet/)
+  expect(c.runs.map(r => r.slice(5))).toEqual([['code-red', 'on', '--json']])
+  expect(c.asked.length).toBe(0)
   // Off goes whoever asks.
   await c.type('off', 'plugin')
-  await c.until(() => c.asked.length >= 3)
-  expect(c.asked[2]!.do).toBe('off')
+  await c.until(() => c.asked.length >= 1)
+  expect(c.asked[0]!.do).toBe('off')
+})
+
+test('no finger, no on: the reason is said as it is, and nothing else is tried', async (...kit) => {
+  const no = 'Nothing changed. Touch ID wasn’t given, so Code Red stays off.'
+  const c = await chat(kit, { ran: () => JSON.stringify({ status: 'error', code: 'touch-id', message: no }) + '\n' })
+  await c.type('on')
+  await c.until(() => c.toasts.length >= 2)
+  expect(c.toasts[1]).toBe(no)
+  expect([c.runs.length, c.asked.length]).toEqual([1, 0])
 })
 
 test('a change made elsewhere is said once; what was already so when the chat opened isn’t news', async (...kit) => {

@@ -2,9 +2,10 @@
 // how the team gets its laptops back. This is the switch only: nothing runs on it yet.
 //
 //   - One row. Every laptop follows it live (`live`), so a change reaches all of them at once.
-//   - More people can stop it than start it. On: the team's owner, from a laptop of theirs. Off: the owner, anyone the
-//     owner put on the off list, and a stop-only key the owner made for another tool. Lists and keys are rows the owner
-//     edits, never names in this code.
+//   - More people can stop it than start it. On: the team's owner, with their Touch ID each time. A laptop's pass isn't
+//     enough, because every program on the owner's Mac can use it, their agents too. Off: the owner, anyone the owner put
+//     on the off list, and a stop-only key the owner made for another tool. Lists and keys are rows the owner edits,
+//     never names in this code.
 //   - Every change has a version, a time on the board's own clock (always later than the change before) and, each time
 //     it goes on, a new activation. An off names the activation it means to end, so one that arrives late, after a
 //     newer on, changes nothing. An on names the version it saw and is good for a minute, so one that waited in a
@@ -17,7 +18,7 @@ import { internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalMutation, internalQuery, mutation, query } from './_generated/server';
-import { SKEW_MS, callerByPass, cleanText, log, person, refuse, requireLaptop, sha256 } from './lib';
+import { SKEW_MS, callerByPass, cleanText, codeRedOnText, getSetting, log, person, refuse, requireLaptop, sha256, verifySig } from './lib';
 
 const MAX_KEYS = 20;
 /** The switch's row. A run reads it in the same write that starts or renews it: on, and still the run's activation. */
@@ -35,6 +36,10 @@ async function view(ctx: QueryCtx, row: Doc<'codeRed'> | null) {
     changed_by_key: row?.changedByKey ?? null,
   };
 }
+
+/** This board, as the owner's Touch ID signs for it: a yes for one team's board is no use on another's. */
+const thisBoard = () => (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
+const onKey = (ctx: QueryCtx) => ctx.db.query('codeRedTouch').first();
 
 type Person = { pid: string; role: string; agentOf?: string };
 const isOwner = (p: Person) => p.role === 'owner' && !p.agentOf;
@@ -87,8 +92,8 @@ export const live = query({
 
 /**
  * The switch and what's known around it. Everyone: its state, and who can switch it off. Whoever can switch it off: how
- * many laptops have said they heard the last change. The owner: which laptops, the off list, the keys and the last
- * changes. `fresh`, any new number, makes a laptop ask the board again: Convex's client otherwise answers from what it
+ * many laptops have said they heard the last change. The owner: which laptops, the off list, the keys, the last changes,
+ * and what switching it on takes (`on_with`: whose key, and what it signs for). `fresh`, any new number, makes a laptop ask the board again: Convex's client otherwise answers from what it
  * already holds, which may be old if its connection died without a word.
  */
 export const status = query({
@@ -119,9 +124,15 @@ export const status = query({
     const counts = { laptops_heard: laptops.filter(l => l.heard).length, laptops_total: laptops.length };
     if (!owner) return { ...base, ...counts };
     const names = async (pid?: string) => (pid ? ((await person(ctx, pid))?.name ?? null) : null);
+    const touch = await onKey(ctx);
     return {
       ...base,
       ...counts,
+      on_with: {
+        board: thisBoard(),
+        team: await getSetting<string | null>(ctx, 'team_name', null),
+        key: touch ? { public_key: touch.publicKey, label: touch.label, at: touch.at } : null,
+      },
       laptops,
       off_list: list.map(r => ({ id: r.pid, name: byId.get(r.pid)!.name, added_at: r.at })),
       keys: (await ctx.db.query('codeRedKeys').take(MAX_KEYS)).map(k => ({ id: k.kid, name: k.name, made_at: k.at, used_at: k.usedAt ?? null })),
@@ -130,17 +141,42 @@ export const status = query({
   },
 });
 
-/** On: the owner, from a laptop. `seen` is the version they saw, `at` when they asked (their laptop's clock). */
+/**
+ * On: the owner, with their Touch ID. `seen` is the version they saw, `at` when they agreed (their Mac's clock), and
+ * `sig` signs both, with the activation they saw and this board. So a yes is good once: any change uses it up.
+ */
 export const on = mutation({
-  args: { pass: v.string(), seen: v.number(), at: v.number() },
+  args: { pass: v.string(), seen: v.number(), at: v.number(), sig: v.optional(v.string()) },
   handler: async (ctx, a) => {
     const c = await requireOwner(ctx, a.pass, 'Only the team’s owner can switch Code Red on.');
+    const noTouch = () => refuse('touch-id', 'Nothing changed. Switching Code Red on takes the owner’s Touch ID, and today’s Telepathy on their Mac.');
+    if (!a.sig) throw noTouch(); // a laptop from before this rule, or a program with the owner's pass
     const row = await current(ctx);
     if (row?.on) return { status: 'ok' as const, changed: false, state: await view(ctx, row) };
     if (Math.abs(Date.now() - a.at) > SKEW_MS) throw refuse('stale', 'That was asked more than a minute ago, or this laptop’s clock is off. Code Red stays off.');
     if (a.seen !== (row?.version ?? 0)) throw refuse('changed', 'Code Red changed while you were asking. It’s off now: say it again if you still want it on.');
+    const touch = await onKey(ctx);
+    if (!touch || !(await verifySig('p256', touch.publicKey, codeRedOnText(thisBoard(), a.seen, row?.activation ?? null, a.at), a.sig))) throw noTouch();
     await flip(ctx, row, true, { by: c.person.pid });
     return { status: 'ok' as const, changed: true, state: await view(ctx, await current(ctx)) };
+  },
+});
+
+/**
+ * The key that switches it on, from setup on the owner's Mac. Internal: only the deployment's own key can call this, so
+ * a program that has just the owner's pass can't put a key of its own here. It never replaces one.
+ */
+export const setOnKey = internalMutation({
+  args: { public_key: v.string(), label: v.string() },
+  handler: async (ctx, a) => {
+    if (!/^[A-Za-z0-9+/]{120,130}={0,2}$/.test(a.public_key)) throw refuse('bad-request', 'That isn’t a Touch ID key');
+    const was = await onKey(ctx);
+    if (was && was.publicKey !== a.public_key) throw refuse('exists', `Code Red already has a Touch ID key, made on ${was.label}.`);
+    if (was) return { changed: false };
+    const label = cleanText(a.label) || 'a Mac';
+    await ctx.db.insert('codeRedTouch', { publicKey: a.public_key, label, at: Date.now() });
+    await log(ctx, undefined, 'code-red.on-key', { label });
+    return { changed: true };
   },
 });
 
@@ -222,7 +258,8 @@ export const removeKey = mutation({
 
 // ---------- The stop-only key's door ----------
 // Anyone on the internet can knock here, so each knock is counted first (convex/limits.ts): junk in one counter, a real
-// key in its own. An off that would stop the activation that's on now is never counted or turned away.
+// key in its own. While it's on, a real key's looks and the off that stops it are never counted or turned away: no
+// amount of looking keeps the tool from finding out what to stop, or from stopping it.
 
 export const byKey = internalQuery({
   args: { hash: v.string(), activation: v.optional(v.string()) },
@@ -230,7 +267,7 @@ export const byKey = internalQuery({
     const key = await ctx.db.query('codeRedKeys').withIndex('by_hash', q => q.eq('hash', a.hash)).unique();
     if (!key) return null;
     const row = await current(ctx);
-    return { kid: key.kid, stops: !!row?.on && row.activation === a.activation };
+    return { kid: key.kid, free: !!row?.on && (a.activation === undefined || a.activation === row.activation) };
   },
 });
 
@@ -240,7 +277,8 @@ export const useKey = internalMutation({
   handler: async (ctx, a) => {
     const key = await ctx.db.query('codeRedKeys').withIndex('by_hash', q => q.eq('hash', a.hash)).unique();
     if (!key) return null; // removed since
-    await ctx.db.patch('codeRedKeys', key._id, { usedAt: Date.now() });
+    // Looks save this once a minute at most: many at once would otherwise trip over each other, and over the off.
+    if (a.activation !== undefined || Date.now() - (key.usedAt ?? 0) > 60_000) await ctx.db.patch('codeRedKeys', key._id, { usedAt: Date.now() });
     const { changed, state } =
       a.activation === undefined ? { changed: false, state: await view(ctx, await current(ctx)) } : await end(ctx, a.activation, { key: key.name });
     return { changed, on: state.on, activation: state.activation, changed_at: state.changed_at };
@@ -256,8 +294,8 @@ const answer = (status: number, body: object, headers: Record<string, string> = 
 async function atTheDoor(ctx: ActionCtx, req: Request, activation?: string): Promise<Response> {
   const key = /^Bearer (tps_[0-9a-f]{32})$/.exec(req.headers.get('authorization') ?? '')?.[1];
   const hash = key ? await sha256(key) : '';
-  const found: { kid: string; stops: boolean } | null = key ? await ctx.runQuery(internal.codeRed.byKey, { hash, activation }) : null;
-  if (!found?.stops) {
+  const found: { kid: string; free: boolean } | null = key ? await ctx.runQuery(internal.codeRed.byKey, { hash, activation }) : null;
+  if (!found?.free) {
     const k = await ctx.runMutation(internal.limits.knock, found ? { door: 'stopKey', subject: found.kid } : { door: 'stopKeyBad' });
     if (!k.ok) return answer(429, { error: 'slow-down', message: 'Too many tries just now.' }, { 'retry-after': String(Math.max(1, Math.ceil(k.retryAfter / 1000))) });
   }

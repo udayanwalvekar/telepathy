@@ -130,6 +130,13 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     }
   });
 
+  it('setup put this Mac’s Touch ID key on the board: the owner’s finger switches Code Red on, with the team’s name in the window', async () => {
+    const on = await owner.run(['code-red', 'on', '--json']);
+    assert.equal(on.json?.code_red, 'on', on.stdout + on.stderr);
+    assert.match(fs.readFileSync(path.join(owner.tp, 'touch-id', 'shown.txt'), 'utf8'), /^switch Code Red ON for \S.*\n$/);
+    assert.equal((await owner.run(['code-red', 'off', '--json'])).json?.code_red, 'off');
+  });
+
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
     assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the whole line>"`), text);

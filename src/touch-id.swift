@@ -1,0 +1,73 @@
+// The owner's Touch ID, for the one thing on this laptop that takes it: switching Code Red on (src/touch-id.js runs
+// this, convex/codeRed.ts checks what it signs). The key is made inside this Mac's Secure Enclave and can't leave it:
+// the file on disk is only a handle this one chip can use, and the chip signs only after a finger on the sensor, never
+// for the Mac's password.
+//
+//   Telepathy key <dir>                                            the key's public half; made the first time
+//   Telepathy on  <dir> <board> <team> <version> <activation>      asks for the finger, then signs that this board's
+//                                                                  switch, as it is now, goes on
+//
+// It answers in one line of JSON. Exit 2: this Mac can't use Touch ID now. Exit 3: the person didn't agree.
+// Named "Telepathy" when it's compiled, because the window shows the program's name.
+import CryptoKit
+import Foundation
+import LocalAuthentication
+
+func end(_ code: Int32, _ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(code)
+}
+
+func answer(_ body: [String: Any]) throws {
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: body) + Data("\n".utf8))
+}
+
+let words = CommandLine.arguments
+guard words.count == 3 && words[1] == "key" || words.count == 7 && words[1] == "on" else { end(1, "usage: key <dir> | on <dir> <board> <team> <version> <activation>") }
+let file = URL(fileURLWithPath: words[2], isDirectory: true).appendingPathComponent("key")
+let finger = LAContext()
+finger.localizedFallbackTitle = "" // no "use password" button: only a finger will do
+var why: NSError?
+let ready = finger.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &why)
+guard SecureEnclave.isAvailable, ready else { end(2, why?.localizedDescription ?? "no Touch ID") }
+
+do {
+    if words[1] == "key" {
+        let key: SecureEnclave.P256.Signing.PrivateKey
+        if let saved = try? Data(contentsOf: file) {
+            key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: saved)
+        } else {
+            var error: Unmanaged<CFError>?
+            guard let rule = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryAny], &error)
+            else { end(1, "the key's Touch ID rule couldn't be made") }
+            key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: rule)
+            // .withoutOverwriting: if another run made one in this instant, that one stays.
+            try key.dataRepresentation.write(to: file, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        try answer(["public_key": key.publicKey.derRepresentation.base64EncodedString()])
+    } else {
+        let team = String(words[4].unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(80).map(Character.init))
+        let answered = DispatchSemaphore(value: 0)
+        var yes = false
+        finger.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "switch Code Red ON for \(team)") { ok, _ in
+            yes = ok
+            answered.signal()
+        }
+        // Nobody there for a minute, or the command that asked is gone: the window goes away.
+        let asker = getppid(), latest = Date().addingTimeInterval(60)
+        while answered.wait(timeout: .now() + 0.5) == .timedOut {
+            if Date() > latest || getppid() != asker {
+                finger.invalidate()
+                break
+            }
+        }
+        guard yes else { end(3, "not agreed") }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(contentsOf: file), authenticationContext: finger)
+        let at = Int(Date().timeIntervalSince1970 * 1000) // stamped after the finger, so a slow one isn't an old one
+        let text = ["TP-CODE-RED-ON-1", words[3], words[5], words[6], String(at)].joined(separator: "\n") // codeRedOnText in src/crypto.js
+        try answer(["at": at, "sig": key.signature(for: Data(text.utf8)).rawRepresentation.base64EncodedString()])
+    }
+} catch {
+    end(1, error.localizedDescription)
+}

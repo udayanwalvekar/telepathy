@@ -50,6 +50,9 @@ export const messageText = m =>
 /** Signing in: the laptop makes a random pass, sends only its hash, and signs that. */
 export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');
 
+/** What the owner's Touch ID signs to switch Code Red on (convex/lib.ts and touch-id.swift build the same text). */
+export const codeRedOnText = ({ board, version, activation, at }) => ['TP-CODE-RED-ON-1', board, String(version), activation ?? '', String(at)].join('\n');
+
 /** A joining laptop proves it holds the private key for the public key it registers. */
 export const joinText = ({ invite, publicKey, time }) => ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');
 

@@ -159,7 +159,7 @@ The team:
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
   telepathy code-red                                     the team's one switch for agents working by themselves: is it on,
                                                          who changed it and when (nothing runs on it yet)
-  telepathy code-red off | on                            off: the owner and the off list. On: the owner, by hand
+  telepathy code-red off | on                            off: the owner and the off list. On: the owner's Touch ID
   telepathy code-red off-list [add <who> | remove <who>]   who can switch it off besides the owner (the owner decides)
   telepathy code-red keys [add <tool> | remove <tool>]   a key for another tool that can only switch it off (the owner)
   telepathy board [--open]                               a one-time link that opens your board in a browser
@@ -363,7 +363,7 @@ async function main() {
         return out({ ok: true, id: p.id }, 'Removed. Every laptop and agent of theirs is cut off. Their old messages stay in the log.');
       }
       case 'code-red':
-        return await codeRedCommand(c, pos, { out, json: JSON_OUT, names: nameOf, byHand: !!process.stdin.isTTY && TERMINAL });
+        return await codeRedCommand(c, pos, { out, json: JSON_OUT, names: nameOf });
       case 'settings': {
         const s = await c.settings();
         return out(s, JSON.stringify(s, null, 2));

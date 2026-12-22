@@ -1,5 +1,6 @@
 // Code Red, the team's one switch (convex/codeRed.ts, src/code-red.js).
-//   - only the owner, from a laptop, can switch it on; the owner and the people on the off list can switch it off
+//   - only the owner's Touch ID switches it on: not their laptop's pass, the helper's socket or a make-believe terminal;
+//     the owner and the people on the off list can switch it off
 //   - an off names the Code Red it means to stop, so an old one that arrives late, after a newer on, changes nothing;
 //     an on that waited (in a laptop that was offline, say) can't undo someone's off
 //   - the owner sees who changed it, when, and which laptops heard; the off list sees how many; others see neither
@@ -11,19 +12,22 @@
 // Each module is taken whole (import * as), so on a board or a laptop without Code Red each test fails by itself.
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { anyApi, makeFunctionReference } from 'convex/server';
 import { ConvexClient } from 'convex/browser';
 import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import * as backends from '../src/backend.js';
+import { Client } from '../src/client.js';
 import { sha256 } from '../src/crypto.js';
 import * as line from '../src/line.js';
 import * as scrubbing from '../src/scrub.js';
-import { admin, freshTeam, tmpHome, waitFor } from './convex-helpers.js';
+import { admin, freshTeam, testDeployment, tmpHome, waitFor } from './convex-helpers.js';
 import { ROOT } from './sandbox.js';
+import { newTouchKey, publicOf, signOn, standInTouch } from './touch-id-standin.mjs';
 
 const api = anyApi.codeRed;
 const CLI = path.join(ROOT, 'src', 'cli.js');
@@ -36,7 +40,15 @@ const refusedWith = code => e => {
 
 // ---- What the board's functions do, called as a laptop calls them ----
 const status = c => c.call('query', api.status);
-const switchOn = async (c, over = {}) => c.call('mutation', api.on, { seen: (await status(c)).state.version, at: Date.now(), ...over });
+const FINGER = newTouchKey(); // the owner's, in the first board's tests
+const setOnKey = (key = FINGER, label = 'Udayan’s laptop') => admin().mutation(api.setOnKey, { public_key: publicOf(key), label });
+/** What `c` sends to switch it on: signed for the switch as it is now, with anything in `over` signed differently. */
+async function onArgs(c, over = {}, key = FINGER) {
+  const { state } = await status(c);
+  const what = { board: testDeployment().url, version: over.seen ?? state.version, activation: state.activation, at: Date.now(), ...over };
+  return { seen: what.version, at: what.at, sig: signOn(key, what) };
+}
+const switchOn = async (c, over) => c.call('mutation', api.on, await onArgs(c, over));
 const switchOff = (c, activation) => c.call('mutation', api.off, { activation });
 const setOffList = (c, who, listed) => c.call('mutation', api.setOffList, { id: who.identity.pid, listed });
 /** Whatever an earlier test left: off. */
@@ -62,6 +74,7 @@ describe('Code Red: the switch on the board', () => {
     agent = await team.add('Studio Mac', { kind: 'agent' }); // the owner's own agent
     clients = [owner, kabir, meera, riya, agent];
     await setOffList(owner, kabir, true);
+    await setOnKey();
   });
   beforeEach(() => allOff(owner));
   after(async () => {
@@ -73,7 +86,7 @@ describe('Code Red: the switch on the board', () => {
     assert.deepEqual((await status(meera)).state, { on: false, version: 0, activation: null, changed_at: 0, changed_by: null, changed_by_key: null });
   });
 
-  it('only the owner can switch it on, from a laptop: not a member, an admin, their own agent, the off list or a browser', async () => {
+  it('only the owner can switch it on: not a member, an admin, their own agent, the off list or a browser, even with the finger’s yes', async () => {
     for (const [who, c] of Object.entries({ member: meera, admin: riya, 'the owner’s agent': agent, 'off list': kabir }))
       await assert.rejects(switchOn(c), refusedWith('forbidden'), who);
     const { url } = await owner.boardLink();
@@ -82,13 +95,48 @@ describe('Code Red: the switch on the board', () => {
     extra.push(convex);
     await s.redeem(tokenFrom(new URL(url).hash), 'Test browser');
     await s.signIn();
-    await assert.rejects(convex.mutation(api.on, { pass: s.pass, seen: (await status(owner)).state.version, at: Date.now() }), e => e.data?.code === 'read-only');
+    await assert.rejects(convex.mutation(api.on, { pass: s.pass, ...(await onArgs(owner)) }), e => e.data?.code === 'read-only');
     s.close();
     assert.equal((await status(owner)).state.on, false);
     const r = await switchOn(owner);
     assert.equal(r.changed, true);
     assert.equal(r.state.on, true);
     assert.match(r.state.activation, /^cr_[0-9a-f]{24}$/);
+  });
+
+  it('the owner’s pass isn’t enough: on takes their Touch ID, for this board and this switch', async () => {
+    const { state } = await status(owner);
+    const good = await onArgs(owner);
+    const call = args => owner.call('mutation', api.on, args);
+    await assert.rejects(call({ seen: good.seen, at: good.at }), refusedWith('touch-id'), 'no yes at all');
+    for (const [what, args] of Object.entries({
+      junk: { ...good, sig: 'AAAA' },
+      'a key of its own': await onArgs(owner, {}, newTouchKey()),
+      'a yes for another board': await onArgs(owner, { board: 'https://other-team-1.convex.cloud' }),
+      'a yes for another activation': await onArgs(owner, { activation: 'cr_' + '0'.repeat(24) }),
+      'a yes for another moment': { ...good, at: good.at + 1 },
+    }))
+      await assert.rejects(call(args), refusedWith('touch-id'), what);
+    assert.deepEqual((await status(owner)).state, state);
+    // Nor can a pass put a key there: that takes the project's own key, and even then it never replaces one.
+    await assert.rejects(owner.call('mutation', api.setOnKey, { public_key: publicOf(newTouchKey()), label: 'Mine' }));
+    await assert.rejects(setOnKey(newTouchKey(), 'Mine'), e => e.data?.code === 'exists');
+    assert.equal((await setOnKey()).changed, false);
+    assert.equal((await status(owner)).on_with.key.public_key, publicOf(FINGER));
+    assert.equal((await status(kabir)).on_with, undefined);
+    assert.equal((await call(good)).changed, true);
+  });
+
+  it('a yes works once: sent again while it’s on it changes nothing, and after an off it’s refused', async () => {
+    const yes = await onArgs(owner);
+    const { state } = await owner.call('mutation', api.on, yes);
+    const again = await owner.call('mutation', api.on, yes);
+    assert.deepEqual([again.changed, again.state], [false, state]);
+    await switchOff(kabir, state.activation);
+    await assert.rejects(owner.call('mutation', api.on, yes), refusedWith('changed'));
+    // Nor with the new version claimed around the old signature.
+    await assert.rejects(owner.call('mutation', api.on, { ...yes, seen: (await status(owner)).state.version }), refusedWith('touch-id'));
+    assert.equal((await status(owner)).state.on, false);
   });
 
   it('the owner and the off list can switch it off; nobody else, nor someone taken off the list or the team', async () => {
@@ -243,6 +291,7 @@ describe('Code Red: a stop-only key for another tool', () => {
     owner = team.owner;
     site = owner.site;
     clients = [owner];
+    await setOnKey();
     await owner.call('mutation', api.addKey, { hash: sha256(KEY), name: 'Alfred' });
   });
   beforeEach(async () => {
@@ -294,7 +343,6 @@ describe('Code Red: a stop-only key for another tool', () => {
     await assert.rejects(owner.convex.mutation(api.on, { pass: KEY, seen: now.version, at: Date.now() }), e => e.data?.code === 'no-pass');
     await assert.rejects(owner.convex.mutation(api.off, { pass: KEY, activation: 'cr_' + '0'.repeat(24) }), e => e.data?.code === 'no-pass');
     assert.equal((await owner.convex.query(api.status, { pass: KEY })).status, 'no-pass');
-    const { Client } = await import('../src/client.js');
     const thief = new Client(tmpHome());
     clients.push(thief);
     await assert.rejects(thief.join(team.url, KEY, { name: 'Thief' }), refusedWith('bad-invite'));
@@ -337,19 +385,24 @@ describe('Code Red: a stop-only key for another tool', () => {
     assert.equal((await status(owner)).state.on, true);
   });
 
-  it('a flood of junk, or of looks, is slowed down; a real key’s off still goes through at that moment', async () => {
-    for (const [what, key] of [
-      ['junk', 'tps_' + 'f'.repeat(32)],
-      ['looks', KEY],
-    ]) {
-      const { state } = await switchOn(owner);
+  it('a flood of junk, late offs, or looks while it’s off is slowed down; while it’s on a real key can always look and stop it', async () => {
+    const knock = {
+      junk: () => http('GET', '/code-red', { key: 'tps_' + 'f'.repeat(32) }),
+      'late offs': () => http('POST', '/code-red/off', { body: { activation: 'cr_' + '0'.repeat(24) } }),
+      looks: () => http('GET', '/code-red'),
+    };
+    for (const what of Object.keys(knock)) {
+      if (what !== 'looks') await switchOn(owner);
       let slowed = null;
       // Counted per minute, so a minute turning over mid-flood only means a few more knocks.
       for (let i = 0; i < 9 && !slowed; i++)
-        slowed = (await Promise.all(Array.from({ length: 10 }, () => http('GET', '/code-red', { key })))).find(r => r.status === 429);
+        slowed = (await Promise.all(Array.from({ length: 10 }, knock[what]))).find(r => r.status === 429);
       assert.ok(slowed, `${what}: never told to slow down`);
       assert.ok(Number(slowed.headers.get('retry-after')) >= 1);
-      const off = await http('POST', '/code-red/off', { body: { activation: state.activation } });
+      if (what === 'looks') await switchOn(owner);
+      const looks = await Promise.all(Array.from({ length: 40 }, knock.looks));
+      assert.deepEqual([...new Set(looks.map(r => r.status))], [200], `${what}: a look while it’s on was turned away`);
+      const off = await http('POST', '/code-red/off', { body: { activation: looks[0].json.activation } });
       assert.equal(off.status, 200, off.text);
       assert.equal(off.json.changed, true);
       await admin().mutation(anyApi.devtools.clearLimits, {});
@@ -450,7 +503,7 @@ describe('Code Red: a laptop follows it', () => {
   });
 
   it('every look asks the board again: an old answer Convex still holds is never read as the switch', async () => {
-    const { readCodeRed, switchCodeRed } = await codeRed();
+    const { readCodeRed, switchOffCodeRed } = await codeRed();
     let now = state(false, 1000, 1);
     // Convex's client answers a query it already holds an answer for from memory, however old.
     const held = new Map();
@@ -465,16 +518,16 @@ describe('Code Red: a laptop follows it', () => {
     assert.equal((await readCodeRed(c)).state.on, false);
     now = state(true, 2000, 2);
     assert.equal((await readCodeRed(c)).state.on, true);
-    assert.equal((await switchCodeRed(c, false)).changed, true, 'the off was sent');
+    assert.equal((await switchOffCodeRed(c)).changed, true, 'the off was sent');
   });
 
   it('an off that met a newer on is never told as off; a board without Code Red says so', async () => {
-    const { codeRedCommand, switchCodeRed, readCodeRed } = await codeRed();
+    const { codeRedCommand, switchOffCodeRed, readCodeRed } = await codeRed();
     const base = { status: 'ok', may: { on: false, off: true }, can_switch_off: [] };
     const c = stub(dirOf(), {
       answer: kind => (kind === 'query' ? { ...base, state: state(true, 1000, 1) } : { status: 'ok', changed: false, state: state(true, 3000, 3) }),
     });
-    const lost = await switchCodeRed(c, false);
+    const lost = await switchOffCodeRed(c);
     assert.deepEqual([lost.changed, lost.state.on], [false, true]);
     assert.deepEqual(c.calls.filter(x => x.kind === 'mutation').map(x => x.args.activation), [state(true, 1000, 1).activation], 'it named the one it saw');
     // What the command makes of it, in this process: said as a failure, and as still on.
@@ -496,7 +549,7 @@ describe('Code Red: a laptop follows it', () => {
       },
     });
     await assert.rejects(readCodeRed(old), refusedWith('old-board'));
-    await assert.rejects(switchCodeRed(old, false), refusedWith('old-board'));
+    await assert.rejects(switchOffCodeRed(old), refusedWith('old-board'));
   });
 
   it('the helper tells every chat: on attaching, and at each change, once', async () => {
@@ -512,9 +565,8 @@ describe('Code Red: a laptop follows it', () => {
       people: async () => ({ people: [{ id: 'p_k', name: 'Kabir' }, { id: 'p_me', name: 'Udayan' }], devices: [] }),
       codeRed: {
         read: async () => ({ ...board, state: state(true, 1, 1) }),
-        switch: async on => {
-          asked.push(on);
-          if (on) throw Object.assign(new Error('Only the team’s owner can switch Code Red on.'), { code: 'forbidden' });
+        off: async () => {
+          asked.push('off');
           return lost ? { changed: false, state: state(true, 4000, 4) } : { changed: true, state: state(false, 3000, 3, { changed_by: { id: 'p_me', name: 'Udayan' } }) };
         },
         heard: async () => ({ ...board, state: state(false, 3000, 3), laptops_heard: 1, laptops_total: 2, laptops: [{ id: 'd_1', person_id: 'p_me', heard: true }, { id: 'd_2', person_id: 'p_k', heard: false }] }),
@@ -547,15 +599,14 @@ describe('Code Red: a laptop follows it', () => {
       assert.equal(a.result(1).ok, true);
       assert.deepEqual([a.result(1).code_red.on, a.result(1).code_red.changed, a.result(1).code_red.by_me], [false, true, true]);
       await a.onLine(JSON.stringify({ req: 2, op: 'code-red', do: 'on' }));
-      assert.equal(a.result(2).ok, false);
-      assert.equal(a.result(2).code, 'forbidden');
+      assert.deepEqual([a.result(2).ok, a.result(2).code], [false, 'touch-id']);
       await a.onLine(JSON.stringify({ req: 3, op: 'code-red', do: 'status' }));
       assert.equal(a.result(3).code_red.on, true);
       await a.onLine(JSON.stringify({ req: 4, op: 'code-red', do: 'anything else' }));
       assert.ok(a.result(4));
       await a.onLine(JSON.stringify({ req: 5, op: 'code-red', do: 'heard' }));
       assert.deepEqual([a.result(5).code_red.laptops_heard, a.result(5).code_red.laptops_total, a.result(5).code_red.not_yet], [1, 2, ['Kabir']]);
-      assert.deepEqual(asked, [false, true], 'only a plain off or on switches');
+      assert.deepEqual(asked, ['off'], 'only a plain off switches it: any program on the laptop can write here');
       lost = true;
       await a.onLine(JSON.stringify({ req: 6, op: 'code-red', do: 'off' }));
       assert.deepEqual([a.result(6).ok, a.result(6).code, a.result(6).code_red.on], [false, 'newer-on', true]);
@@ -565,9 +616,30 @@ describe('Code Red: a laptop follows it', () => {
   });
 });
 
+// The stand-in finger can't show this: the real program's key has to need one. (Trying the real key would put a window on
+// somebody's screen, so its rule is read here, and one real tap is checked by hand.)
+it('Code Red: the real program’s key needs a finger, and its window says what it’s for', () => {
+  const swift = fs.readFileSync(new URL('../src/touch-id.swift', import.meta.url), 'utf8');
+  assert.match(swift, /SecAccessControlCreateWithFlags\(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, \[\.privateKeyUsage, \.biometryAny\]/);
+  assert.equal(swift.match(/PrivateKey\(accessControl: rule\)/g).length, 1);
+  assert.doesNotMatch(swift, /PrivateKey\(\)|AllowableReuseDuration|\.userPresence|\.devicePasscode/);
+  assert.match(swift, /localizedReason: "switch Code Red ON for \\\(team\)"/);
+  // Only read by Apple's compiler, never run.
+  if (process.platform !== 'darwin' || spawnSync('/usr/bin/xcode-select', ['-p']).status !== 0) return;
+  const read = spawnSync('/usr/bin/swiftc', ['-typecheck', fileURLToPath(new URL('../src/touch-id.swift', import.meta.url))], { encoding: 'utf8' });
+  assert.equal(read.status, 0, read.stderr);
+});
+
 describe('Code Red: laptops on a real board, and the command', () => {
-  let team, owner, kabir, meera, clients;
-  /** `telepathy code-red ...` as its own process, on someone's laptop. `terminal`: typed by a person, not run by an agent. */
+  let team, owner, kabir, meera, clients, finger;
+  /** On, with the finger of the stand-in on the owner's laptop. */
+  const switchOn = async () => {
+    const r = await run(owner.dir, ['on']);
+    assert.equal(r.r?.code_red, 'on', r.out + r.err);
+    return status(owner);
+  };
+  const shown = () => fs.readFileSync(path.join(finger, 'shown.txt'), 'utf8').trim().split('\n');
+  /** `telepathy code-red ...` as its own process, on someone's laptop. `terminal`: in a terminal, or what passes for one. */
   const run = (home, words, { json = true, terminal = false } = {}) =>
     new Promise(resolve => {
       const line = [process.execPath, '--no-warnings', CLI, 'code-red', ...words, ...(json ? ['--json'] : [])];
@@ -596,9 +668,41 @@ describe('Code Red: laptops on a real board, and the command', () => {
     meera = await team.add('Meera');
     clients = [owner, kabir, meera];
     await setOffList(owner, kabir, true);
+    finger = standInTouch(owner.dir);
   });
   beforeEach(() => allOff(owner));
   after(() => team.cleanup(clients));
+
+  it('the Mac that made the team puts its Touch ID key on the board; another laptop’s owner is told what to do', async () => {
+    const none = await run(owner.dir, ['on']);
+    assert.deepEqual([none.code, none.r.code], [1, 'touch-id'], none.out);
+    assert.match(none.r.message, /Run telepathy setup on the computer that made this team/);
+    // What setup keeps on that Mac: which board, and the board's own key.
+    const { url, adminKey } = testDeployment();
+    fs.mkdirSync(path.join(owner.dir, 'owner'), { recursive: true });
+    fs.writeFileSync(path.join(owner.dir, 'setup.json'), JSON.stringify({ convex: { kind: 'self-hosted', url } }));
+    fs.writeFileSync(path.join(owner.dir, 'owner', 'admin-key'), adminKey);
+    await switchOn();
+    assert.ok((await status(owner)).on_with.key.label);
+    await allOff(owner);
+    // The owner sees which Mac's key it is. If that Mac loses it, it says so, and no second key is made.
+    const label = (await run(owner.dir, [])).r.on_key.name;
+    const handle = path.join(owner.dir, 'touch-id', 'key');
+    const kept = fs.readFileSync(handle);
+    fs.rmSync(handle);
+    const gone = await run(owner.dir, ['on']);
+    assert.deepEqual([gone.r.code, gone.r.message.includes(`made on ${label}`), fs.existsSync(handle)], ['other-mac', true, false], gone.out);
+    fs.writeFileSync(handle, kept);
+    // Another Mac of the owner's: its own Touch ID isn't the one on the board.
+    const second = new Client(tmpHome());
+    clients.push(second);
+    await second.join(url, await owner.invite({ kind: 'laptop' }));
+    standInTouch(second.dir);
+    const other = await run(second.dir, ['on']);
+    assert.deepEqual([other.code, other.r.code, (await status(owner)).state.on], [1, 'other-mac', false], other.out);
+    assert.ok(!fs.existsSync(path.join(second.dir, 'touch-id', 'key')), 'no key made there');
+    await owner.removeDevice(second.identity.did);
+  });
 
   it('a laptop hears each change live, still after its pass ran out, and the board counts that it heard', async () => {
     const b = backends.openBackend(meera.dir, meera);
@@ -629,11 +733,18 @@ describe('Code Red: laptops on a real board, and the command', () => {
     assert.equal(no.r.status, 'error');
     assert.equal(no.r.code, 'forbidden');
 
-    // Not even the owner's own agent: its shell has no terminal, and a note could have talked it into this.
-    const agent = await run(owner.dir, ['on']);
-    assert.deepEqual([agent.code, agent.r.code, (await status(owner)).state.on], [1, 'by-hand', false]);
-    const on = await run(owner.dir, ['on'], { terminal: true });
+    // The owner's agent can make the window appear, from a shell or from a make-believe terminal. It can't answer it.
+    fs.writeFileSync(path.join(finger, 'no'), '');
+    for (const terminal of [false, true]) {
+      const before = shown().length;
+      const agent = await run(owner.dir, ['on'], { terminal });
+      assert.deepEqual([agent.code, agent.r.code, (await status(owner)).state.on], [1, 'touch-id', false], agent.out);
+      assert.equal(shown().length, before + 1);
+    }
+    fs.rmSync(path.join(finger, 'no'));
+    const on = await run(owner.dir, ['on']);
     assert.equal(on.code, 0, on.out + on.err);
+    assert.equal(shown().at(-1), 'switch Code Red ON for your team');
     assert.deepEqual([on.r.code_red, on.r.changed, on.r.by, on.r.by_me], ['on', true, 'Udayan', true]);
 
     const [look, refused] = await Promise.all([run(meera.dir, []), run(meera.dir, ['off'])]);
