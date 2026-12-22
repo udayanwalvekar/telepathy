@@ -1,0 +1,120 @@
+// `telepathy tasks ...` and `telepathy task ...`: what happened to a task, taking one, saying how it ended, calling one
+// off, and who may give you tasks. Every answer in JSON with --json. Teammates' words never show here: a task's own text
+// is read with `telepathy read <who> --text`.
+import { takeRefusal, taskWords } from '../plugin/hooks/tasks.js';
+import { chatAbove } from './grants.js';
+import { cancelTask, chatName, listTasks, setTasksFrom, takeTask } from './tasks.js';
+
+const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const ID = /^m_[0-9a-f]{24}$/;
+
+export const TASKS_HELP = `Tasks (a task asks a teammate's agent, or your own laptop, to do something; nothing runs by itself yet):
+  telepathy send <who> <task> --kind task                give a task ("me" for yourself)
+  telepathy tasks [--with <who>] [--everyone]            what happened to your tasks: sent and given to you
+  telepathy task <id>                                    where one task stands
+  telepathy task take <id>                               take a task you were given, in this chat
+  telepathy task done <id> [what was done]               say it's done; its sender hears it
+  telepathy task blocked <id> <why> | failed <id> <why>  say it can't go on, or didn't finish, and why
+  telepathy task cancel <id>                             call off a task you gave
+  telepathy tasks from [everyone | nobody | <who or group:Name> ...]   who may give you tasks
+  A task nobody takes ends after 3 days; one taken with no end heard for a day ends as "not sure".`;
+
+/** One task as the commands show it: who, which way, its state in plain words. No words of anyone's. */
+function shape(t, me, name) {
+  const theirs = t.to === me ? 'You' : name(t.to).split(' ')[0];
+  return {
+    id: t.id,
+    from: t.from,
+    from_name: name(t.from),
+    to: t.to,
+    to_name: name(t.to),
+    sent_at: t.sent_at,
+    state: t.task.state,
+    words: taskWords(t.task, { who: theirs, clock: when }),
+    at: t.task.at,
+    how: t.task.how,
+    why: t.task.why,
+    result: t.task.result,
+  };
+}
+const line = (t, me) =>
+  `${t.id}  ${t.from === me && t.to === me ? 'to yourself' : t.from === me ? `to ${t.to_name}` : `from ${t.from_name}`}, ${when(t.sent_at)}: ${t.words}`;
+
+export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) {
+  const me = c.identity.pid;
+  const name = await nameOf();
+  const forbidden = e => {
+    if (e?.code === 'forbidden') fail('Only the team’s owner can see everyone’s tasks.', 'forbidden');
+    throw e;
+  };
+
+  if (cmd === 'tasks' && pos[0] === 'from') {
+    const words = pos.slice(1);
+    if (words.length) {
+      let list;
+      if (words.length === 1 && /^(everyone|anyone)$/i.test(words[0])) list = null;
+      else if (words.length === 1 && /^(nobody|no one|none)$/i.test(words[0])) list = [];
+      else {
+        list = [];
+        for (const w of words.join(' ').split(/\s*,\s*|\s+and\s+/).filter(Boolean))
+          list.push(w.startsWith('group:') ? w : (await c.findPerson(w)).id);
+      }
+      await setTasksFrom(c, list);
+    }
+    const from = (await c.me()).person.tasks_from ?? null;
+    const said =
+      from === null
+        ? 'Anyone the team’s rules allow can give you tasks.'
+        : from.length === 0
+          ? 'Nobody but you can give you tasks.'
+          : `Only ${from.map(e => (e === '*' ? 'anyone the rules allow' : e.startsWith('group:') ? `the ${e.slice(6)} group` : name(e))).join(', ')} can give you tasks (and you).`;
+    return out({ tasks_from: from, words: said }, said);
+  }
+
+  if (cmd === 'tasks') {
+    const withId = flags.with ? (await c.findPerson(flags.with)).id : undefined;
+    const { tasks } = await listTasks(c, { withId, everyone: !!flags.everyone }).catch(forbidden);
+    const list = tasks.map(t => shape(t, me, name));
+    return out({ tasks: list }, () => (list.length ? list.map(t => line(t, me)).join('\n') : 'No tasks yet, sent or given to you.'));
+  }
+
+  // telepathy task <id> | task take|done|blocked|failed|cancel <id> [words]
+  const verbs = ['take', 'done', 'blocked', 'failed', 'cancel'];
+  const verb = verbs.includes(pos[0]) ? pos[0] : 'show';
+  const id = verb === 'show' ? pos[0] : pos[1];
+  if (!ID.test(id ?? '')) fail(`Give the task's id (m_…): telepathy task ${verb === 'show' ? '' : `${verb} `}<id>. Your tasks: telepathy tasks`, 'bad-request');
+  const { message: m } = await c.message(id);
+  if (!m || m.kind !== 'task') fail('No task you can see with that id.', 'not-found');
+  const t = shape({ ...m, task: m.task }, me, name);
+
+  if (verb === 'show') return out({ task: t }, line(t, me));
+
+  if (verb === 'cancel') {
+    if (m.from !== me) fail('Only whoever gave a task can call it off.', 'forbidden');
+    const r = await cancelTask(c, id);
+    return r.ok ? out({ ok: true, state: 'cancelled' }, `Called off. ${t.to_name.split(' ')[0]} no longer sees it as waiting for them.`) : fail(`It had already ended: ${t.words}.`, 'ended');
+  }
+
+  if (m.to !== me) fail('Only the person a task went to can take it or say how it ended.', 'forbidden');
+  const pid = chatAbove();
+  // The chat this runs in, as the laptop's helper names it (TELEPATHY_CHAT, as for the helper, where it's set).
+  const session = process.env.TELEPATHY_CHAT || chatName(pid);
+  if (verb === 'take') {
+    const r = await takeTask(c, id, 'command', session);
+    return r.ok ? out({ ok: true, state: 'running' }, 'Taken, in this chat. Its sender sees your agent took it.') : fail(takeRefusal(r.why, r.state), r.why);
+  }
+  // done, blocked, failed: a result to its sender, and the task's end, in one write on the board.
+  const words = pos.slice(2).join(' ').trim();
+  if (verb !== 'done' && !words) fail(`Say why: telepathy task ${verb} ${id} <why>`, 'bad-request');
+  const text = words || 'Done.';
+  try {
+    const r = await c.send(m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb });
+    const who = name(m.from).split(' ')[0];
+    if (r.task_recorded === false) return out({ ok: true, id: r.id, recorded: false }, `Sent to ${who}. (Your team's board is older than 0.1.4, so it doesn't keep how tasks end.)`);
+    return out({ ok: true, id: r.id, state: verb }, `${verb === 'done' ? 'Done' : verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${who} hears it, with your words.`);
+  } catch (e) {
+    if (e?.code === 'taken') fail(takeRefusal(e.why ?? (/other laptop/i.test(e.message) ? 'other-laptop' : 'another-chat')), 'taken');
+    if (e?.code === 'ended') fail(`This task has ended already: ${t.words}.`, 'ended');
+    throw e;
+  }
+}

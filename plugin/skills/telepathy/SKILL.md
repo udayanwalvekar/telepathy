@@ -20,6 +20,8 @@ Every command takes `--json`.
 | --- | --- |
 | tell / message Kabir ... | `telepathy send Kabir "<text>" --json`, right away (see Sending) |
 | ask Kabir('s agent) ... | `telepathy ask Kabir "<question>" --json` (their agent may answer for them, from folders they allowed) |
+| ask Kabir's agent to do ... | a task: `telepathy send Kabir "<task>" --kind task --json` (see Tasks) |
+| what happened to my task? | `telepathy tasks --json` |
 | reply to Kabir / to that note | `telepathy reply <message id or Kabir> "<text>" --json` |
 | anything for me? what's new? | `telepathy inbox --json` (who is waiting on them and for what, conversations with new notes; no words) |
 | what did Kabir say? | `telepathy read Kabir --json` (who sent what, when); their words: see below |
@@ -69,6 +71,27 @@ the person asks you to. A reply counts as dealing with the note: its sender hear
   (`code: "secret"`): tell the person to share it another way.
 - When the teammate deals with it in Claude (Read, Reply or Ask Claude on its card), this chat hears it: "Kabir read
   your note". Looking at their board doesn't count.
+
+## Tasks
+
+A task asks a teammate's agent (or your own laptop) to do something. Nothing runs by itself yet: it waits as a card
+until its person takes it in Claude. Send one when the person asks for work to be done ("ask Kabir's agent to fix the
+coupon test", "have my laptop do X"): `telepathy send Kabir "<task>" --kind task --json` (`me` for yourself). Write it
+complete on its own: what to do, where, and how to tell it's done.
+
+- "What happened to my task?": `telepathy tasks --json` (or `--with Kabir`; `task <id>` for one). Say its `words`
+  as they are: they're the board's own ("Not started yet", "Kabir handed it to Claude 10:42", "Done 11:05", "Nobody
+  took it within 3 days"). Never say it's done unless they say so.
+- One taker: Ask Claude on a task card takes it in that chat; a reply to it ends it. If another chat or laptop of the
+  person already has it, they're told why and nothing goes.
+- When the person had you do a task a teammate gave them, and says it's done, blocked or didn't finish, tell its
+  sender: `telepathy task done <id> "<what was done>" --json`, or `task blocked <id> "<why>"`, `task failed <id>
+  "<why>"`. Only on the person's word. The id is the one in the note ("Telepathy note m_…").
+- Call off a task the person gave: `telepathy task cancel <id> --json`.
+- Who may give them tasks: `telepathy tasks from --json` shows it; `tasks from Meera group:Design --json`, `tasks from
+  everyone`, `tasks from nobody` change it. The team's rules still apply on top.
+- A task nobody takes ends after 3 days, and one taken with no end heard for a day ends as "not sure how it ended":
+  its sender gets a card saying so.
 
 ## Teammates' words
 

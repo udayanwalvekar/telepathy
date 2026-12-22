@@ -18,7 +18,11 @@ export const me = query({
   handler: async (ctx, { pass }) => {
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error };
-    return { status: 'ok' as const, person: pub(c.person), device: { id: c.device.did, label: c.device.label } };
+    return {
+      status: 'ok' as const,
+      person: { ...pub(c.person), tasks_from: c.person.tasksFrom ?? null },
+      device: { id: c.device.did, label: c.device.label },
+    };
   },
 });
 

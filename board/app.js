@@ -3,6 +3,7 @@
 // dealt with in Claude).
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
+import { TASK_ENDED, taskWords } from '../plugin/hooks/tasks.js';
 
 const cloud = document.querySelector('meta[name="tp-cloud"]')?.content || '';
 const root = document.getElementById('app');
@@ -395,7 +396,7 @@ function tailFrom(o) {
   const last = seqs.at(-1) ?? 0;
   const waiting = seqs.slice(-20).filter(q => {
     const m = o.msgs.get(q);
-    return !m.delivered_at || (!m.seen_at && !m.system && m.to !== m.from);
+    return !m.delivered_at || (!m.seen_at && !m.system && m.to !== m.from) || (m.task && !TASK_ENDED.includes(m.task.state));
   });
   return Math.min(last + 1, ...waiting);
 }
@@ -755,6 +756,21 @@ function meta(m, near) {
   const asks = m.kind === 'question' || m.kind === 'task';
   const toMe = m.to === S.me.id;
   if (!m.delivered_at) out.push(`Not yet delivered to ${possessive(m.to)} laptop`);
+  // A task's state, in the board's own words (one word for each state it keeps). Its result is a link when it isn't
+  // the very next message.
+  if (m.kind === 'task' && m.task) {
+    const words = taskWords(m.task, { who: firstName(m.to), clock });
+    const mine = toMe && !TASK_ENDED.includes(m.task.state);
+    out.push(
+      m.task.result && near.after?.id !== m.task.result
+        ? h('button.link', { type: 'button', on: { click: () => jumpTo(m.task.result) } }, words)
+        : mine
+          ? h('span.act', { text: words })
+          : words,
+    );
+    if (!toMe && m.seen_at && m.task.state === 'waiting') out.push(seenText(m));
+    return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
+  }
   if (asks && m.open) {
     const what = m.kind === 'task' ? 'result' : 'answer';
     out.push(toMe ? h('span.act', { text: `Waiting for your ${what}` }) : `Waiting for ${possessive(m.to)} ${what}`);

@@ -243,9 +243,64 @@ function pruneSent(dir, now = Date.now()) {
     } catch {}
 }
 
-/** Where this laptop's receipts reached (~/.telepathy/receipts.json: the board's time of the last one taken). A laptop
- * with none yet starts a day back. */
+/** Where this laptop's live reads of its own records reached (~/.telepathy/receipts.json, tasks.json: the board's time
+ * of the last one taken). A laptop with none yet starts a day back. */
 const RECEIPT_START_MS = 24 * 3600_000;
+
+/**
+ * A live read of the person's own records changed after a time (`fn` answers { status, [list]: [...], last, more }),
+ * each handed to onItem once (by keyOf), from where this laptop left off (cursor file `name`). Once it has handed on
+ * twenty, or the board says there are more, it opens again from the newest, so the read stays small. open() with the
+ * client's current pass; close() ends it.
+ */
+function follower(c, fn, name, list, keyOf, onItem, stopped) {
+  let since = c.cursor(name);
+  const done = new Set();
+  let off = null;
+  const close = () => {
+    const o = off;
+    off = null;
+    o?.();
+  };
+  const open = () => {
+    close();
+    if (stopped()) return;
+    let taken = 0;
+    let closed = false;
+    const sub = c.convex.onUpdate(
+      fn,
+      { pass: c.pass, since },
+      res => {
+        if (stopped() || closed || res?.status !== 'ok') return;
+        let last = since;
+        for (const r of res[list] ?? []) {
+          // The board gives only what changed after `since`; one handed on before isn't again.
+          if (done.has(keyOf(r))) continue;
+          done.add(keyOf(r));
+          taken++;
+          try {
+            onItem(r);
+          } catch {}
+          last = Math.max(last, r.at);
+        }
+        last = Math.max(last, res.last ?? last);
+        if (last > since) c.keepCursor(name, last);
+        if (res.more || taken >= 20) {
+          since = last;
+          open();
+        }
+      },
+      () => {},
+    );
+    off = () => {
+      if (!closed) {
+        closed = true;
+        sub();
+      }
+    };
+  };
+  return { open, close };
+}
 
 export class Client {
   constructor(dir = homeDir()) {
@@ -530,20 +585,24 @@ export class Client {
     );
   }
 
-  /** Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null } = {}) {
+  /**
+   * Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. A reply to
+   * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
+   * blocked or failed); a board older than 0.1.4 keeps neither, and the words still go.
+   */
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const out = await this.call('mutation', api.messages.send, {
-      mid: m.id,
-      to: m.to,
-      kind,
-      text,
-      ...(replyTo ? { replyTo } : {}),
-      sentAt: m.sent_at,
-      sig,
-    });
+    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
+    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}) } : {};
+    let out;
+    try {
+      out = await this.call('mutation', api.messages.send, { ...args, ...task });
+    } catch (e) {
+      if (!Object.keys(task).some(f => olderBoard(e, f))) throw e;
+      out = { ...(await this.call('mutation', api.messages.send, args)), task_recorded: false };
+    }
     if (chat) keepSent(this.dir, m.id, chat);
     return out;
   }
@@ -554,13 +613,14 @@ export class Client {
     return this.call('mutation', api.messages.seen, { id, how });
   }
 
-  receiptCursor() {
-    const r = readJson(file(this.dir, 'receipts.json'), null);
+  /** Where a live read of this laptop's (receipts, tasks) reached: the board's time of the last one taken here. */
+  cursor(name) {
+    const r = readJson(file(this.dir, `${name}.json`), null);
     return r?.did === this.identity?.did && Number.isFinite(r?.since) ? r.since : Date.now() - RECEIPT_START_MS;
   }
-  keepReceiptCursor(since) {
+  keepCursor(name, since) {
     try {
-      writePrivate(file(this.dir, 'receipts.json'), { did: this.identity.did, since });
+      writePrivate(file(this.dir, `${name}.json`), { did: this.identity.did, since });
     } catch {}
   }
 
@@ -639,53 +699,16 @@ export class Client {
    * wouldn't help. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
    * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, also, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, onTask, also, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
-    // Receipts for what this person sent (onReceipt({ id, to, kind, how, at })): a live read of their messages first dealt
-    // with after the last one taken here. A board older than 0.1.3 has no receipts: nothing comes, nothing breaks.
-    let unreceipt = null;
-    let since = onReceipt ? this.receiptCursor() : 0;
-    let taken = 0;
-    const done = new Set();
-    const openReceipts = () => {
-      unreceipt?.();
-      unreceipt = null;
-      if (!onReceipt || stopped) return;
-      taken = 0;
-      const off = this.convex.onUpdate(
-        api.messages.receipts,
-        { pass: this.pass, since },
-        res => {
-          if (stopped || res?.status !== 'ok') return;
-          let last = since;
-          for (const r of res.receipts) {
-            if (r.at <= since || done.has(r.id)) continue;
-            done.add(r.id);
-            taken++;
-            try {
-              onReceipt(r);
-            } catch {}
-            last = Math.max(last, r.at);
-          }
-          last = Math.max(last, res.last ?? last);
-          if (last > since) this.keepReceiptCursor(last);
-          // The live read holds what came since it opened: once that's grown, it opens again from the newest.
-          if (res.more || taken >= 20) {
-            since = last;
-            openReceipts();
-          }
-        },
-        () => {},
-      );
-      let closed = false;
-      unreceipt = () => {
-        if (!closed) {
-          closed = true;
-          off();
-        }
-      };
-    };
+    // Live reads that follow this person's own records from where this laptop left off: receipts for what they sent
+    // (onReceipt({ id, to, kind, how, at })), and changes to their tasks (onTask({ id, from, to, here, state, at, how, why,
+    // result }), since 0.1.4). A board older than these has neither: nothing comes, nothing breaks.
+    const follows = [
+      onReceipt && follower(this, api.messages.receipts, 'receipts', 'receipts', r => r.id, onReceipt, () => stopped),
+      onTask && follower(this, api.tasks.updates, 'tasks', 'tasks', t => `${t.id}:${t.state}:${t.at}`, onTask, () => stopped),
+    ].filter(Boolean);
     let wait = minWait;
     let timer = null;
     let signedInAt = 0;
@@ -776,12 +799,11 @@ export class Client {
         if (!closed) {
           closed = true;
           sub();
-          unreceipt?.();
-          unreceipt = null;
+          for (const f of follows) f.close();
           closeAlso?.();
         }
       };
-      openReceipts();
+      for (const f of follows) f.open();
     };
     this.seen.prune();
     pruneSent(this.dir);

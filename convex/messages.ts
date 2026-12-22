@@ -10,6 +10,7 @@ import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
+import { endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
 
@@ -47,6 +48,10 @@ export const send = mutation({
     replyTo: v.optional(v.string()),
     sentAt: v.number(),
     sig: v.string(),
+    // A reply to a task its person got (since 0.1.4): the chat it's sent from, and how the task ended (else the reply
+    // itself ends it, as answered). See tasks.ts.
+    chat: v.optional(v.string()),
+    ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -68,7 +73,10 @@ export const send = mutation({
     if (!(await verifyEd(device.publicKey, signed, a.sig)))
       throw refuse('bad-proof', 'The message’s own proof doesn’t match the laptop');
     const rules = await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES);
-    const why = refusal(rules, me, to, a.kind);
+    // A task to yourself, and its result, always go (background work for your own laptop); other people's lists of who
+    // may give them tasks are theirs to keep.
+    const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result');
+    const why = self ? null : (refusal(rules, me, to, a.kind) ?? (a.kind === 'task' ? tasksFromRefusal(me, to) : null));
     if (why) {
       await log(ctx, me.pid, 'message.refused', { to: to.pid, kind: a.kind, why });
       throw refuse('rules', why);
@@ -93,7 +101,22 @@ export const send = mutation({
     }
     if (await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.mid)).unique())
       throw refuse('exists', 'A message with this id was already sent');
-    const row = { mid: a.mid, from: me.pid, fromDevice: device.did, to: to.pid, kind: a.kind, text: a.text, replyTo: a.replyTo, sentAt: a.sentAt, sig: a.sig };
+    // A reply from a task's person ends the task in this same write (or is refused: another laptop or chat has it).
+    const endsTask = parent?.kind === 'task' && parent.to === me.pid;
+    if (a.ends && !endsTask) throw refuse('bad-request', 'Only a reply to a task you got can say how it ended');
+    if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid });
+    const row = {
+      mid: a.mid,
+      from: me.pid,
+      fromDevice: device.did,
+      to: to.pid,
+      kind: a.kind,
+      text: a.text,
+      replyTo: a.replyTo,
+      sentAt: a.sentAt,
+      sig: a.sig,
+      ...(a.kind === 'task' ? newTask(Date.now()) : {}),
+    };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind });
     return view(row);

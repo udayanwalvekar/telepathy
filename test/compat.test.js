@@ -189,6 +189,14 @@ describe('0.1.1 and 0.1.2 laptops on today’s board (receipts, no keys in notes
       await waitFor(() => heard.some(m => m.id === back.id));
       stop2();
       assert.equal(heard.find(m => m.id === back.id).verified, true);
+      // Tasks: one it sends waits for a person; its plain reply to one it got ends it, as answered.
+      const given = await old.send('Udayan', `A task from ${version}`, { kind: 'task' });
+      assert.equal((await owner.message(given.id)).message.task.state, 'waiting');
+      const task = await owner.send(name, `A task for ${version}`, { kind: 'task' });
+      await old.people();
+      await old.send('Udayan', 'Done, from an older laptop', { kind: 'result', replyTo: task.id });
+      const t = (await owner.message(task.id)).message.task;
+      assert.deepEqual([t.state, t.how], ['done', 'reply']);
       // The board refuses a key from an older laptop too.
       await assert.rejects(old.send('Udayan', 'the key is ' + 'AK' + 'IA' + 'ABCDEFGHIJKLMNOP'), e => /secret/.test(e.code ?? '') || /looks like it has a secret/.test(e.message));
       // Its board link still opens the board as them, and a board page asking to mark things seen changes nothing.

@@ -13,6 +13,8 @@ import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
+import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
+import { taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
@@ -162,6 +164,8 @@ The team:
   telepathy board [--open]                               a one-time link that opens your board in a browser
   telepathy settings                                     the team's rules, guidelines and goals
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
+
+${TASKS_HELP}
 
 Answering for you (your locks live only on this laptop):
   telepathy locks                                        your locks in plain words
@@ -382,6 +386,9 @@ async function main() {
       case 'team-name':
         await c.setSettings({ team: pos.join(' ') });
         return out({ ok: true }, 'Team name saved.');
+      case 'task':
+      case 'tasks':
+        return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
       case 'send':
       case 'ask': {
         const [who, ...words] = pos;
@@ -568,6 +575,12 @@ async function main() {
                 const s = asCodeRed({ state }, { me: c.identity.pid, name });
                 say(JSON_OUT ? JSON.stringify({ type: 'code-red', on: s.on, changed_at: s.changed_at, by: s.by, key: s.key }) : `\n${codeRedWords(s, Date.now())}`);
               }),
+            // A task you gave changed: where it stands, in the board's own words.
+            onTask: t => {
+              if (t.from !== c.identity.pid || t.to === t.from || t.state === 'waiting') return;
+              const text = taskNews(t, name(t.to));
+              JSON_OUT ? say(JSON.stringify({ type: 'task', id: t.id, to: t.to, state: t.state, how: t.how, at: t.at, text })) : say(`\n◆ ${text}`);
+            },
             onClose: why =>
               why === 'clock'
                 ? fail('This laptop’s clock is off by more than a minute, so the team’s board turns it away. Fix the clock, then listen again.', 'clock')

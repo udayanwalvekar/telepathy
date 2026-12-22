@@ -142,6 +142,9 @@ async function handle($: $, raw: string) {
   } else if (ev.type === 'receipt') {
     // Someone dealt with a note this chat sent: "Kabir read your note". Never which of their chats.
     $.ui.toast(receiptWords(ev))
+  } else if (ev.type === 'task' && typeof ev.text === 'string') {
+    // A task this chat sent changed: "Your task to Kabir: done". Its words are the helper's fixed ones.
+    $.ui.toast(clean(ev.text).text.split('\n')[0])
   } else if (ev.type === 'line') {
     await update($, line, () => ({ state: ev.state, me: ev.me }))
   } else if (ev.type === 'result') {
@@ -264,6 +267,8 @@ async function askClaude($: $, n: CardNote) {
     // it didn't, the card stays (held by this chat) and nothing reached Claude.
     const notIn = async () => {
       await update($, lock, s => lockFailed(s, n.id))
+      // A task this chat took on the board goes back, for another chat or laptop.
+      if (n.kind === 'task') await helper($, { op: 'untake', id: n.id })
       $.ui.toast(`${cleanName(n.from_name)}'s note didn't reach Claude; it's still on its card.`)
     }
     $.prompt.submit({ text }).then(async r => {

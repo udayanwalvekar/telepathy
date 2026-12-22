@@ -1,0 +1,86 @@
+// A task's state in plain words, the same in the command, the Claude Code add-on and the board page. Each word says only
+// what the board's record says (convex/tasks.ts): never "done" for a task nobody said was done. No imports.
+//
+//   waiting    Not started yet
+//   running    Kabir handed it to Claude 10:42 · Kabir's agent took it 10:42
+//   done       Kabir replied 10:42 (a reply ended it) · Done 10:42
+//   blocked    Blocked 10:42 (their result says why)
+//   failed     Didn't finish 10:42 (their result says why)
+//   cancelled  Cancelled 10:42
+//   unknown    Not sure how it ended: nobody said, a day after it was taken
+//   expired    Nobody took it within 3 days
+
+export const TASK_STATES = ['waiting', 'running', 'done', 'blocked', 'failed', 'cancelled', 'unknown', 'expired'];
+/** States a task never leaves by itself. A late end can still settle `unknown`. */
+export const TASK_ENDED = ['done', 'blocked', 'failed', 'cancelled', 'unknown', 'expired'];
+export const TASK_WAIT_DAYS = 3;
+
+/**
+ * Where a task stands, in a few words. `t`: { state, at, how, why }. `who`: the first name of the person it went to
+ * ("You" when that's the reader). `clock`: a time as the reader reads it.
+ */
+export function taskWords(t, { who = 'They', clock = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC' } = {}) {
+  const at = t?.at ? ` ${clock(t.at)}` : '';
+  switch (t?.state) {
+    case 'waiting':
+      return 'Not started yet';
+    case 'running':
+      return t.how === 'command' ? `${who === 'You' ? 'Your' : `${who}’s`} agent took it${at}` : `${who} handed it to Claude${at}`;
+    case 'done':
+      return t.how === 'reply' ? `${who} replied${at}` : `Done${at}`;
+    case 'blocked':
+      return `Blocked${at}`;
+    case 'failed':
+      return `Didn’t finish${at}`;
+    case 'cancelled':
+      return `Cancelled${at}`;
+    case 'unknown':
+      return 'Not sure how it ended: nobody said, a day after it was taken';
+    case 'expired':
+      return `Nobody took it within ${TASK_WAIT_DAYS} days`;
+    default:
+      return 'Not started yet';
+  }
+}
+
+/** What the sender of a task is told when it changes: "Kabir handed your task to Claude", "Your task to Kabir: done". */
+export function taskNews(t, toName = 'They') {
+  const who = String(toName ?? 'They').trim().split(/\s+/)[0] || 'They';
+  switch (t?.state) {
+    case 'running':
+      return t.how === 'command' ? `${who}’s agent took your task` : `${who} handed your task to Claude`;
+    case 'done':
+      return t.how === 'reply' ? `${who} replied to your task` : `Your task to ${who}: done`;
+    case 'blocked':
+      return `Your task to ${who} is blocked: their result says why`;
+    case 'failed':
+      return `Your task to ${who} didn’t finish: their result says why`;
+    case 'cancelled':
+      return `Your task to ${who} was cancelled`;
+    case 'unknown':
+      return `Your task to ${who}: not sure how it ended. Nobody said, a day after it was taken`;
+    case 'expired':
+      return `Your task to ${who} ended: nobody took it within ${TASK_WAIT_DAYS} days`;
+    case 'waiting':
+      return `Your task to ${who} is waiting again: it went back from a chat that couldn’t take it`;
+    default:
+      return `Your task to ${who} changed`;
+  }
+}
+
+const ENDED_WORDS = {
+  done: 'This task is done already.',
+  blocked: 'This task ended: it was blocked.',
+  failed: 'This task ended: it didn’t finish.',
+  cancelled: 'Its sender cancelled this task.',
+  unknown: 'This task ended: nobody said how, a day after it was taken.',
+  expired: `This task ended: nobody took it within ${TASK_WAIT_DAYS} days.`,
+};
+
+/** Why one chat couldn't take a task (the board's fixed words), in one plain line. */
+export function takeRefusal(why, state) {
+  if (why === 'other-laptop') return 'Your other laptop already has this task.';
+  if (why === 'another-chat') return 'Another chat of yours already has this task.';
+  if (why === 'ended') return ENDED_WORDS[state] ?? 'This task has ended.';
+  return 'The board kept this task from this chat.';
+}
