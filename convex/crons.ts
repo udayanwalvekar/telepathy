@@ -24,8 +24,9 @@ export const sweep = internalMutation({
       if (d.kind === 'browser' && (d.until ?? 0) < now) await ctx.db.patch('devices', d._id, { status: 'removed' });
     for (const l of await ctx.db.query('limits').withIndex('by_start', q => q.lt('start', now - 2 * 3600_000)).take(500))
       await ctx.db.delete('limits', l._id);
-    // Invites past their week (used or not): only the laptops they let in stay.
-    for (const i of await ctx.db.query('invites').withIndex('by_expiresAt', q => q.lt('expiresAt', now)).take(500))
+    // Invites a week past their day (used or not): only the laptops they let in stay. Until then someone holding one is
+    // still told it was used or ran out, and whom to ask.
+    for (const i of await ctx.db.query('invites').withIndex('by_expiresAt', q => q.lt('expiresAt', now - 7 * 86_400_000)).take(500))
       await ctx.db.delete('invites', i._id);
     const days = (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.retention_days ?? 90;
     const cut = now - days * 86_400_000;

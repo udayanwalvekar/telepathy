@@ -49,7 +49,7 @@ If you start a team:
 4. The rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
 5. The board opens in your browser.
 
-<img src="docs/joined.png" width="620" alt="On your board, a note from a teammate who just joined: Kabir joined the team from his laptop">
+<img src="docs/joined.png" width="620" alt="Your board in the browser, opened with no code: a note that Riya Sen joined the team from Riya’s MacBook Air">
 
 If someone invites you:
 1. You paste your invite line into your own Claude.
@@ -57,7 +57,7 @@ If someone invites you:
 3. It installs everything in about a minute, and you're in.
 4. Whoever invited you gets a note that you joined.
 
-<img src="docs/join.png" width="620" alt="Joining in a terminal: you're on the team, then the folders your agent may read">
+<img src="docs/join.png" width="620" alt="Joining in a terminal: You’re in, Riya Sen. Meera Iyer got a note that you joined.">
 
 Each invite works once, for one day. If someone else used yours first, it says so, and whoever invited you can remove them. A new laptop of yours gets in with a line from your old one.
 

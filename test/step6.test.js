@@ -634,7 +634,7 @@ describe('step 6 on a real board (Convex)', () => {
     assert.equal(after.thread.openA + after.thread.openB, 0, 'the expired question no longer waits');
     assert.equal(after.thread.lastMid, n.id);
     assert.ok(after.log < before.log, `log rows trimmed: ${before.log} -> ${after.log}`);
-    assert.equal(after.invites, 0, 'invites past their week are gone');
+    assert.equal(after.invites, 0, 'invites a week past their day are gone');
     b.pass = null;
     await assert.rejects(b.message(q.id), e => e.code === 'not-found');
     // Later still: the note goes too, and its conversation with it (no preview left behind).
