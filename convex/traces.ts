@@ -5,13 +5,14 @@
 // Structure only. A record is checked here again with the same lists the laptop used (spans.js), and the row is built
 // from what comes out of that check, so nothing a laptop sent is stored as it came. Who did it, on which laptop, about
 // which message and in which trace come from the pass and the message, never from the record. Same rule as messages for
-// reading: the two people in the conversation, and the team's owner.
+// reading: the two people in the conversation, and the team's owner when both let them (consent.ts).
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type QueryCtx } from './_generated/server';
+import { mayRead, ownerSeesRuns } from './consent';
 import { addUp } from './digest';
 import { runReader as readerFor } from './runReader';
-import { callerByPass, canRead, device, getSetting, isAdmin, log, refuse, requireLaptop, setSetting, threadKey, threadPeople, traceOf } from './lib';
+import { callerByPass, device, getSetting, isAdmin, log, refuse, requireLaptop, setSetting, threadKey, threadPeople, traceOf } from './lib';
 import { checkRecord, isTrace, joinParts } from './spans';
 import { taskView } from './tasks';
 
@@ -28,13 +29,8 @@ const byMid = (ctx: QueryCtx, mid: string) =>
 const threadOf = (m: Doc<'messages'>) => m.thread ?? threadKey(m.from, m.to);
 
 type Me = { pid: string; role: string };
-// PERMISSIONS HOOK: the only two checks of who may read what in this file. When convex/consent.ts is here, delete both
-// and import { mayRead, ownerSeesRuns } from './consent' in their place; every call below already passes what they take.
-// (Recording has no check: the person and whoever they talk with see a run either way. What changes is the owner's view.)
-// ownerSeesRuns is only asked for the owner, about someone else's work (runReader.js).
-const mayRead = async (_ctx: QueryCtx, me: Me, thread: string): Promise<boolean> => canRead(me, thread);
-const ownerSeesRuns = async (_ctx: QueryCtx, _me: Me, _run: { by: string; thread: string }): Promise<boolean> => true;
-
+// Who may read what is decided in consent.ts. ownerSeesRuns is only asked for the owner, about someone else's work
+// (runReader.js).
 const runReader = (ctx: QueryCtx, me: Me) => readerFor(ctx, me, { mayRead, ownerSeesRuns });
 
 /** A person's laptops in the order they joined. The number one goes by ("Kabir’s laptop 2") is its place here, everywhere. */

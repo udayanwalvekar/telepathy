@@ -66,9 +66,9 @@ describe('a trace on the board', () => {
     assert.equal(nothing(msg('q', { delivered_at: null })), 'It hasn’t reached Meera’s laptop yet. The steps show here once it does.');
     assert.deepEqual(rows(layout(view([msg('q', { delivered_at: null })]), { now: NOW, say: sayAs('p_kabir') }))[0].detail, ['from your laptop'], 'and the row doesn’t say it too');
     assert.equal(nothing(msg('q')), 'It reached Meera’s laptop. No steps there yet.');
-    assert.equal(nothing(msg('q', { answered_by: 'a' }), reply()), 'No steps recorded for this one.');
-    assert.equal(nothing(msg('q', { kind: 'note' }), reply()), 'No steps recorded for this one.');
-    assert.equal(nothing(msg('q', { kind: 'task', task: { state: 'failed', why: 'stopped' } })), 'No steps recorded for this one.', 'over, so none will come');
+    assert.equal(nothing(msg('q', { answered_by: 'a' }), reply()), 'No steps to show for this one.');
+    assert.equal(nothing(msg('q', { kind: 'note' }), reply()), 'No steps to show for this one.');
+    assert.equal(nothing(msg('q', { kind: 'task', task: { state: 'failed', why: 'stopped' } })), 'No steps to show for this one.', 'over, so none will come');
   });
 
   it('a card is left for its person, not shown to them, and isn’t work', () => {

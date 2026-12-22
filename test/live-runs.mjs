@@ -30,7 +30,7 @@ import { ask as askHelper, ping, sockPath, stopDaemon } from '../src/relay.js';
 import { EVERY_S } from '../src/login-job.js';
 import { runRecords } from '../src/runner.js';
 import { deploy } from '../src/setup/convex.js';
-import { admin, freshTeam, takeBoardLines, tmpHome } from './convex-helpers.js';
+import { admin, allowAll, freshTeam, takeBoardLines, tmpHome } from './convex-helpers.js';
 import { freshBackend } from './fresh-backend.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { finger, turnedOn } from './touch-id-standin.mjs';
@@ -378,6 +378,7 @@ async function laptop(name, { on = true, client, proxy } = {}) {
   if (proxy) {
     client = new Client(tmpHome());
     await client.join(proxy.url, await team.owner.invite({ name }), { label: `${name}’s laptop`, site: team.owner.site });
+    await allowAll(client);
     await takeBoardLines(team.owner);
   }
   client ??= await team.add(name);

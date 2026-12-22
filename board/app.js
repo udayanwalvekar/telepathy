@@ -194,6 +194,7 @@ const S = {
   redWatch: null,
   redLive: null, // the watch on its state, for as long as the page is open
   redLost: 0, // since when nobody here knows its state: the board went away, and hasn't said it again yet
+  allowed: null, // the owner: who lets them read their conversations, watched while the whole team's list is in use
   signingOut: false,
   defaultOpened: false,
   phone: matchMedia('(max-width: 760px)'),
@@ -293,6 +294,7 @@ function startBoard(s) {
 async function loadList(scope, more = false) {
   const L = S.lists[scope];
   L.started = true;
+  if (scope === 'team') watchAllowed();
   if (more) L.loadingMore = true;
   else {
     L.loading = true;
@@ -321,6 +323,25 @@ async function loadList(scope, more = false) {
     if (scope === 'mine') openDefault();
     render();
   }
+}
+/** The owner's whole-team list has only conversations both people let them read. When someone changes that, it's read
+ * again from the start: what they said no to goes at once, and what they allow again is back. */
+function watchAllowed() {
+  let was;
+  S.allowed ??= S.s.watch(
+    'consent:everyone',
+    {},
+    r => {
+      if (r.status !== 'ok') return;
+      const now = r.people.filter(p => p.no.includes('owner-reads') || p.not_yet.includes('owner-reads') || r.off.includes('owner-reads')).map(p => p.id).sort().join();
+      const changed = was !== undefined && was !== now;
+      was = now;
+      if (!changed) return;
+      S.lists.team.rows.clear();
+      loadList('team');
+    },
+    () => {},
+  );
 }
 function put(L, t) {
   const old = L.rows.get(t.key);
@@ -415,7 +436,20 @@ function tailFrom(o) {
   return Math.min(last + 1, ...waiting);
 }
 function onTail(o, res) {
-  if (S.open !== o || res.status !== 'ok') return;
+  if (S.open !== o) return;
+  // One of the two doesn't let the owner read it any more: it goes from the page. It's read again if they allow it later.
+  if (res.status === 'forbidden') {
+    Object.assign(o, { forbidden: true, more: false });
+    o.msgs.clear();
+    return render();
+  }
+  if (res.status !== 'ok') return;
+  if (o.forbidden) {
+    Object.assign(o, { forbidden: false, loading: true });
+    o.tail.close();
+    render();
+    return void loadOpen(o, {});
+  }
   const wasAtBottom = o.atBottom;
   const appended = add(o, res.messages);
   if (appended && !wasAtBottom) o.newBelow += 1;
@@ -812,7 +846,7 @@ function renderList() {
       S.tab === 'unseen'
         ? ['Nothing new', 'You’ve dealt with every note sent to you in Claude. Older conversations are under All.']
         : S.tab === 'team'
-          ? ['Nobody has sent a note yet', 'Every conversation on your team shows here once it starts.']
+          ? ['No conversations to show', 'A conversation between teammates shows here once it starts, if both of them let you read it.']
           : ['No conversations yet', 'Ask your Claude to send a teammate a note. It shows here the moment it’s sent, and so do theirs to you.'];
     return fill(F.rows, empty(t, d));
   }
@@ -848,7 +882,7 @@ const empty = (t, d, action) => h('div.empty', {}, h('div.t', { text: t }), h('d
 
 function renderConvo() {
   const o = S.open;
-  F.foot.hidden = !o;
+  F.foot.hidden = !o || (o.forbidden && !o.trace); // nothing is being read then
   if (o && S.me) F.foot.textContent = inThread(o.key) ? FOOT_MINE : FOOT_OTHERS;
   if (!o || !S.me) {
     fill(F.chead);
@@ -865,7 +899,7 @@ function renderConvo() {
   const mineRow = inThread(o.key);
   const other = otherIn(o.key);
   const title = mineRow ? (other === S.me.id ? 'Notes to yourself' : person(other).name) : pairTitle(o.key);
-  const sub = mineRow ? (other === S.me.id ? 'Between your own laptops' : about(person(other))) : 'You’re reading as the team’s owner';
+  const sub = mineRow ? (other === S.me.id ? 'Between your own laptops' : about(person(other))) : o.forbidden ? 'Between teammates' : 'You’re reading as the team’s owner';
   document.title = `${title} · Telepathy`;
   fill(F.chead, 
     h('button.textbtn.back', { type: 'button', 'aria-label': 'Back to conversations', on: { click: back } }, '‹ Back'),
@@ -877,7 +911,7 @@ function renderConvo() {
   const fromBottom = el.scrollHeight - el.scrollTop;
   const top = el.scrollTop;
   if (o.loading) return fill(el, skBubbles());
-  if (o.forbidden) return fill(el, empty('You can’t read this conversation', 'Only the two people in it, and the team’s owner, can.'));
+  if (o.forbidden) return fill(el, empty('You can’t read this conversation', S.me.role === 'owner' ? 'One of them doesn’t let you read their conversations. To see who allows what, ask your Claude.' : 'Only the two people in it can. The team’s owner can too, if both of them allow it.'));
   if (o.failed) return fill(el, empty('Couldn’t load this conversation', 'Your connection may have dropped.', h('button.btn', { type: 'button', on: { click: () => { const k = o.key; S.open = null; openThread(k); } } }, 'Try again')));
 
   const list = [...o.msgs.values()].sort((x, y) => x.seq - y.seq);

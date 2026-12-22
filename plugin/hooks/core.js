@@ -215,6 +215,7 @@ const answered = owner => `Answered for ${owner} by Telepathy's answerer`;
 const ran = owner => `${owner}'s laptop, by itself, while Code Red was on. ${owner} didn't write this.`;
 const OWN_LINES = {
   send: { short: 'By the agent', line: owner => `${answered(owner)}, not by ${owner} in person. ${owner} sees every answer after it's sent.` },
+  auto: { short: 'By the agent', line: owner => `${answered(owner)}, not by ${owner} in person. ${owner} lets it answer you without checking first, and sees every answer after it's sent.` },
   approve: { short: 'By the agent, read first', line: owner => `${answered(owner)}; ${owner} read it before it was sent.` },
   edited: { short: 'By the agent, edited', line: owner => `${answered(owner)}; ${owner} edited it before it was sent.` },
   done: { short: 'Done by the laptop', line: owner => `Done by ${ran(owner)}` },
@@ -313,7 +314,8 @@ export function relayRetry(prev = { wait: 0, quick: 0, failures: 0 }, lastedMs =
 // ---------------------------------------------------------------------------------------------------------------
 // Receipts and Later.
 
-const firstWord = name => cleanName(name).split(' ')[0];
+/** A name's first word, for the short lines a chat says. */
+export const firstWord = name => cleanName(name).split(' ')[0];
 const kindName = kind => ({ question: 'question', task: 'task', result: 'result' })[kind] ?? 'note';
 
 /** What the chat that sent a message hears when its person deals with it in Claude: "Kabir read your note". */

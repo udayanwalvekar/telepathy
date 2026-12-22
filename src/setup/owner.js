@@ -1,7 +1,9 @@
 // `telepathy setup`: the team's owner sets up their board, start to finish.
 //
-//   1. Four questions: the team's name; what it's for (a starting point for its rules); who's on it; whether the
-//      owner's agent answers teammates by itself or waits for approval.
+//   1. Four questions: the team's name; what it's for (a starting point for its rules); who's on it, with their emails
+//      where the owner has them, the owner's own too (its ending is the team's: people with it say OK to what the team
+//      asks for once, anyone else goes through the list when they join); whether the owner's agent answers teammates by
+//      itself or waits for approval.
 //   2. Convex: Convex's own sign-in link and code (the person accepts Convex's terms themselves), which Convex team,
 //      then a project with a production deployment in the region nearest the owner's time zone, said out loud because
 //      it can't change later. (Or Convex's temporary no-account project, or the team's own Convex server.)
@@ -22,7 +24,7 @@ import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
 import { DEFAULT_LOCKS, loginFirst, readLocks, writeLocks } from '../locks.js';
-import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
+import { Pending, detectEmail, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import {
   ConvexStepError,
   DEPLOY_ACTIONS,
@@ -61,6 +63,7 @@ import {
   sourceFor,
 } from './install.js';
 import { READS_NOTHING, nextSteps } from './join.js';
+import { OWNER_READS, emailFor, endingWords, keepTeam, parseTeam, saveEnding, teamWords } from './permissions.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
@@ -188,20 +191,36 @@ async function setup(flags, ui, home) {
     });
     save();
   }
-  if (A.use === 'solo') A.people = [];
+  if (A.use === 'solo') keepTeam(A, { ...parseTeam(people(flags.people)), people: [], emails: {} });
+  else if (flags.people === undefined && A.people) ui.answered('People', teamWords(A) || 'none');
   else {
-    const given = flags.people ?? (A.people ? A.people.join(', ') || 'none' : undefined);
-    A.people = people(
-      await ui.text({
+    // The owner's likely email is only offered: it counts when they say so.
+    const suggested = detectEmail();
+    const who = { me: flags.name ?? A.name ?? detectName(), suggested };
+    const said = await ui
+      .text({
         id: 'people',
         question: 'Who’s on it?',
         short: 'People',
-        hint: 'Their names, separated by commas. Each gets their own invite line. Leave it empty to add people later.',
-        given,
+        hint: 'Names, with emails if you have them, and your own. When they join, people with your email’s ending see what applies and say OK; anyone else ticks what they allow. Leave it empty to add people later.',
+        initial: suggested ? `you <${suggested}>, ` : '',
+        tidy: v => v.replace(/[\s,;]+$/, ''),
+        validate: v => parseTeam(people(v), who).bad.join('. ') || null,
+        given: flags.people,
         flag: '--people',
-        placeholder: 'e.g. Kabir, Vikram',
-      }),
-    );
+        placeholder: 'e.g. you <me@acme.com>, Meera <meera@acme.com>, Kabir',
+      })
+      .catch(e => {
+        if (e instanceof Need)
+          Object.assign(e.need, {
+            answer: '--people "you <their email>, Meera <meera@acme.com>, Kabir"',
+            more: { example: 'you <me@acme.com>, Meera <meera@acme.com>, Sam sam@outside.io, Kabir', ...(suggested ? { suggestion: `you <${suggested}>` } : {}) },
+            then: `Ask the person who’s on the team, with each one’s email if they have it, and for their own work email.${suggested ? ` This computer suggests ${suggested} for them: offer it, and pass it only if they say it’s theirs.` : ''} Then run the same command again with --people "you <their email>, Meera <meera@acme.com>, Kabir" (names alone work too; "none" for nobody yet). The answers so far are kept.`,
+          });
+        throw e;
+      });
+    keepTeam(A, parseTeam(people(said), who));
+    A.emailsAsked = true;
     save();
   }
   const answeredBefore = A.answers;
@@ -341,10 +360,13 @@ async function setup(flags, ui, home) {
     if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && flags.answers !== answeredBefore && locks.mode !== flags.answers))
       writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
+    await saveEnding(client, st, A, save);
+
     const invites = await refreshInvites({
       client,
       invites: readInvites(home),
       people: A.people,
+      emails: A.emails,
       url: target.url,
       onWrite: all => writeSecret(invitesFile(home), JSON.stringify(all, null, 2)),
     });
@@ -383,8 +405,10 @@ const invitesFile = home => path.join(ownerDir(home), 'invites.json');
  * approved; no new line. Otherwise a new line, and one that might still work stops working in the same write. If the
  * board can't say where a line stands (the lookup fails, or an answer is missing), it stops: never a second line while
  * the first may still let someone in. Looked up 50 at a time. Returns the invites, saved after each change by onWrite.
+ * Each carries its person's email from `emails` ({ name: email }): an unused line made with another one is replaced, and
+ * someone who joined already gets theirs on the board.
  */
-export async function refreshInvites({ client, invites, people, url, onWrite = () => {}, now = () => Date.now() }) {
+export async function refreshInvites({ client, invites, people, emails = {}, url, onWrite = () => {}, now = () => Date.now() }) {
   const saved = people.filter(n => invites[n]?.url === url && parseToken(invites[n].line).code);
   const hashOf = n => sha256(parseToken(invites[n].line).code);
   const states = {};
@@ -410,19 +434,21 @@ export async function refreshInvites({ client, invites, people, url, onWrite = (
   for (const name of people) {
     const had = invites[name];
     const st8 = saved.includes(name) ? states[hashOf(name)] : null;
+    const email = emails[name];
+    const newEmail = !!email && email !== had?.email;
     if (st8?.state === 'used') {
-      const next = { ...had, joined: !st8.waiting, waiting: !!st8.waiting };
+      const next = { ...had, joined: !st8.waiting, waiting: !!st8.waiting, ...(newEmail && (await emailFor(client, name, email)) ? { email } : {}) };
       if (JSON.stringify(next) !== JSON.stringify(had)) {
         invites[name] = next;
         onWrite(invites);
       }
       continue;
     }
-    if (st8?.state === 'unused' && st8.instant && st8.expiresAt > now() + 15 * 60_000) continue;
-    // Confirmed gone (ran out, or the board doesn't have it), or still working (made before 0.1.2, or nearly out): a
-    // still-working one is ended by the same write that makes its replacement.
-    const made = await client.makeInvite({ name, ...(st8?.state === 'unused' ? { replaces: hashOf(name) } : {}) });
-    invites[name] = { line: client.inviteLine(made.token), at: now(), url, expiresAt: made.expiresAt, instant: made.instant };
+    if (st8?.state === 'unused' && st8.instant && st8.expiresAt > now() + 15 * 60_000 && !newEmail) continue;
+    // Confirmed gone (ran out, or the board doesn't have it), or still working (made before 0.1.2, nearly out, or with
+    // another email): a still-working one is ended by the same write that makes its replacement.
+    const made = await client.makeInvite({ name, ...(email ? { email } : {}), ...(st8?.state === 'unused' ? { replaces: hashOf(name) } : {}) });
+    invites[name] = { line: client.inviteLine(made.token), at: now(), url, expiresAt: made.expiresAt, instant: made.instant, ...(email ? { email } : {}) };
     onWrite(invites);
   }
   return invites;
@@ -751,6 +777,7 @@ async function openBoard(ui, client, flags, st, save) {
 function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces, login, kept_name }) {
   const lines = A.people.map(n => ({
     name: n,
+    ...(A.emails?.[n] ? { email: A.emails[n] } : {}),
     line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
     ...(invites[n]?.joined ? { joined: true } : {}),
     ...(invites[n]?.waiting ? { waiting: true } : {}),
@@ -786,7 +813,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
       style: ui.dim,
     });
     for (const l of toSend) {
-      ui.line(`  ${l.name}:`);
+      ui.line(`  ${l.name}${l.email ? ui.dim(` (${l.email})`) : ''}:`);
       ui.whole(`    ${ui.sky(l.line)}`);
     }
   }
@@ -805,8 +832,12 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
     st.convex.kind === 'account' && st.convex.regionName
       ? `Your board lives in Convex’s ${st.convex.regionName} region. That can’t be changed later.`
       : null;
+  const { endings } = st.done;
+  const ending = endingWords(A, endings);
+  const reads = endings === undefined ? READS_ALL : OWNER_READS;
   ui.line('');
-  ui.para(OWNER_READS, { style: ui.dim });
+  ui.para(reads, { style: ui.dim });
+  if (ending) ui.para(ending, { style: ui.dim });
   for (const n of next) ui.para(n, { style: ui.dim });
   if (traces) ui.para(traces, { style: ui.dim });
   return {
@@ -838,7 +869,8 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
     tell_person: [
       `You’re on the board as ${A.name}.${kept_name ? ` ${kept_name}` : ''}`,
       ...(where ? [where] : []),
-      OWNER_READS,
+      reads,
+      ...(ending ? [ending] : []),
       ...(toSend.length
         ? ['Send each teammate their own invite line (below), only to them: it works once, for a day. They paste it into their Claude.']
         : []),
@@ -851,7 +883,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
   };
 }
 
-/** Said to the owner at the end of setup; every teammate is told the same when they join (join.js ownerReadsAll). */
-const OWNER_READS = 'As the team’s owner, you can read every note on the board. Teammates are told so when they join.';
+/** Said to the owner of a board that doesn't ask people; teammates are told the same when they join (join.js ownerReadsAll). */
+const READS_ALL = 'As the team’s owner, you can read every note on the board. Teammates are told so when they join.';
 
 export { slug, people as parsePeople };

@@ -29,7 +29,10 @@ export function atLeast(a, b) {
  * version there since before 0.1.0). null: it answered without one, so it's taken as the oldest. undefined: it couldn't
  * be asked (no answer, or not a Telepathy board).
  */
-export async function readBoardVersion(site, { ms = 10_000 } = {}) {
+export const readBoardVersion = async (site, opts) => (await readBoard(site, opts))?.version;
+/** The same answer whole: { version (null when it didn't say), can (what it says it can do, convex/version.ts CAN) }, or
+ * undefined when it couldn't be asked. */
+export async function readBoard(site, { ms = 10_000 } = {}) {
   try {
     const res = await fetch(`${String(site).replace(/\/+$/, '')}/join`, {
       headers: { accept: 'application/json' },
@@ -38,7 +41,7 @@ export async function readBoardVersion(site, { ms = 10_000 } = {}) {
     if (!res.ok) return undefined;
     const info = await res.json();
     if (!info?.telepathy) return undefined;
-    return typeof info.version === 'string' ? info.version : null;
+    return { version: typeof info.version === 'string' ? info.version : null, can: Array.isArray(info.can) ? info.can : [] };
   } catch {
     return undefined;
   }
@@ -50,3 +53,7 @@ export function boardHas(version, feature) {
   if (version === null) return false;
   return atLeast(version, FEATURE_SINCE[feature]);
 }
+
+/** Whether a board (readBoard's answer) says it can do `what`: true, false, or null when it couldn't be asked. No release
+ * number to keep: a board that doesn't list it can't. */
+export const boardCan = (board, what) => (board ? board.can.includes(what) : null);

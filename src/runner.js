@@ -108,9 +108,10 @@ export const WHY_NOT = {
   'before-code-red': 'It was sent before Code Red went on, so it didn’t run by itself.',
   'too-old': 'It’s more than a day old, so it didn’t run by itself.',
   sender: 'Code Red is on, but they may not give you tasks right now, so it didn’t run.',
-  'ask-first': 'Code Red is on, but you chose to approve tasks from them first, so it waits for you.',
+  'ask-first': 'Code Red is on, but you approve things first on this laptop, so it waits for you.',
   'not-agreed': 'Code Red is on, but you chose not to let tasks run by themselves, so it waits for you.',
-  'not-asked': 'Code Red is on, but you haven’t been asked yet whether tasks may run by themselves, so it waits for you.',
+  'team-off': 'Code Red is on, but your team doesn’t let tasks run by themselves, so it waits for you.',
+  'not-asked': 'Code Red is on, but you haven’t said yet whether tasks may run by themselves, so it waits for you. To answer, tell Claude “change my permissions”.',
   'old-board': 'Your team’s board can’t run tasks yet. That comes when its owner updates Telepathy.',
   'board-error': 'Code Red is on, but your team’s board couldn’t start this, so it waits for you. If the board is older than this Telepathy, its owner updates it with: telepathy setup',
   'no-switch': 'This laptop couldn’t hear whether Code Red is on, so it didn’t run.',
@@ -132,6 +133,7 @@ const STOPPED = {
   time: 'it ran for two hours, the longest a task may',
   'helper-stopped': 'Telepathy’s helper stopped',
   'not-agreed': 'you turned tasks that run by themselves off',
+  'team-off': 'your team turned tasks that run by themselves off',
   'cannot-look': 'your laptop couldn’t see what it was running',
 };
 
@@ -150,12 +152,13 @@ export class Runner {
     extraEnv = {}, // tests only: a stand-in model's address
     allowApiKey = false, // tests only: the stand-in's made-up key
     prepare = prepareRun,
+    allowed = () => null, // why this person or their team lets no task run by itself (a WHY_NOT code), for the status; the board decides
     byItself = () => ({ auto: true }), // whether the person asked to approve this sender's tasks first (permissions)
     renewMs = RENEW_MS,
     tickMs = 1000,
     log = () => {},
   }) {
-    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, model, extraEnv, allowApiKey, prepare, byItself, renewMs, log });
+    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, model, extraEnv, allowApiKey, prepare, allowed, byItself, renewMs, log });
     this.dir = runsDir(home);
     this.queueDir = path.join(this.dir, 'queue');
     this.runs = new Map(); // rid -> what runs here now
@@ -185,19 +188,21 @@ export class Runner {
       ? 'not-on'
       : c.paused
         ? 'paused'
-        : !savedLogin(this.home) && !this.allowApiKey
-          ? 'no-login'
-          : !this.switch
-            ? 'no-switch'
-            : off
-              ? 'code-red-off'
-              : this.oldBoard > Date.now()
-                ? 'old-board'
-                : this.runs.size >= AT_ONCE
-                  ? 'busy'
-                  : !hour.left
-                    ? 'limit'
-                    : null;
+        : this.allowed()
+          ? this.allowed()
+          : !savedLogin(this.home) && !this.allowApiKey
+            ? 'no-login'
+            : !this.switch
+              ? 'no-switch'
+              : off
+                ? 'code-red-off'
+                : this.oldBoard > Date.now()
+                  ? 'old-board'
+                  : this.runs.size >= AT_ONCE
+                    ? 'busy'
+                    : !hour.left
+                      ? 'limit'
+                      : null;
     return {
       on: c.on,
       paused: c.paused,
@@ -396,7 +401,8 @@ export class Runner {
       if (!now.ok) return 'unverified';
       if (now.newDevice) return 'new-laptop';
       const asked = await this.byItself(this.home, { kind: 'task', from: q.from });
-      if (!asked.auto) return asked.why ?? 'ask-first';
+      // It waits either way: their own no, or the team's, is the reason said when there is one.
+      if (!asked.auto) return this.allowed() ?? asked.why ?? 'ask-first';
       const token = savedLogin(this.home);
       if (!token && !this.allowApiKey) return 'no-login';
 
@@ -672,7 +678,8 @@ export class Runner {
           continue;
         }
         step?.end('error');
-        const refused = { stopped: 'code-red-off', ended: 'cancelled' }[e?.code] ?? 'not-sent';
+        // A board from before it said why only refused after an off.
+        const refused = { stopped: STOPPED[e?.why] ? e.why : 'code-red-off', ended: 'cancelled' }[e?.code] ?? 'not-sent';
         Object.assign(rec, { state: 'stopped', why: run.stopWhy ?? (silent ? 'lease' : refused) });
         trace?.finish('stopped', { why: 'stopped' });
         return;

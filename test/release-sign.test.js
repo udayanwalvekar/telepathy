@@ -3,13 +3,14 @@
 // The keys here are ordinary throwaway ones in files, standing in for the maker's. With TELEPATHY_REAL_ENCLAVE=1 the
 // same checks also run on throwaway keys in this Mac's Secure Enclave (without Touch ID: nothing appears on screen).
 // The real key is never touched.
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { manifestFor, releaseFile, versionsIn } from '../scripts/build-release.mjs';
+import { LATEST_GAPS, manifestFor, releaseFile, takeBack, versionsIn } from '../scripts/build-release.mjs';
 import { readRelease, releaseKeys } from '../src/releases.js';
 import { newKey, releaseSource } from './release-source.js';
 import { ROOT } from './sandbox.js';
@@ -85,6 +86,86 @@ describe(real ? 'a release signed by this Mac’s Secure Enclave' : 'a release s
     const r = sign(maker, '{"hello":"there"}');
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');
+  });
+});
+
+describe('taking a new release back from GitHub, which can be slow to call it the newest', () => {
+  let source, was, keys;
+  const NEWEST = '/latest/download/telepathy-release.json';
+  const named = v => `/download/v${v}/telepathy-release.json`;
+  /** Puts a made-up release up under its own name; `newest` too, as GitHub does in its own time. */
+  function put(version, { signer = source.key, newest = false, tamper } = {}) {
+    const bytes = Buffer.from(`package ${version}`);
+    const manifest = manifestFor({ version, commit: 'c'.repeat(40), sha256: createHash('sha256').update(bytes).digest('hex') });
+    const before = source.files.get(NEWEST);
+    source.serve({ version, manifest, bytes }, { signer, tamper });
+    source.files.set(named(version), source.files.get(NEWEST));
+    if (!newest) source.files.set(NEWEST, before);
+  }
+  /** takeBack without the waiting: resolves { newest, waited }. `at(n)`: called at the nth wait. */
+  async function take(version, at = () => {}) {
+    const waited = [];
+    const wait = async ms => at(waited.push(ms));
+    try {
+      return { newest: await takeBack(version, keys, { wait }), waited };
+    } catch (e) {
+      return { error: e.message, waited };
+    }
+  }
+  before(async () => {
+    source = await releaseSource();
+    keys = [source.key.publicKey];
+    was = process.env.TELEPATHY_RELEASES;
+    process.env.TELEPATHY_RELEASES = source.url;
+  });
+  after(async () => {
+    if (was === undefined) delete process.env.TELEPATHY_RELEASES;
+    else process.env.TELEPATHY_RELEASES = was;
+    await source.close();
+  });
+  beforeEach(() => {
+    source.files.clear();
+    put('0.1.8', { newest: true });
+  });
+
+  it('waits about 3 minutes, a little longer each time, and stops the moment it’s the newest', async () => {
+    assert.equal(LATEST_GAPS.reduce((a, b) => a + b), 180_000);
+    assert.ok(LATEST_GAPS.every((g, i) => !i || g > LATEST_GAPS[i - 1]));
+    put('0.1.9', { newest: true });
+    assert.deepEqual(await take('0.1.9'), { newest: '0.1.9', waited: [] });
+    put('0.1.10');
+    assert.deepEqual(await take('0.1.10', n => n === 7 && put('0.1.10', { newest: true })), { newest: '0.1.10', waited: LATEST_GAPS.slice(0, 7) });
+  });
+
+  it('still not the newest after that: it’s taken by its own name, and which one is the newest is said', async () => {
+    put('0.1.11');
+    const downloads = source.downloads('0.1.11');
+    assert.deepEqual(await take('0.1.11'), { newest: '0.1.8', waited: LATEST_GAPS });
+    assert.equal(source.downloads('0.1.11'), downloads + 1, 'its package was taken and checked too');
+  });
+
+  it('by its own name it still has to be there, signed, whole and the right version', async () => {
+    assert.match((await take('0.1.11')).error, /newest release there is 0\.1\.8, not 0\.1\.11, and 0\.1\.11 isn’t there under its own name either \(404\)/);
+    put('0.1.11', { signer: newKey() });
+    assert.match((await take('0.1.11')).error, /isn’t signed by Telepathy’s maker/);
+    put('0.1.11', { tamper: b => Buffer.concat([b, b]) });
+    assert.match((await take('0.1.11')).error, /isn’t the package that was signed/);
+    put('0.1.10');
+    source.files.set(named('0.1.11'), source.files.get(named('0.1.10')));
+    assert.match((await take('0.1.11')).error, /what’s there as 0\.1\.11 says it’s 0\.1\.10/);
+  });
+
+  it('a newest release that’s wrong, not just late, fails, however good this one is by its own name', async () => {
+    put('0.1.11');
+    const good = source.files.get(NEWEST);
+    put('0.1.9', { newest: true, signer: newKey() });
+    assert.match((await take('0.1.11')).error, /isn’t signed by Telepathy’s maker/);
+    source.files.delete(NEWEST);
+    assert.match((await take('0.1.11')).error, /answered 404/);
+    put('0.1.12', { newest: true });
+    assert.match((await take('0.1.11')).error, /newest release there is 0\.1\.12, not 0\.1\.11/);
+    source.files.set(NEWEST, good);
+    assert.equal((await take('0.1.11')).newest, '0.1.8');
   });
 });
 

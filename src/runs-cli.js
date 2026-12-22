@@ -16,6 +16,7 @@ import path from 'node:path';
 import { cleanName, localTime } from '../plugin/hooks/core.js';
 import { TelepathyError } from './client.js';
 import { lastHeard } from './code-red.js';
+import { readLocks } from './locks.js';
 import { installJob, jobState, removeJob, steadyNode } from './login-job.js';
 import { holderAlive } from './proc.js';
 import { CLI, ask, ensureDaemon } from './relay.js';
@@ -81,6 +82,9 @@ const NOTHING = {
   busy: () => 'Two tasks are running, the most at once. The next one starts when one of them ends.',
   limit: s => `${AN_HOUR} tasks started here in the last hour, the most it takes.${s.next_at ? ` The next can start at ${clock(s.next_at)}.` : ''}`,
   'no-helper': s => `Telepathy’s helper isn’t running, so nothing starts. ${s.login_job === 'on' ? 'It starts again by itself within about ten seconds.' : 'It starts when you open a Claude Code chat, or with: telepathy runs on'}`,
+  'not-agreed': () => 'You don’t let tasks run by themselves, so nothing starts. To change that: telepathy permissions yes code-red',
+  'team-off': () => 'Your team doesn’t let tasks run by themselves, so nothing starts.',
+  'not-asked': () => 'You haven’t said yet what you let your team do, so nothing starts. To say it: telepathy permissions',
   'helper-silent': () => 'Telepathy’s helper is running but didn’t answer, so I can’t tell whether a task can start. Try again in a moment.',
 };
 const nothingWords = (code, s, given) => NOTHING[code]?.(s) ?? given ?? WHY_NOT[code] ?? 'It takes no task right now.';
@@ -93,6 +97,7 @@ const STOPPED_BY = {
   time: 'it reached two hours, the longest a task may run',
   'helper-stopped': 'Telepathy’s helper stopped',
   'not-agreed': 'you said tasks may not run by themselves',
+  'team-off': 'your team doesn’t let tasks run by themselves',
   'not-sent': 'what it found couldn’t be sent',
 };
 /** How a run ended, or where it is, in a few words. */
@@ -140,6 +145,12 @@ function fromDisk(home, now) {
   return { on: c.on, paused: c.paused, code_red: 'unknown', heard, running: [], waiting: 0, starts_left: hour.left, next_at: hour.next_at, why_not: { code } };
 }
 
+/** Whether this laptop's locks say the person approves things first. Locks that can't be trusted say so too. */
+const asksFirst = home => {
+  const { locks, problem } = readLocks(home);
+  return !!problem || locks.mode !== 'send';
+};
+
 /** Everything `telepathy runs` knows: the helper's word when it answers, this laptop's files when it doesn't. */
 export async function runsState(home, { userHome = os.homedir(), now = Date.now(), helper } = {}) {
   const said = helper ?? (await helperRuns(home, 'status'));
@@ -174,6 +185,7 @@ export async function runsState(home, { userHome = os.homedir(), now = Date.now(
     code_red: s.code_red,
     ...(said || !s.heard ? {} : { code_red_last_heard: s.heard.on ? 'on' : 'off' }),
     helper: !!said,
+    asks_first: asksFirst(home), // a teammate's task waits for this person's yes, unless they made a rule for them (src/auto.js)
     running,
     waiting: Math.max(0, s.waiting ?? 0),
     starts_left: s.starts_left,
@@ -186,11 +198,13 @@ export async function runsState(home, { userHome = os.homedir(), now = Date.now(
   return out;
 }
 
+const ASKS_FIRST = 'You chose to approve things first, so a teammate’s task waits for your yes. To let one teammate’s start by themselves: telepathy permissions auto on <name> --kind task';
+
 /** The status in a line or two: on or off, and the one reason when it takes nothing. */
 export function standWords(s) {
   if (!s.on) return s.why_not?.words ?? nothingWords('not-on', s);
   const red = s.code_red === 'on' ? 'Code Red is on.' : null; // off, or not known, is the reason itself
-  return ['This laptop is turned on.', red, s.why_not ? s.why_not.words : 'The next task a teammate gives you starts here by itself.'].filter(Boolean).join(' ');
+  return ['This laptop is turned on.', red, s.why_not ? s.why_not.words : s.asks_first ? ASKS_FIRST : 'The next task a teammate gives you starts here by itself.'].filter(Boolean).join(' ');
 }
 
 /** The whole status, as a person reads it. */
@@ -349,7 +363,7 @@ export async function runsCommand(pos, { home, out, fail, json, tools, userHome 
   if (what === 'on') {
     let means;
     const before = (these, have) => {
-      means = [...onMeans(these, have), platform === 'darwin' ? ON_MEANS_MAC : ON_MEANS_LINUX];
+      means = [...onMeans(these, have), ...(asksFirst(home) ? [ASKS_FIRST] : []), platform === 'darwin' ? ON_MEANS_MAC : ON_MEANS_LINUX];
       say(`${means.join('\n')}\n`);
     };
     const r = await turnOn(home, { tools: named, userHome, platform, cli, before, onAsk: () => say(`${TOUCH}\n`) });

@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '../src/client.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
-import { ROOT, allFiles, person } from './sandbox.js';
+import { ROOT, allFiles, joinAllowing, person } from './sandbox.js';
+import { OWNER_READS } from '../src/setup/permissions.js';
 import { waitFor } from './convex-helpers.js';
 
 const LOGIN_FIRST = 'Your agent can’t answer teammates until it has a Claude login of its own. In a terminal, run this once: telepathy locks login';
@@ -85,7 +86,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
     assert.equal(r.json.tell_person[0], 'You’re on the board as Udayan.', 'their name came from the computer unless they gave one: it can’t be changed later');
     assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'their agent can’t answer until it has a Claude login, so they’re told');
-    assert.ok(r.json.tell_person.includes('As the team’s owner, you can read every note on the board. Teammates are told so when they join.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes(OWNER_READS), JSON.stringify(r.json.tell_person));
     assert.deepEqual(
       r.json.invites.map(i => i.name),
       ['Kabir', 'Vikram'],
@@ -177,13 +178,15 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     );
   });
 
-  it('a teammate pastes their line: in at once, their two questions, everything installed, and no code anywhere', async () => {
+  it('a teammate pastes their line: in at once, what they allow, their two questions, everything installed, and no code anywhere', async () => {
     const t0 = Date.now();
     let r = await kabir.run(['join', kabirLine, '--json', '--answers', 'send']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.status, 'needs-answer');
-    assert.equal(r.json.question.id, 'folders');
+    assert.equal(r.json.question.id, 'permissions');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
+    r = await kabir.run(['join', '--json', '--allow', r.json.question.items.map(i => i.id).join()]);
+    assert.equal(r.json.question?.id, 'folders', JSON.stringify(r.json));
     r = await kabir.run(['join', '--json', '--folders', '~/Projects/atlas']); // --answers was kept from the first run
     timings.teammate_join_until_in = Date.now() - t0;
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
@@ -192,7 +195,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
     assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'and so is a teammate');
     assert.ok((await kabir.installed(['locks'])).stdout.includes(LOGIN_FIRST), 'telepathy locks says it too, until there’s a login');
-    assert.ok(r.json.tell_person.includes('Udayan, the team’s owner, can read every note on the board, yours included.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes('You allow everything the team asks for. Udayan can see this. To change it: telepathy permissions, or ask your agent.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
     assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
     assert.equal(locks.mode, 'send');
@@ -264,10 +267,15 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
   });
 
   it('a teammate with no answers given in a terminal nobody watches gets one plain line per missing answer', async () => {
-    const r = await vikram.run(['join', vikramLine]);
+    let r = await vikram.run(['join', vikramLine]);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /Joined as Vikram/);
     assert.doesNotMatch(r.stdout, /pairing code|\d{3}-\d{3}/i);
+    // What the team asks for: every line in words, with the name to answer it by.
+    assert.match(r.stdout, /owner-reads: .*Udayan can read your conversations with teammates/, r.stdout);
+    assert.match(r.stdout, /Telepathy needs one answer: What do you let Atlas do\?/);
+    assert.match(r.stdout, /--allow "/);
+    r = await vikram.run(['join', '--allow', 'owner-reads,answers,tasks,code-red,owner-traces', '--dont-allow', 'receipts']);
     assert.match(r.stdout, /Telepathy needs one answer: Which folders may your agent read to answer teammates\?/);
     assert.match(r.stdout, /--folders "<answer>"/);
     assert.match(
@@ -324,7 +332,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(again.json.status, 'error', 'with no new invite, a closed place stays closed');
     const inv = await owner.installed(['invite', 'Vikram', '--json']);
     assert.equal(inv.json.expires_in_days, 1);
-    const r = await vikram.run(['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
+    const r = await joinAllowing(vikram.run.bind(vikram), ['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(fs.readdirSync(path.join(vikram.tp, 'previous')).length, 1);
     const now = await owner.installed(['devices', '--json']);

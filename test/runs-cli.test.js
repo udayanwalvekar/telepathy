@@ -10,6 +10,7 @@ import { person } from './sandbox.js';
 import { takeRefusal, taskNews, taskWords } from '../plugin/hooks/tasks.js';
 import { jobFile } from '../src/login-job.js';
 import { keptPath, runWords, turnOff, turnOn, endRuns } from '../src/runs-cli.js';
+import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { readConfig, writeConfig } from '../src/runner.js';
 import { turnedOn } from './touch-id-standin.mjs';
 
@@ -239,6 +240,8 @@ test('when the laptop takes no task, the one reason is said in plain words', asy
     [{ running: [running(1), running(2)], why_not: { code: 'busy', words: 'x' } }, /Two tasks are running, the most at once/],
     [{ starts_left: 0, next_at: next, why_not: { code: 'limit', words: 'x' } }, /10 tasks started here in the last hour, the most it takes\. The next can start at \d\d:\d\d\./],
     [{ why_not: { code: 'old-board', words: 'Your team’s board can’t run tasks yet. That comes when its owner updates Telepathy.' } }, /board can’t run tasks yet/],
+    [{ why_not: { code: 'not-agreed', words: 'x' } }, /You don’t let tasks run by themselves, so nothing starts\. To change that: telepathy permissions yes code-red$/],
+    [{ why_not: { code: 'team-off', words: 'x' } }, /Your team doesn’t let tasks run by themselves, so nothing starts\.$/],
     [{}, /^This laptop is turned on\. Code Red is on\. The next task a teammate gives you starts here by itself\.$/],
   ]) {
     h.status = status;
@@ -247,6 +250,11 @@ test('when the laptop takes no task, the one reason is said in plain words', asy
     assert.match(r.json.words, words);
     assert.equal(r.json.why_not?.code ?? null, status.why_not?.code ?? null);
   }
+  // Someone who approves things first is told so, and how to let one teammate's go.
+  writeLocks(l.home, { ...DEFAULT_LOCKS, mode: 'approve' });
+  const first = await l.runs(['--json']);
+  assert.deepEqual([first.json.asks_first, first.json.why_not], [true, null]);
+  assert.match(first.json.words, /You chose to approve things first, so a teammate’s task waits for your yes\. .*telepathy permissions auto on <name> --kind task$/);
 });
 
 test('what’s running and how the last ones ended: names, times and fixed words, nothing anyone wrote', async t => {
@@ -371,7 +379,7 @@ test('pause takes no new ones and leaves what runs; resume goes on; neither turn
 test('a task that runs by itself can’t change the switches that control it, or read teammates’ words in', async t => {
   const l = laptop(t, { joined: false });
   const inRun = args => l.run([...args, '--json'], { extraEnv: { TELEPATHY_RUN: rid(1) } });
-  for (const args of [['runs'], ['runs', 'off'], ['runs', 'pause'], ['locks'], ['locks', 'mode', 'send'], ['trust', '123-456'], ['join', 'x'], ['invite', 'Vikram'], ['update'], ['code-red', 'on'], ['code-red', 'off-list', 'add', 'Kabir'], ['code-red', 'keys', 'add', 'Alfred'], ['tasks', 'from', 'everyone'], ['rules', '{}'], ['guidelines', 'x'], ['approve', 'Vikram'], ['remove', 'x'], ['setup'], ['send', 'Kabir', 'do it', '--kind', 'task'], ['read', 'Kabir', '--text'], ['inbox', '--text']]) {
+  for (const args of [['line'], ['runs'], ['runs', 'off'], ['runs', 'pause'], ['locks'], ['locks', 'mode', 'send'], ['trust', '123-456'], ['join', 'x'], ['invite', 'Vikram'], ['update'], ['code-red', 'on'], ['code-red', 'off-list', 'add', 'Kabir'], ['code-red', 'keys', 'add', 'Alfred'], ['tasks', 'from', 'everyone'], ['rules', '{}'], ['guidelines', 'x'], ['approve', 'Vikram'], ['remove', 'x'], ['setup'], ['send', 'Kabir', 'do it', '--kind', 'task'], ['read', 'Kabir', '--text'], ['inbox', '--text']]) {
     const r = await inRun(args);
     assert.deepEqual([r.code, r.json?.code], [1, 'in-a-run'], args.join(' '));
   }
