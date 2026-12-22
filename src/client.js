@@ -620,14 +620,14 @@ export class Client {
    * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
    * blocked or failed); a board without tasks keeps neither, and the words still go. `trace`: the trace it belongs to
    * (32 hex; a reply passes its parent's); without one it starts its own. The message's id is made from the trace, so
-   * its proof covers it (crypto.js traceMid).
+   * its proof covers it (crypto.js traceMid). `talk`: { id, ends? }, the talk of this laptop's it's part of (src/talks.js).
    */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null } = {}) {
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null, talk = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const traceparent = newTraceparent(trace);
     const m = { id: traceMid(traceparent), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
+    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig, ...(talk ? { talk } : {}) };
     const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: String(takeOver) } : {}) } : {};
     let out;
     try {
@@ -774,6 +774,37 @@ export class Client {
       r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}) });
     }
     return !!r?.ok;
+  }
+
+  // ---------- Settling something with a teammate's agent (src/talks.js, convex/talks.ts) ----------
+
+  /** Opens a talk: { ok, max }. A board from before talks says so in words. */
+  async startTalk(tid, to) {
+    try {
+      return await this.call('mutation', api.talks.start, { tid, to });
+    } catch (e) {
+      throw await this.noTalks(e);
+    }
+  }
+  /** One talk and its messages, oldest first: { talk, messages }. Each message's proof is still to be checked. */
+  talk(id) {
+    return this.call('query', api.talks.one, { id, fresh: Math.random() });
+  }
+  stopTalk(id) {
+    return this.call('mutation', api.talks.stop, { id });
+  }
+  async talks() {
+    try {
+      return (await this.call('query', api.talks.list, { fresh: Math.random() })).talks;
+    } catch (e) {
+      throw await this.noTalks(e);
+    }
+  }
+  /** The error, or that the board doesn't have talks yet when that's what it is. */
+  async noTalks(e) {
+    if (e?.code && e.code !== 'error') return e;
+    if (!/Could not find/i.test(String(e?.message ?? '')) && (await this.boardCan('talks', { fresh: true })) !== false) return e;
+    return new TelepathyError('old-board', 'Your team’s board doesn’t have this yet: its owner updates it with telepathy setup. Until then, ask with telepathy ask');
   }
 
   // ---------- What I let the team do (convex/consent.ts) ----------

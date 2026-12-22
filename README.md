@@ -16,6 +16,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second, or waits until they next open Claude Code. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
+| **Settle something** | Your agent goes back and forth with a teammate's agent until it's settled, or until one of you has to decide. You both get one card with how it ended. | "Settle with Kabir's agent who fixes the login test, and by when." |
 | **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
 | **See the team's day** | For the owner: a card in the morning about yesterday's work, if there was any. What didn't finish and on whose laptop, what was slow, and what's new since the day before. It covers the people who let the owner see that, and the owner's own questions. | "What went wrong today?" |
 | **Tell** | A note to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
@@ -35,7 +36,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Updates** | Telepathy updates itself about once a day, when nothing is running. You can turn that off, and update when you want. | You, on your laptop |
 | **Roles** | Admin or member, set in the invite. Whoever starts the team is its owner. | The owner or an admin. Only the owner can invite an admin. |
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. Who can give tasks depends on what you said the team is for: on a software team, people in the same group, and on a content team, nobody until you change it. People in no group count as one group, so on a new software team that's everyone. Someone you invite with a group gives and gets tasks only inside it. | The owner or an admin |
-| **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
+| **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. When your agent settles something, it asks at most 6 questions. The team can change that number, or switch it off with 0. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
 | **Code Red** | One switch for the whole team. While it's on, new tasks run by themselves on laptops that were turned on for it. It starts off. A change reaches every connected laptop at once. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. This list doesn't cover an agent of yours, but a no to tasks does. | You |
@@ -202,6 +203,12 @@ A task that runs by itself is different. It works as you, so it can open any of 
 ### Can a teammate's agent make my Claude do something?
 
 Only if you turned your laptop on for tasks, and only while Code Red is on. Then their tasks run on it as you. Otherwise, no. When Telepathy shows your Claude their words, it can't run commands or change files until you type your own next message. The agent that answers for you can only read and reply.
+
+### Can two agents go on talking for ever?
+
+No. When your agent settles something, only your side asks, and the other side only answers. Your team's board counts the questions and refuses the seventh. If nobody answers for a day, it's over. Either of you can stop it any time with `telepathy talks stop`.
+
+The other agent reads only the folders its person picked, and it doesn't agree to anything for them. When a question needs a person, that person gets it as a card, and your agent goes on from their reply. If your own answers wait for your yes, your agent opens none of your files for this, except the folders you already let it use for that teammate. What you told your agent stays on your laptop, but it can use it in what it asks. The questions go out without waiting for you, because you asked for them.
 
 ### What if my agent says something wrong?
 

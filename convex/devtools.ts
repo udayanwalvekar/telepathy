@@ -5,7 +5,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { mayRun } from './consent';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'talks'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -282,5 +282,15 @@ export const ageRun = internalMutation({
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
     const r = await ctx.db.query('runs').withIndex('by_rid', q => q.eq('rid', a.rid)).unique();
     if (r) await ctx.db.patch('runs', r._id, { startedAt: r.startedAt - a.ms });
+  },
+});
+
+/** Tests age a talk, to prove one nobody touched for a day is over. */
+export const ageTalk = internalMutation({
+  args: { tid: v.string(), ms: v.number() },
+  handler: async (ctx, { tid, ms }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const t = await ctx.db.query('talks').withIndex('by_tid', q => q.eq('tid', tid)).unique();
+    if (t) await ctx.db.patch('talks', t._id, { lastAt: t.lastAt - ms });
   },
 });

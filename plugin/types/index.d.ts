@@ -33,6 +33,12 @@ export type CardNote = {
   board_line?: string
   /** An answer that went by itself because the person said yes to that for this teammate: the rule's id. */
   auto?: string
+  /** How something this person's agent was settling ended ('settled' cards; `question` is what they asked for): whether it was
+   * settled, and the whole talk, oldest first. */
+  settled?: boolean
+  said?: { mine: boolean; text: string }[]
+  /** The talk a question, an answer or a note is part of (src/talks.js). */
+  talk?: string
   /** A task on a board that keeps task records (a reply ends it there; Ask Claude takes it for this chat). */
   task_records?: boolean
 }

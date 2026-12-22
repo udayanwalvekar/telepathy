@@ -165,6 +165,8 @@ their board.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
   Whose questions and tasks go automatically, after your yes, is kept there too. `~/.telepathy/auto.json` has how many
   times in a row you said yes to someone, and what you were asked already. It has no words of anyone's.
+- What you asked your agent to settle with a teammate: `~/.telepathy/talks` (mode 600), for 30 days after it ended. The
+  board has the questions and answers, like any messages, and never what you told your agent.
 - What each person allows, and the email they were invited with: on your team's board. Each person sees their own. The
   owner sees everyone's.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives

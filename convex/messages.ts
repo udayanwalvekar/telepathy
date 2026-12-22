@@ -11,6 +11,7 @@ import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageTe
 import { allows, mayTask, seesReceipts, whyOff } from './consent';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
+import { answered, inTalk, talkOf, talkOver } from './talks';
 import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
@@ -59,6 +60,8 @@ export const send = mutation({
     ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
     // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
     takeOver: v.optional(v.string()),
+    // Part of a talk this laptop started: a question in it, or the note that says how it ended (talks.ts).
+    talk: v.optional(v.object({ id: v.string(), ends: v.optional(v.union(v.literal('settled'), v.literal('not-settled'))) })),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -119,6 +122,10 @@ export const send = mutation({
     checkChat(a.chat);
     checkChat(a.takeOver);
     if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
+    if (a.talk) await inTalk(ctx, a.talk, { from: me.pid, did: device.did, to: to.pid, kind: a.kind });
+    // An answer to a question in a talk is in that talk, also from a laptop that knows nothing of talks.
+    const talk = a.talk?.id ?? (parent?.kind === 'question' && parent.to === me.pid && (a.kind === 'result' || a.kind === 'note') ? parent.talk : undefined);
+    if (talk && !a.talk) await answered(ctx, talk);
     // A reply stays in its parent's trace, whatever it was signed with. Any other message starts the one it names, or
     // one worked out from its id.
     const trace = parent ? await traceOf(parent) : (mine ?? (await traceOf({ mid: a.mid })));
@@ -134,6 +141,7 @@ export const send = mutation({
       sig: a.sig,
       trace: mine === trace ? a.trace : trace,
       ...(a.kind === 'task' ? newTask(Date.now()) : {}),
+      ...(talk ? { talk, ...(a.talk?.ends ? { talkEnds: a.talk.ends } : {}) } : {}),
     };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await toTrace(ctx, trace, row);
@@ -228,7 +236,7 @@ export const pending = query({
       .withIndex('by_to_rseq', q => q.eq('to', c.person.pid).gt('rseq', c.device.cursor ?? 0))
       .take(50);
     // A task carries `tasks: true`: this board keeps task records, so a laptop can say what a reply does to it.
-    return { status: 'ok' as const, messages: rows.map(m => (m.kind === 'task' ? { ...view(m), tasks: true } : view(m))) };
+    return { status: 'ok' as const, messages: await Promise.all(rows.map(async m => ({ ...view(m), ...(m.kind === 'task' ? { tasks: true } : {}), ...(await talkOf(ctx, m)) }))) };
   },
 });
 
@@ -259,6 +267,8 @@ export const claimAnswer = mutation({
     const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
     if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
+    // Its talk was stopped, or is over: no agent answers it any more. (A person still can.)
+    if (await talkOver(ctx, m.talk)) return { ok: false, why: 'talk-ended' as const };
     const off = draft ? null : await whyOff(ctx, me.pid, 'answers');
     if (off)
       throw refuse(

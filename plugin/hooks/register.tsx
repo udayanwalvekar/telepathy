@@ -809,6 +809,51 @@ export const register: Register = on => {
       )
     }
 
+    // How something your agent was settling with a teammate's ended.
+    const settledCard = (n: CardNote) => {
+      const name = cleanName(n.from_name)
+      const tone = n.settled ? 'success' : 'warning'
+      return (
+        <Box key={n.id} flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" gap={2}>
+            <Box flexDirection="row" flexShrink={0}>
+              <Text color={tone}>{`▌ ${n.settled ? '✦' : '●'} `}</Text>
+              <Text bold>{n.settled ? `Settled with ${name}` : `Not settled with ${name}`}</Text>
+              <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
+            </Box>
+            <Box flexDirection="row" gap={2} flexShrink={0}>
+              <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
+              {n.question_id && <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />}
+              <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+            </Box>
+          </Box>
+          {replyId === n.id ? (
+            <Box flexDirection="row" gap={2}>
+              <Text color={tone}>▌</Text>
+              <Box flexGrow={1} flexShrink={1}>
+                <Input
+                  key={`reply-box-${n.id}`}
+                  label={`Reply to ${name}`}
+                  placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
+                  submitLabel="send"
+                  autoFocus
+                  onSubmit={text => sendReply($, n, text)}
+                />
+              </Box>
+              <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />
+            </Box>
+          ) : (
+            <Box flexDirection="row">
+              <Text color={tone}>▌ </Text>
+              <Text dimColor wrap="truncate-end">
+                {`  ${firstLine(n.text, room + 40)}`}
+              </Text>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
     // Telepathy's own words about traces, whole: that they're kept (src/trace.js), or the owner's day (src/trace-day.js).
     // Nothing is recorded until the first was on screen, and this is where that's known, so the helper is told (again at
     // the next drawing, if it couldn't be).
@@ -838,6 +883,7 @@ export const register: Register = on => {
 
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
+      if (n.kind === 'settled') return settledCard(n)
       if (n.board_line === 'trace' || n.board_line === 'trace-day') return traceCard(n)
       if (n.board_line) {
         // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
@@ -1175,6 +1221,33 @@ export const register: Register = on => {
     if (!n) return <Text dimColor>This note was dealt with, here or in another chat.</Text>
     const { text, removed } = clean(n.text)
     const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+    if (n.kind === 'settled') {
+      const name = cleanName(n.from_name)
+      const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Box flexDirection="column">
+            <Text color={n.settled ? 'success' : 'warning'} bold>
+              {n.settled ? `✦  Settled with ${name}` : `●  Not settled with ${name}`}
+            </Text>
+            <Text dimColor>{`Your agent worked on it for you. Ended ${sent}.`}</Text>
+          </Box>
+          <Box flexDirection="column">{lines(n.text)}</Box>
+          <Box flexDirection="column">
+            <Text bold>You asked it to settle</Text>
+            {lines(n.question ?? '')}
+          </Box>
+          {(n.said ?? []).map(m => (
+            <Box flexDirection="column">
+              <Text bold>{m.mine ? 'Your agent' : `${name}’s side`}</Text>
+              {lines(m.text)}
+            </Box>
+          ))}
+          <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+          <Text dimColor>{n.question_id ? 'Reply or Done on the card. Esc closes this.' : 'Done on the card. Esc closes this.'}</Text>
+        </Box>
+      )
+    }
     if (n.kind === 'answered' || n.kind === 'draft') {
       const draft = n.kind === 'draft'
       const stopped = await read($, autoOff)

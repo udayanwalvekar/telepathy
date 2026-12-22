@@ -34,6 +34,9 @@
 //                                doesn't ask people
 //   setPermissions({ how, terms, yes, no, emailOk })   keeps what they said
 //   setTeamPermissions({ domains }), setEmail(id, email)   the owner's: the team's email endings, someone's email
+//   talk(id), stopTalk(id)       a talk this person is in: { talk: { state, turns, max, … }, messages }, and stopping it. send's
+//                                `talk` says a message is part of one (src/talks.js)
+//   verifyPast(m)                this laptop's own check of a message read back, from or to this person
 //   connected()                  whether the connection to the board is up right now
 //   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //   traceDay(from, to)           what the team's laptops did between two times, added up, for the owner
@@ -85,6 +88,10 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     people: () => c.people(),
     // This laptop's own check of a message, against its pins as they are now (after a look at the team).
     verify: m => c.verify(m),
+    verifyPast: m => c.verify(m, { incoming: m.from !== c.identity?.pid }),
+    did: c.identity?.did ?? null,
+    talk: id => c.talk(id),
+    stopTalk: id => c.stopTalk(id),
     codeRed: { read: () => readCodeRed(c, CHAT_MS), off: () => switchOffCodeRed(c, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
     settings: () => c.settings(),
     claimAnswer: (id, opts) => c.claimAnswer(id, opts),

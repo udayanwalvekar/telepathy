@@ -9,7 +9,7 @@
 export const KINDS = ['note', 'question', 'task', 'result'] as const;
 export type Kind = (typeof KINDS)[number];
 export type Rule = { from: string; to: string; kinds?: Kind[] };
-export type Rules = { messaging: Rule[]; limits: { messages_per_hour?: number; retention_days?: number } };
+export type Rules = { messaging: Rule[]; limits: { messages_per_hour?: number; retention_days?: number; talk_questions?: number } };
 type P = { pid: string; name: string; role: string; group?: string };
 
 export const DEFAULT_RULES: Rules = {
@@ -55,5 +55,8 @@ export function checkRules(r: unknown): string | null {
     const n = rules.limits?.[k];
     if (n !== undefined && !(Number.isInteger(n) && n > 0)) return `"limits.${k}" must be a whole number above 0`;
   }
+  // How many questions an agent may ask while it settles something (talks.ts). 0: agents on this team don't.
+  const talk = rules.limits?.talk_questions;
+  if (talk !== undefined && !(Number.isInteger(talk) && talk >= 0 && talk <= 50)) return '"limits.talk_questions" must be a whole number from 0 to 50';
   return null;
 }

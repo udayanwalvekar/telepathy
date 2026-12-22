@@ -221,6 +221,10 @@ const OWN_LINES = {
   done: { short: 'Done by the laptop', line: owner => `Done by ${ran(owner)}` },
   blocked: { short: 'Not finished', line: owner => `Not finished: something is missing. Tried by ${ran(owner)}` },
   failed: { short: 'Didn’t work', line: owner => `This didn't work. Tried by ${ran(owner)}` },
+  // Settling something (src/talks.js).
+  asks: { short: 'Their agent asks', line: owner => `Asked by ${owner}'s agent, which is settling something for ${owner}. ${owner} didn't write this.` },
+  settled: { short: 'Settled', line: owner => `Settled, as ${owner}'s agent understood it. ${owner} didn't write this.` },
+  'not-settled': { short: 'Not settled', line: owner => `Not settled: ${owner}'s agent has stopped asking. There's nothing you need to do.` },
 };
 export const ownLine = (what, owner) => (OWN_LINES[what] ?? OWN_LINES.failed).line(owner);
 

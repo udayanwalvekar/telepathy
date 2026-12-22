@@ -15,11 +15,12 @@ import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
+import { TALKS_HELP, settleCommand, talksCommand } from './talks-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
-import { answerCard, displayNames } from './line.js';
+import { answerCard, displayNames, putAnswer } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, loginFirst, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
 import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
@@ -185,6 +186,8 @@ The team:
 
 ${PERMISSIONS_HELP}
 
+${TALKS_HELP}
+
 ${TASKS_HELP}
 
 Tasks that run by themselves on this laptop, once you turn it on, and only while Code Red is on:
@@ -229,6 +232,7 @@ function refuseInRun() {
   if (cmd === 'code-red' && ['off-list', 'keys'].includes(pos[0]) && pos[1]) no('Who can switch Code Red off can’t be changed from here.');
   if (cmd === 'tasks' && pos[0] === 'from' && pos[1]) no('Who may give tasks can’t be changed from here.');
   if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
+  if (cmd === 'settle') no('An agent can’t be sent to settle something from here.');
   // Looking only: the list, everyone's (the owner), what goes by itself. Any answer, in words or as a flag, is a change.
   const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
   if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
@@ -479,6 +483,10 @@ async function main() {
         return out({ ok: true }, 'Team name saved.');
       case 'permissions':
         return await permissionsCommand(c, pos, { flags, out, fail, json: JSON_OUT, nameOf, home: homeDir() });
+      case 'settle':
+        return await settleCommand(c, pos, { home: homeDir(), out, fail, nameOf });
+      case 'talks':
+        return await talksCommand(c, pos, { home: homeDir(), out, fail, nameOf });
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
@@ -654,7 +662,7 @@ async function main() {
               keep(m);
               return plain(m);
             }
-            inbox.add(answerCard(r.record, m));
+            putAnswer(inbox, answerCard(r.record, m));
             JSON_OUT ? say(JSON.stringify({ type: 'answer', ...answerSummary(r.record, words) })) : say(`\n${describeAnswer(r.record, words)}`);
           },
         });
