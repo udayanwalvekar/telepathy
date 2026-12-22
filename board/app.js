@@ -1,5 +1,6 @@
 // Telepathy's board in a browser: sign in with a one-time link from your laptop, then read your conversations
-// live. Read only: nothing here sends a message. Its only write marks what you've seen.
+// live. Read only: nothing here sends a message, and looking marks nothing as seen (a note counts as seen once it's
+// dealt with in Claude).
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
 
@@ -326,7 +327,6 @@ function onChanges(scope, res) {
     const newest = Math.max(...res.threads.map(t => t.last_at));
     L.watch.set({ scope, since: newest - 5000 });
   }
-  if (S.open) seenSoon();
   render();
 }
 
@@ -371,7 +371,6 @@ async function loadOpen(o, opts) {
     if (S.open === o) {
       render();
       if (opts.scrollTo) jumpTo(opts.scrollTo);
-      seenSoon();
     }
   }
 }
@@ -389,12 +388,15 @@ function add(o, list) {
   }
   return appended;
 }
-/** Where the live tail starts: just after the last message here, or at the oldest of the last few that hasn't
- * reached its laptop yet, so its state changes live too. */
+/** Where the live tail starts: just after the last message here, or at the oldest of the last few that hasn't reached
+ * its laptop yet or been dealt with in Claude, so its state changes live too. */
 function tailFrom(o) {
   const seqs = [...o.msgs.keys()].sort((a, b) => a - b);
   const last = seqs.at(-1) ?? 0;
-  const waiting = seqs.slice(-20).filter(q => !o.msgs.get(q).delivered_at);
+  const waiting = seqs.slice(-20).filter(q => {
+    const m = o.msgs.get(q);
+    return !m.delivered_at || (!m.seen_at && !m.system && m.to !== m.from);
+  });
   return Math.min(last + 1, ...waiting);
 }
 function onTail(o, res) {
@@ -405,7 +407,6 @@ function onTail(o, res) {
   const from = tailFrom(o);
   if (res.cut || from - o.tail.args.from > 20) o.tail.set({ thread: o.key, from });
   render();
-  seenSoon();
 }
 async function loadOlder() {
   const o = S.open;
@@ -440,31 +441,8 @@ async function jumpTo(id) {
   el.classList.add('flash');
 }
 
-// Seen: when your conversation is on screen, the notes to you in it count as seen. The only write the board makes.
-let seenTimer = null;
-function seenSoon() {
-  clearTimeout(seenTimer);
-  seenTimer = setTimeout(markSeen, 600);
-}
-async function markSeen() {
-  const o = S.open;
-  if (!o || document.visibilityState !== 'visible' || !inThread(o.key)) return;
-  if (S.phone.matches && S.view !== 'thread') return;
-  const t = rowFor(o.key);
-  const upTo = Math.max(0, ...[...o.msgs.values()].filter(m => m.to === S.me.id).map(m => m.nth));
-  if (!t || t.unseen <= 0 || upTo <= t.received - t.unseen) return;
-  try {
-    const r = await S.s.write('board:markSeen', { thread: o.key, upTo });
-    for (const L of Object.values(S.lists)) {
-      const row = L.rows.get(o.key);
-      if (row) row.unseen = Math.max(0, row.received - r.seen);
-    }
-    render();
-  } catch {
-    // Seen marks are a nicety: a failed one is tried again the next time the conversation changes.
-  }
-}
-document.addEventListener('visibilitychange', () => S.open && seenSoon());
+// Seen: a note counts as seen once its person deals with it in Claude (Read, Reply or Ask Claude on its card). Looking
+// at it here marks nothing, so nobody is told a teammate saw what they only scrolled past.
 
 // Phone: the list and the conversation take turns, and the browser's Back goes back to the list.
 function setView(view) {
@@ -513,7 +491,7 @@ function buildFrame() {
   F.chead = h('div.chead');
   F.msgs = h('div.msgs', { tabindex: '-1' });
   F.jump = h('button.btn.jump', { type: 'button', hidden: true, on: { click: () => (F.msgs.scrollTop = F.msgs.scrollHeight) } });
-  F.foot = h('div.foot', { text: 'Read only. Answer from Claude on your laptop.' });
+  F.foot = h('div.foot', { text: FOOT_MINE });
   F.app = h(
     'div.app',
     { 'data-view': S.view },
@@ -637,7 +615,7 @@ function renderList() {
   if (!rows.length) {
     const [t, d] =
       S.tab === 'unseen'
-        ? ['Nothing new', 'You’ve seen every note sent to you. Older conversations are under All.']
+        ? ['Nothing new', 'You’ve dealt with every note sent to you in Claude. Older conversations are under All.']
         : S.tab === 'team'
           ? ['Nobody has sent a note yet', 'Every conversation on your team shows here once it starts.']
           : ['No conversations yet', 'Ask your Claude to send a teammate a note. It shows here the moment it’s sent, and so do theirs to you.'];
@@ -676,7 +654,7 @@ const empty = (t, d, action) => h('div.empty', {}, h('div.t', { text: t }), h('d
 function renderConvo() {
   const o = S.open;
   F.foot.hidden = !o;
-  if (o && S.me) F.foot.textContent = inThread(o.key) ? 'Read only. Answer from Claude on your laptop.' : 'Read only. You’re not in this conversation.';
+  if (o && S.me) F.foot.textContent = inThread(o.key) ? FOOT_MINE : FOOT_OTHERS;
   if (!o || !S.me) {
     fill(F.chead);
     F.chead.hidden = true;
@@ -735,6 +713,15 @@ function renderConvo() {
 }
 
 const KIND = { question: 'Question', task: 'Task', result: 'Result' };
+// Said under every conversation: reading here changes nothing for anyone.
+const FOOT_MINE = 'Read only, and reading here marks nothing as seen. Answer from Claude on your laptop.';
+const FOOT_OTHERS = 'Read only. You’re not in this conversation, and reading it marks nothing as seen.';
+/** How its person dealt with a message in Claude: the board's one meaning of seen. */
+function seenText(m) {
+  const who = firstName(m.to);
+  const t = clock(m.seen_at);
+  return m.seen_how === 'replied' ? `${who} replied ${t}` : m.seen_how === 'claude' ? `${who} handed it to Claude ${t}` : `${who} read it ${t}`;
+}
 const FOLD_CHARS = 700;
 const FOLD_LINES = 9;
 function bubble(o, m, prev, mineRow, near) {
@@ -775,7 +762,10 @@ function meta(m, near) {
     const words = `${m.kind === 'task' ? 'Result' : 'Answered'} ${clock(m.answered_at)}`;
     // A link only when the answer isn't the very next message.
     out.push(near.after?.id === m.answered_by ? words : h('button.link', { type: 'button', on: { click: () => jumpTo(m.answered_by) } }, words));
-  } else if (m.delivered_at && !toMe) out.push(`Delivered to ${possessive(m.to)} laptop`);
+  } else if (m.seen_how && !toMe) out.push(seenText(m));
+  else if (m.delivered_at && !toMe) out.push(`Delivered to ${possessive(m.to)} laptop`);
+  // A question or task still waiting for its answer: whether its person has read it yet.
+  if (asks && m.open && m.seen_how && !toMe) out.push(seenText(m));
   return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
 }
 function quote(o, id) {

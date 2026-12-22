@@ -10,6 +10,7 @@
 //      that's running, or what they passed with --source. Never what the team's board names.
 //   6. Says that whoever invited them sees they joined: the board writes that line itself, with the admission (another
 //      laptop of theirs: their other laptops see it).
+import { cleanName } from '../../plugin/hooks/core.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -278,6 +279,9 @@ async function join(words, flags, ui, home) {
           ? `${st.invitedBy.name} sees that you joined, on their board.`
           : null;
     if (said) ui.para(said, { lead: '  ', indent: '  ', style: ui.dim });
+    // Said to everyone who joins (the board's own rule: the team's owner reads every conversation).
+    const readsAll = await ownerReadsAll(client, me.person);
+    ui.para(readsAll, { lead: '  ', indent: '  ', style: ui.dim });
     const next = nextSteps(st.installed);
     for (const n of next) ui.para(n, { lead: '  ', indent: '  ', style: ui.dim });
     const locks = readLocks(home).locks;
@@ -294,7 +298,7 @@ async function join(words, flags, ui, home) {
       answers: locks.mode,
       folders: locks.folders,
       installed: st.installed,
-      tell_person: ['You’re in.', ...(said ? [said] : []), ...next],
+      tell_person: ['You’re in.', ...(said ? [said] : []), readsAll, ...next],
     };
   } finally {
     await client.close();
@@ -393,4 +397,16 @@ async function askFolders(ui, flags, locksNow) {
     validateOwn: valid,
   });
   return chosen.map(f => checkFolder(f, locksNow.never_read));
+}
+
+/** The line every teammate is told when they join: the team's owner can read every note on the board, theirs too. */
+export async function ownerReadsAll(client, me) {
+  if (me?.role === 'owner') return 'As the team’s owner, you can read every note on the board.';
+  let owner = null;
+  try {
+    owner = (await client.people()).people.find(p => p.role === 'owner') ?? null;
+  } catch {}
+  return owner
+    ? `${cleanName(owner.name)}, the team’s owner, can read every note on the board, yours included.`
+    : 'The team’s owner can read every note on the board, yours included.';
 }

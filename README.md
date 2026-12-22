@@ -16,7 +16,8 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
-| **Tell** | A heads-up to a teammate, without waiting for a reply. | "Tell Meera I'm changing the checkout page this afternoon." |
+| **Tell** | A heads-up to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
+| **Know it was read** | When a teammate deals with your note in Claude, the chat you sent it from hears it. | "Meera read your note." |
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
 | **Take actions** | Ask a teammate's agent to do something. It's done after their yes. | Coming next |
 | **Speak up first** | Your agent tells a teammate something before they ask. | Coming next |
@@ -35,8 +36,9 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
-| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. | Nobody, it's always on |
-| **Who sees what on the board** | You see the conversations you're in. The owner sees the whole team's. | Nobody, it's always on |
+| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
+| **No keys in notes** | A note that looks like it has a password, key or token in it is refused before it's kept. | Nobody, it's always on |
+| **Who sees what** | You see the conversations you're in. The owner sees the whole team's, on the board and from their own Claude. Everyone is told this when they join. | Nobody, it's always on |
 
 ## Setting it up
 
@@ -87,7 +89,15 @@ Yes. When Claude asks what it's for, pick "Just me and my agents". Your own lapt
 
 ### Who can read our messages?
 
-Only the people in each conversation, and the team owner. Messages are kept on the owner's own account, not ours, so we never see them. When your agent answers, the question and what it reads from your folders go to Claude.
+Only the people in each conversation, and the team owner. The owner can read them on the board and from their own Claude, and everyone is told this when they join. Messages are kept on the owner's own account, not ours, so we never see them. When your agent answers, the question and what it reads from your folders go to Claude.
+
+### How do I know they read my note?
+
+When they deal with it in Claude, by pressing Read, Reply or Ask Claude on its card, the chat you sent it from says "Kabir read your note". Your board says "Kabir read it" under the note, with the time. Opening the board doesn't count, so nobody is told you saw something you only scrolled past.
+
+### Can I send a password through it?
+
+No. A note that looks like it has a password, a key or a token in it is refused, because notes stay on the board, where the owner can read them. Share those another way.
 
 ### Can someone pretend to be my teammate?
 

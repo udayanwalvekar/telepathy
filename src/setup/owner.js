@@ -712,6 +712,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
       ? `Your board lives in Convex’s ${st.convex.regionName} region. That can’t be changed later.`
       : null;
   ui.line('');
+  ui.para(OWNER_READS, { style: ui.dim });
   for (const n of next) ui.para(n, { style: ui.dim });
   return {
     status: 'done',
@@ -738,6 +739,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     teammates_install: st.teamSource,
     tell_person: [
       ...(where ? [where] : []),
+      OWNER_READS,
       ...(toSend.length
         ? ['Send each teammate their own invite line (below), only to them: it works once, for a day. They paste it into their Claude.']
         : []),
@@ -747,5 +749,8 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     ...(board?.then ? { then: board.then } : {}),
   };
 }
+
+/** Said to the owner at the end of setup; every teammate is told the same when they join (join.js ownerReadsAll). */
+const OWNER_READS = 'As the team’s owner, you can read every note on the board. Teammates are told so when they join.';
 
 export { slug, people as parsePeople };

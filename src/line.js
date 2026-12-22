@@ -16,6 +16,9 @@
 //                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
 //                             it; `telepathy trust`)
 //               { type: 'result', req, ok, error?, to? }
+//               { type: 'receipt', id, to, to_name, kind, how, at }: someone first dealt with a message this chat sent
+//                 (how: read, replied, claude); only the chat that sent it is told
+//               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
 //               { req, op: 'send-draft', id, text? } | { req, op: 'drop-draft', id }
@@ -34,7 +37,7 @@ import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
 import { boardWords, homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
-import { Inbox } from './inbox.js';
+import { Inbox, ReceiptQueue } from './inbox.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
 export { HELPER_STOPPED };
@@ -53,6 +56,22 @@ export function answerCard(rec, m) {
   if (rec.status === 'sent') return { ...base, id: `a_${rec.qid}`, kind: 'answered', text: rec.answer, sent_at: rec.sent_at };
   if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at };
   return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
+}
+
+/**
+ * The message a card stands for and how the person dealt with it, for the board and its sender to hear; null when
+ * there's nothing to tell. A line the board wrote counts as seen and tells nobody (the board knows it's its own). An
+ * answer card stands for the teammate's question. A note whose proof didn't check out tells nobody: it may not be from
+ * whoever the board says.
+ */
+export function receiptFor(n, how) {
+  if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
+  if (n.board_line) return { id: n.id, how: 'read' };
+  // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
+  // they already have the answer, and Done or Don't send isn't the person reading their question.
+  if (n.kind === 'answered' || n.kind === 'draft') return n.question_id && how === 'replied' ? { id: n.question_id, how } : null;
+  if (n.verified !== true) return null;
+  return { id: n.id, how };
 }
 
 export function isAlive(pid) {
@@ -95,6 +114,9 @@ export class LineHub {
     // The hub's own door to the inbox: adding a note doesn't depend on which chat it is.
     this.inbox = new Inbox(path.join(home, 'inbox'), { session: 'helper' });
     this.inbox.prune();
+    // What the person dealt with in Claude, until the board has it: their sender hears.
+    this.receiptsOut = new ReceiptQueue(path.join(home, 'receipts-out'));
+    this.receiptsOut.prune();
     const answerer = (this.answerer ??= new Answerer({ home, backend }));
     // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
@@ -131,7 +153,9 @@ export class LineHub {
           this.setLine({ type: 'line', state: 'live', me: backend.me });
           // Questions kept earlier and not yet dealt with (a helper stopped halfway): picked up now.
           void answerer.pump();
+          void this.flushReceipts();
         },
+        onReceipt: r => void this.onReceipt(r),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
       },
     );
@@ -144,6 +168,7 @@ export class LineHub {
     this.tick = setInterval(() => {
       this.reap();
       this.showAll();
+      void this.flushReceipts();
     }, this.tickMs);
     this.tick.unref?.();
     this.loadNames().then(() => this.showAll());
@@ -155,6 +180,49 @@ export class LineHub {
       const { people } = await this.backend.people();
       this.names = displayNames(people);
     } catch {}
+  }
+
+  /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */
+  tellSeen(n, how) {
+    const r = receiptFor(n, how);
+    if (!r || !this.receiptsOut || !this.backend.seen) return;
+    try {
+      this.receiptsOut.add(r.id, r.how);
+    } catch {
+      return;
+    }
+    void this.flushReceipts();
+  }
+
+  /** Tells the board what waits, oldest first. Refused for good (not this person's, a board older than 0.1.3): dropped.
+   * The board away: tried again on the next tick. */
+  async flushReceipts() {
+    if (!this.receiptsOut || !this.backend.seen || this.flushing || this.closed) return;
+    this.flushing = true;
+    try {
+      for (const r of this.receiptsOut.waiting()) {
+        try {
+          await this.backend.seen(r.id, r.how);
+          this.receiptsOut.told(r.id);
+        } catch (e) {
+          if (/Could not find/i.test(String(e?.message ?? ''))) this.receiptsOut.told(r.id, 'old-board');
+          else if (e?.code && e.code !== 'error') this.receiptsOut.told(r.id, e.code);
+          else break;
+        }
+      }
+    } catch {
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  /** Someone dealt with a message this person sent: said in the chat on this laptop that sent it, if it's open. */
+  async onReceipt(r) {
+    const chat = this.backend.sentFrom?.(r.id);
+    if (!chat) return;
+    if (!this.names[r.to]) await this.loadNames();
+    const ev = { type: 'receipt', id: r.id, to: r.to, to_name: this.names[r.to] ?? 'They', kind: r.kind, how: r.how, at: r.at };
+    for (const c of this.chats) if (c.pid === chat) c.emit(ev);
   }
 
   asCard(m) {
@@ -194,10 +262,12 @@ export class LineHub {
       mine: n.mine,
       ...Object.fromEntries(EXTRA.filter(k => n[k] !== undefined).map(k => [k, n[k]])),
     }));
-    const s = JSON.stringify(notes);
+    // Notes put off with Later, and when each is back: the add-on says so in a quiet line.
+    const put_off = c.inbox.putOff().map(p => ({ from_name: this.names[p.from] ?? p.from_name ?? 'someone', until: p.until }));
+    const s = JSON.stringify([notes, put_off]);
     if (s !== c.last) {
       c.last = s;
-      c.emit({ type: 'view', notes });
+      c.emit({ type: 'view', notes, put_off });
     }
   }
 
@@ -278,9 +348,20 @@ export class LineHub {
   commands(c) {
     const { inbox } = c;
     const name = n => this.names[n.from] ?? n.from_name;
+    // Read, Reply and Ask Claude are the ways a person deals with a note in Claude: each is told to the board (once, the
+    // first), so the sender hears. Later, Dismiss and opening a reply box aren't.
+    const seenBy = { read: 'read', ask: 'claude' };
     return {
-      take: x => ({ ok: inbox.take(x.id, x.how) }),
-      done: x => ({ ok: inbox.done(x.id, x.how) }),
+      take: x => {
+        const ok = inbox.take(x.id, x.how);
+        if (ok && x.how === 'read') this.tellSeen(inbox.note(x.id), 'read');
+        return { ok };
+      },
+      done: x => {
+        const ok = inbox.done(x.id, x.how);
+        if (ok && seenBy[x.how]) this.tellSeen(inbox.note(x.id), seenBy[x.how]);
+        return { ok };
+      },
       later: x => ({ ok: inbox.later(x.id) }),
       release: () => (inbox.release(), { ok: true }),
       // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
@@ -293,8 +374,9 @@ export class LineHub {
         if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
         if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
         // A reply on an answer card answers the teammate's question itself.
-        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id });
+        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id, chat: c.pid });
         inbox.done(x.id, 'replied');
+        this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };
       },
       'send-draft': async x => {
@@ -303,6 +385,7 @@ export class LineHub {
         if (!inbox.take(x.id, 'send')) return { ok: false, error: 'Another chat already has this draft' };
         await this.answerer.sendDraft(n.question_id, x.text);
         inbox.done(x.id, 'sent');
+        this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };
       },
       'drop-draft': async x => {
@@ -311,6 +394,7 @@ export class LineHub {
         if (!inbox.take(x.id, 'drop')) return { ok: false, error: 'Another chat already has this draft' };
         this.answerer.dropDraft(n.question_id);
         inbox.done(x.id, 'dropped');
+        this.tellSeen(n, 'read');
         return { ok: true, to: name(n) };
       },
     };

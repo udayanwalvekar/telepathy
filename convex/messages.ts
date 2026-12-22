@@ -9,6 +9,7 @@ import type { Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
+import { looksSecret } from './secrets';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
 
@@ -52,6 +53,14 @@ export const send = mutation({
     if (!/^m_[0-9a-f]{24}$/.test(a.mid)) throw refuse('bad-request', 'A message needs an id made by its sender');
     if (!a.text.trim() || a.text.length > MAX_TEXT) throw refuse('bad-request', `A message needs text, up to ${MAX_TEXT} characters`);
     if (Math.abs(Date.now() - a.sentAt) > SKEW_MS) throw refuse('stale', 'A message must be sent when it’s signed');
+    // A message stays on the board, where the team's owner can read it: never a key, a token or a password.
+    const secret = looksSecret(a.text);
+    if (secret)
+      throw refuse(
+        'secret',
+        `Not sent: it looks like it has a secret in it (${secret}). Messages stay on the team’s board, where the owner can read them. Share keys and passwords another way.`,
+        { secret },
+      );
     const to = await person(ctx, a.to);
     // Someone whose first laptop hasn't been approved yet isn't on the team yet.
     if (!to || to.removed || !to.approved) throw refuse('no-person', 'Nobody on the team with that id');
@@ -199,6 +208,59 @@ export const claimAnswer = mutation({
       return { ok: false, why: 'taken' as const };
     await ctx.db.patch('messages', m._id, { claimedBy: device.did, claimedAt: now });
     return { ok: true };
+  },
+});
+
+const how = v.union(v.literal('read'), v.literal('replied'), v.literal('claude'));
+
+/**
+ * Its person dealt with a message in Claude: read it (Read on its card), replied (Reply) or handed it to Claude (Ask
+ * Claude). That's what "seen" means on Telepathy; opening the board marks nothing. The first time only: it stops
+ * counting as new on the board and the sender hears it (receipts). A line the board wrote is marked too, so it stops
+ * counting as new, but tells no one. Only the person it's to, from a laptop.
+ */
+export const seen = mutation({
+  args: { pass: v.string(), id: v.string(), how },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireLaptop(ctx, a.pass);
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.id)).unique();
+    if (!m || m.to !== me.pid) throw refuse('not-found', 'No message to you with that id');
+    if (m.seenAt) return { ok: true, first: false };
+    await ctx.db.patch('messages', m._id, { seenAt: Date.now(), seenHow: a.how });
+    const t = m.thread ? await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', m.thread!)).unique() : null;
+    if (t) {
+      const isA = t.a === me.pid;
+      const n = isA ? t.nA : t.nB;
+      const was = isA ? t.seenA : t.seenB;
+      await ctx.db.patch('threads', t._id, isA ? { seenA: Math.min(n, was + 1) } : { seenB: Math.min(n, was + 1) });
+    }
+    return { ok: true, first: true };
+  },
+});
+
+/**
+ * Live: the sender's receipts. My messages to someone else that their person first dealt with after `since` (a time
+ * on the board's clock), oldest first, 50 at most (`more` says there are others after them). The laptop keeps the time
+ * of the last one it took and asks again from there.
+ */
+export const receipts = query({
+  args: { pass: v.string(), since: v.number() },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error, receipts: [], more: false };
+    const rows = await ctx.db
+      .query('messages')
+      .withIndex('by_from_seenAt', q => q.eq('from', c.person.pid).gt('seenAt', a.since))
+      .take(50);
+    return {
+      status: 'ok' as const,
+      receipts: rows
+        .filter(m => !m.system && m.to !== m.from && m.seenHow && m.seenAt)
+        .map(m => ({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow!, at: m.seenAt! })),
+      // The newest time among them, so the laptop asks from there even when all 50 were left out.
+      last: rows.length ? rows[rows.length - 1].seenAt! : a.since,
+      more: rows.length === 50,
+    };
   },
 });
 

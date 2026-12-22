@@ -6,7 +6,7 @@ import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import { internalMutation, type MutationCtx } from './_generated/server';
-import { getSetting } from './lib';
+import { getSetting, setSetting } from './lib';
 import { DEFAULT_RULES, type Rules } from './rules';
 
 export const sweep = internalMutation({
@@ -28,6 +28,7 @@ export const sweep = internalMutation({
     // still told it was used or ran out, and whom to ask.
     for (const i of await ctx.db.query('invites').withIndex('by_expiresAt', q => q.lt('expiresAt', now - 7 * 86_400_000)).take(500))
       await ctx.db.delete('invites', i._id);
+    await backfillSeen(ctx, now);
     const days = (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.retention_days ?? 90;
     const cut = now - days * 86_400_000;
     // The log keeps what happened for as long as the messages are kept.
@@ -40,6 +41,41 @@ export const sweep = internalMutation({
     }
   },
 });
+
+/**
+ * Once, after "seen" came to mean dealt with in Claude: a conversation's seen count from before held how many of its
+ * person's messages had been opened on the board, the first ones in order. Those messages get a seen time with no "how"
+ * (no receipt, no "read it" line), and each count becomes exactly the number of messages with a seen time, so "new"
+ * never drifts. Counts already raised since by dealing with a message in Claude are taken off first. A few
+ * conversations a sweep, until every one is done.
+ */
+async function backfillSeen(ctx: MutationCtx, now: number) {
+  if (await getSetting<boolean>(ctx, 'seen_backfilled', false)) return;
+  const after = await getSetting<number>(ctx, 'seen_backfill_after', 0);
+  const threads = await ctx.db.query('threads').withIndex('by_creation_time', q => q.gt('_creationTime', after)).take(20);
+  for (const t of threads) {
+    const msgs = await ctx.db.query('messages').withIndex('by_thread_seq', q => q.eq('thread', t.key)).take(5000);
+    const counts: number[] = [];
+    for (const [side, was] of [
+      [t.a, t.seenA],
+      [t.b, t.seenB],
+    ] as const) {
+      const mine = msgs.filter(m => m.to === side).sort((x, y) => (x.nth ?? 0) - (y.nth ?? 0));
+      const marked = mine.filter(m => m.seenAt).length;
+      const opened = Math.max(0, was - marked); // the old count, without what was dealt with since
+      let n = marked;
+      for (const m of mine)
+        if (!m.seenAt && (m.nth ?? 0) <= opened) {
+          await ctx.db.patch('messages', m._id, { seenAt: now });
+          n++;
+        }
+      counts.push(n);
+    }
+    await ctx.db.patch('threads', t._id, { seenA: counts[0], seenB: counts[1] });
+  }
+  if (threads.length < 20) await setSetting(ctx, 'seen_backfilled', true);
+  else await setSetting(ctx, 'seen_backfill_after', threads[threads.length - 1]._creationTime);
+}
 
 /** A message that's gone leaves nothing behind in its conversation: a question nobody answered stops counting as
  * waiting, and a conversation whose last message went (so every message in it went: they go oldest first) goes too,

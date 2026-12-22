@@ -81,6 +81,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(r.json.team, 'Atlas');
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
+    assert.ok(r.json.tell_person.includes('As the team’s owner, you can read every note on the board. Teammates are told so when they join.'), JSON.stringify(r.json.tell_person));
     assert.deepEqual(
       r.json.invites.map(i => i.name),
       ['Kabir', 'Vikram'],
@@ -171,6 +172,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.you, 'Kabir');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
     assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes('Udayan, the team’s owner, can read every note on the board, yours included.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
     assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
     assert.equal(locks.mode, 'send');

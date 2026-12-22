@@ -202,3 +202,17 @@ export const copyVouch = internalMutation({
     return {};
   },
 });
+
+/** Tests play a board from before "seen" meant dealt with in Claude: a conversation's count of what one side opened. */
+export const oldSeen = internalMutation({
+  args: { thread: v.string(), a: v.optional(v.number()), b: v.optional(v.number()) },
+  handler: async (ctx, x) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const t = await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', x.thread)).unique();
+    if (t) await ctx.db.patch('threads', t._id, { ...(x.a !== undefined ? { seenA: x.a } : {}), ...(x.b !== undefined ? { seenB: x.b } : {}) });
+    for (const key of ['seen_backfilled', 'seen_backfill_after']) {
+      const s = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', key)).unique();
+      if (s) await ctx.db.delete('settings', s._id);
+    }
+  },
+});
