@@ -27,7 +27,7 @@
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';
 import { followCodeRed, heardBy, readCodeRed, switchCodeRed } from './code-red.js';
-import { releaseTask, takeTask } from './tasks.js';
+import { releaseTask, sendTaking, takeOrTakeOver } from './tasks.js';
 
 // A chat waiting on the helper falls back to the command after about 6 s, so the helper gives up a little sooner.
 const CHAT_MS = 2500;
@@ -49,7 +49,8 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     seen: (id, how) => c.markSeen(id, how),
     // Tasks: this person's id, and one chat taking a task or giving it back (src/tasks.js).
     meId: c.identity?.pid ?? null,
-    takeTask: (id, how, chat) => takeTask(c, id, how, chat),
+    takeTask: (id, how, chat) => takeOrTakeOver(c, id, how, chat),
+    sendTaking: (to, text, opts) => sendTaking(c, to, text, opts),
     releaseTask: (id, chat) => releaseTask(c, id, chat),
     // Which chat of this laptop's sent a message (its Claude Code process), if one did.
     sentFrom: id => sentFrom(c.dir, id)?.chat ?? null,

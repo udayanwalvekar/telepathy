@@ -14,7 +14,8 @@ import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
-import { taskNews } from '../plugin/hooks/tasks.js';
+import { chatName, sendTaking } from './tasks.js';
+import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
@@ -416,7 +417,17 @@ async function main() {
         }
         if (!orig) fail('No message to reply to.', 'not-found');
         const to = orig.from === me ? orig.to : orig.from;
-        const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: chatAbove() });
+        // The chat it runs in goes with it, so a reply to a task another chat of yours has is refused (one taker), and
+        // one a closed chat had is taken over.
+        const pid = chatAbove();
+        const session = process.env.TELEPATHY_CHAT || chatName(pid);
+        let m;
+        try {
+          m = await sendTaking(c, to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: pid, session });
+        } catch (e) {
+          if (e?.code === 'taken') fail(takeRefusal(e.why ?? 'another-chat'), 'taken');
+          throw e;
+        }
         // A reply is a way of dealing with a message, from here as from a card: its sender hears it (once; a board
         // older than receipts, or one already dealt with, changes nothing).
         if (orig.to === me) await c.markSeen(orig.id, 'replied').catch(() => {});

@@ -1,7 +1,7 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
-/** A task's states (since 0.1.4). Plain words for each: plugin/hooks/core.js taskWords. */
+/** A task's states. Plain words for each: plugin/hooks/tasks.js taskWords. */
 export const taskState = v.union(
   v.literal('waiting'),
   v.literal('running'),
@@ -134,7 +134,7 @@ export default defineSchema({
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),
     seenHow: v.optional(v.union(v.literal('read'), v.literal('replied'), v.literal('claude'))),
-    // A task's record (since 0.1.4; kind 'task' only). It waits until one of its person's chats takes it (Ask Claude, or
+    // A task's record (kind 'task' only; tasks sent before records existed get one from the sweep). It waits until one of its person's chats takes it (Ask Claude, or
     // the command) or they reply, runs while one has it, and ends: done, blocked, failed, cancelled by its sender,
     // unknown (no end heard within a day of being taken) or expired (nobody took it within three days). Every change is
     // one write, here; its sender hears each one.

@@ -23,7 +23,7 @@
 //               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
 //               { type: 'task', id, state, text }: a task this chat sent changed ("Your task to Kabir: done")
 //
-// Tasks (since 0.1.4): Ask Claude on a task first takes it on the board, its one taker across every laptop of the
+// Tasks: Ask Claude on a task first takes it on the board, its one taker across every laptop of the
 // person's ('untake' gives it back if Claude couldn't take it); a reply to it ends it. When the board says a task was
 // taken on another laptop, or has ended, its card leaves this laptop's chats. Its sender's chat hears each change, and an
 // end nobody wrote (nobody took it, or nothing heard) comes to the sender as a card.
@@ -405,7 +405,7 @@ export class LineHub {
       take: async x => {
         const n = inbox.note(x.id);
         if (!inbox.take(x.id, x.how)) return { ok: false, ...(n?.kind === 'task' ? { error: 'Another chat of yours already has this task.' } : {}) };
-        // Ask Claude on a task: the board's one taker decides, across every laptop of theirs. A board older than 0.1.4
+        // Ask Claude on a task: the board's one taker decides, across every laptop of theirs. A board without tasks
         // has no takers: it goes on as before.
         if (x.how === 'ask' && n?.kind === 'task' && n.verified === true && this.backend.takeTask) {
           let r;
@@ -465,7 +465,8 @@ export class LineHub {
         // A reply to a task is its result: it ends the task, or is refused if another laptop or chat has it (this chat
         // lets go of the card) or it has ended (the card goes).
         try {
-          await this.backend.send(n.from, text, { kind: n.kind === 'task' ? 'result' : 'note', replyTo: n.question_id ?? n.id, chat: c.pid, session: c.session });
+          const opts = { kind: n.kind === 'task' ? 'result' : 'note', replyTo: n.question_id ?? n.id, chat: c.pid, session: c.session };
+          await (n.kind === 'task' && this.backend.sendTaking ? this.backend.sendTaking(n.from, text, opts) : this.backend.send(n.from, text, opts));
         } catch (e) {
           if (n.kind === 'task' && e?.code === 'taken') inbox.let(x.id);
           if (n.kind === 'task' && e?.code === 'ended') inbox.close(x.id, 'task-ended');

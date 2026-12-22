@@ -224,11 +224,61 @@ describe('every change is told, and every task ends', () => {
     assert.equal((await taskOf(m.id)).state, 'done');
   });
 
-  it('a task from before 0.1.4 gets a record at the next sweep, so it can end too', async () => {
+  it('a task from before tasks had records gets one at the next sweep, so it can end too', async () => {
     const m = await give('An old task');
     await admin().mutation(anyApi.devtools.untask, { mid: m.id });
     await sweep();
     assert.equal((await taskOf(m.id)).state, 'waiting');
+  });
+});
+
+describe('one taker holds up when chats close, and nothing is lost', () => {
+  // A process that has already ended: its number stands for a chat that was closed or restarted.
+  const gone = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  const open = `chat-${process.pid}`;
+  const closed = `chat-${gone}`;
+
+  it('the board names the chat that has a task to its own laptop, and takes it over only for a chat that’s gone', async () => {
+    const m = await give('Tidy the release checklist');
+    assert.equal((await tasks.takeTask(kabir, m.id, 'claude', open)).ok, true);
+    const r = await tasks.takeTask(kabir, m.id, 'claude', 'chat-other');
+    assert.deepEqual([r.ok, r.why, r.holder], [false, 'another-chat', open]);
+    assert.equal((await tasks.takeOrTakeOver(kabir, m.id, 'claude', 'chat-other')).ok, false, 'that chat is still open');
+    const n = await give('Tidy the release checklist again');
+    assert.equal((await tasks.takeTask(kabir, n.id, 'claude', closed)).ok, true);
+    assert.equal((await tasks.takeOrTakeOver(kabir, n.id, 'claude', 'chat-new')).ok, true, 'a closed chat’s task is taken over');
+    const other = await tasks.takeTask(kabir2, n.id, 'claude', closed, true);
+    assert.deepEqual([other.ok, other.why], [false, 'other-laptop'], 'another laptop never takes over');
+  });
+
+  it('a reply from the command goes with its chat: refused while another open chat has the task, taken over from a closed one', async () => {
+    const m = await give('Rotate the staging certificate');
+    assert.equal((await tasks.takeTask(kabir, m.id, 'claude', open)).ok, true);
+    const r = cli(kabir.dir, ['reply', m.id, 'Rotated it'], 'chat-elsewhere');
+    assert.deepEqual([r.code, r.json.code, r.json.message], [1, 'taken', 'Another chat of yours already has this task.']);
+    assert.equal((await taskOf(m.id)).state, 'running');
+    const n = await give('Rotate the production certificate');
+    assert.equal((await tasks.takeTask(kabir, n.id, 'claude', closed)).ok, true);
+    const ok = cli(kabir.dir, ['task', 'done', n.id, 'Rotated it'], 'chat-elsewhere');
+    assert.equal(ok.code, 0, ok.stderr + JSON.stringify(ok.json));
+    assert.equal((await taskOf(n.id)).state, 'done');
+  });
+
+  it('tasks that end in one sweep each get their own time, so a sender’s live read never skips one', async () => {
+    const ids = [];
+    for (let i = 0; i < 3; i++) ids.push((await give(`Old task ${i}`)).id);
+    for (const id of ids) await admin().mutation(anyApi.devtools.ageTask, { mid: id, ms: 3 * 86_400_000 + 1000 });
+    await sweep();
+    const times = [];
+    for (const id of ids) times.push((await taskOf(id)).at);
+    assert.equal(new Set(times).size, 3, JSON.stringify(times));
+  });
+
+  it('a guest can’t send anything, a task to themselves included', async () => {
+    const gita = await team.add('Gita', { role: 'guest' });
+    all.push(gita);
+    await gita.people();
+    await assert.rejects(gita.send('me', 'Note to self', { kind: 'task' }), e => e.code === 'rules' && /Guests can read but never send/.test(e.message));
   });
 });
 

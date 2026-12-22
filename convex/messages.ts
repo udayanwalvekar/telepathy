@@ -10,7 +10,7 @@ import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, threadKey, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
-import { endByReply, newTask, tasksFromRefusal } from './tasks';
+import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
 
@@ -48,10 +48,12 @@ export const send = mutation({
     replyTo: v.optional(v.string()),
     sentAt: v.number(),
     sig: v.string(),
-    // A reply to a task its person got (since 0.1.4): the chat it's sent from, and how the task ended (else the reply
+    // A reply to a task its person got: the chat it's sent from, and how the task ended (else the reply
     // itself ends it, as answered). See tasks.ts.
     chat: v.optional(v.string()),
     ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
+    // This laptop checked that the chat of its own that has the task is gone: it takes it over (tasks.ts take).
+    takeOver: v.optional(v.boolean()),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -75,7 +77,7 @@ export const send = mutation({
     const rules = await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES);
     // A task to yourself, and its result, always go (background work for your own laptop); other people's lists of who
     // may give them tasks are theirs to keep.
-    const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result');
+    const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result') && me.role !== 'guest';
     const why = self ? null : (refusal(rules, me, to, a.kind) ?? (a.kind === 'task' ? tasksFromRefusal(me, to) : null));
     // PERMISSIONS HOOK (lanes/contracts/permissions.md): for a task, the permissions lane adds its own check here,
     // after the team's rules and the person's tasksFrom list: const no = await mayTask(ctx, me, to).
@@ -106,7 +108,8 @@ export const send = mutation({
     // A reply from a task's person ends the task in this same write (or is refused: another laptop or chat has it).
     const endsTask = parent?.kind === 'task' && parent.to === me.pid;
     if (a.ends && !endsTask) throw refuse('bad-request', 'Only a reply to a task you got can say how it ended');
-    if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid });
+    checkChat(a.chat);
+    if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
     const row = {
       mid: a.mid,
       from: me.pid,

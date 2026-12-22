@@ -29,16 +29,20 @@ function writePrivate(f, data) {
 }
 
 export class TelepathyError extends Error {
-  constructor(code, message, { retryAfter } = {}) {
+  constructor(code, message, { retryAfter, why, holder, state } = {}) {
     super(message);
     this.code = code;
     if (retryAfter) this.retryAfter = retryAfter;
+    // A task's refusal (convex/tasks.ts): why, which chat of this laptop's has it, and the state it's in.
+    if (why) this.why = why;
+    if (holder) this.holder = holder;
+    if (state) this.state = state;
   }
 }
 /** Convex's errors carry {code, message} from the team's functions (and how long to wait, for "slow down"). */
 const wrap = e => {
   const d = e?.data;
-  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter });
+  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter, why: d.why, holder: d.holder, state: d.state });
   return new TelepathyError('error', e?.message ?? String(e));
 };
 
@@ -588,14 +592,14 @@ export class Client {
   /**
    * Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. A reply to
    * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
-   * blocked or failed); a board older than 0.1.4 keeps neither, and the words still go.
+   * blocked or failed); a board without tasks keeps neither, and the words still go.
    */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null } = {}) {
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = false } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
     const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
-    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}) } : {};
+    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: true } : {}) } : {};
     let out;
     try {
       out = await this.call('mutation', api.messages.send, { ...args, ...task });
@@ -704,7 +708,7 @@ export class Client {
     let unsubscribe = null;
     // Live reads that follow this person's own records from where this laptop left off: receipts for what they sent
     // (onReceipt({ id, to, kind, how, at })), and changes to their tasks (onTask({ id, from, to, here, state, at, how, why,
-    // result }), since 0.1.4). A board older than these has neither: nothing comes, nothing breaks.
+    // result }). A board without these has neither: nothing comes, nothing breaks.
     const follows = [
       onReceipt && follower(this, api.messages.receipts, 'receipts', 'receipts', r => r.id, onReceipt, () => stopped),
       onTask && follower(this, api.tasks.updates, 'tasks', 'tasks', t => `${t.id}:${t.state}:${t.at}`, onTask, () => stopped),

@@ -227,7 +227,7 @@ export const ageTask = internalMutation({
   },
 });
 
-/** Tests make a task look like one sent before 0.1.4 (no record), to prove the sweep gives it one. */
+/** Tests make a task look like one sent before tasks had records, to prove the sweep gives it one. */
 export const untask = internalMutation({
   args: { mid: v.string() },
   handler: async (ctx, a) => {

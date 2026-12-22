@@ -3,7 +3,7 @@
 // is read with `telepathy read <who> --text`.
 import { takeRefusal, taskWords } from '../plugin/hooks/tasks.js';
 import { chatAbove } from './grants.js';
-import { cancelTask, chatName, listTasks, setTasksFrom, takeTask } from './tasks.js';
+import { cancelTask, chatName, listTasks, sendTaking, setTasksFrom, takeOrTakeOver } from './tasks.js';
 
 const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 const ID = /^m_[0-9a-f]{24}$/;
@@ -101,7 +101,8 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   if (verb === 'cancel') {
     if (m.from !== me) fail('Only whoever gave a task can call it off.', 'forbidden');
     const r = await cancelTask(c, id);
-    return r.ok ? out({ ok: true, state: 'cancelled' }, `Called off. ${t.to_name.split(' ')[0]} no longer sees it as waiting for them.`) : fail(`It had already ended: ${t.words}.`, 'ended');
+    // Words from the board's answer, not from before the call: in a race it may have ended a moment ago.
+    return r.ok ? out({ ok: true, state: 'cancelled' }, `Called off. ${t.to_name.split(' ')[0]} no longer sees it as waiting for them.`) : fail(`It had already ended: ${taskWords({ state: r.state }, { who: t.to_name.split(' ')[0], clock: when })}.`, 'ended');
   }
 
   if (m.to !== me) fail('Only the person a task went to can take it or say how it ended.', 'forbidden');
@@ -109,21 +110,21 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   // The chat this runs in, as the laptop's helper names it (TELEPATHY_CHAT, as for the helper, where it's set).
   const session = process.env.TELEPATHY_CHAT || chatName(pid);
   if (verb === 'take') {
-    const r = await takeTask(c, id, 'command', session);
-    return r.ok ? out({ ok: true, state: 'running' }, 'Taken, in this chat. Its sender sees your agent took it.') : fail(takeRefusal(r.why, r.state), r.why);
+    const r = await takeOrTakeOver(c, id, 'command', session);
+    return r.ok ? out({ ok: true, state: 'running' }, 'Taken, in this chat. Its sender sees you took it.') : fail(takeRefusal(r.why, r.state), r.why);
   }
   // done, blocked, failed: a result to its sender, and the task's end, in one write on the board.
   const words = pos.slice(2).join(' ').trim();
   if (verb !== 'done' && !words) fail(`Say why: telepathy task ${verb} ${id} <why>`, 'bad-request');
   const text = words || 'Done.';
   try {
-    const r = await c.send(m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb });
+    const r = await sendTaking(c, m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb });
     const who = name(m.from).split(' ')[0];
-    if (r.task_recorded === false) return out({ ok: true, id: r.id, recorded: false }, `Sent to ${who}. (Your team's board is older than 0.1.4, so it doesn't keep how tasks end.)`);
+    if (r.task_recorded === false) return out({ ok: true, id: r.id, recorded: false }, `Sent to ${who}. Your team's board doesn't keep tasks yet, so it can't record how this one ended: its owner updates it with telepathy setup.`);
     return out({ ok: true, id: r.id, state: verb }, `${verb === 'done' ? 'Done' : verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${who} hears it, with your words.`);
   } catch (e) {
     if (e?.code === 'taken') fail(takeRefusal(e.why ?? (/other laptop/i.test(e.message) ? 'other-laptop' : 'another-chat')), 'taken');
-    if (e?.code === 'ended') fail(`This task has ended already: ${t.words}.`, 'ended');
+    if (e?.code === 'ended') fail(takeRefusal('ended', e.state), 'ended');
     throw e;
   }
 }

@@ -2,7 +2,7 @@
 // what the board's record says (convex/tasks.ts): never "done" for a task nobody said was done. No imports.
 //
 //   waiting    Not started yet
-//   running    Kabir handed it to Claude 10:42 · Kabir's agent took it 10:42
+//   running    Kabir handed it to Claude 10:42 · Kabir took it 10:42
 //   done       Kabir replied 10:42 (a reply ended it) · Done 10:42
 //   blocked    Blocked 10:42 (their result says why)
 //   failed     Didn't finish 10:42 (their result says why)
@@ -25,7 +25,7 @@ export function taskWords(t, { who = 'They', clock = ms => new Date(ms).toISOStr
     case 'waiting':
       return 'Not started yet';
     case 'running':
-      return t.how === 'command' ? `${who === 'You' ? 'Your' : `${who}’s`} agent took it${at}` : `${who} handed it to Claude${at}`;
+      return t.how === 'command' ? `${who} took it${at}` : `${who} handed it to Claude${at}`;
     case 'done':
       return t.how === 'reply' ? `${who} replied${at}` : `Done${at}`;
     case 'blocked':
@@ -48,7 +48,7 @@ export function taskNews(t, toName = 'They') {
   const who = String(toName ?? 'They').trim().split(/\s+/)[0] || 'They';
   switch (t?.state) {
     case 'running':
-      return t.how === 'command' ? `${who}’s agent took your task` : `${who} handed your task to Claude`;
+      return t.how === 'command' ? `${who} took your task` : `${who} handed your task to Claude`;
     case 'done':
       return t.how === 'reply' ? `${who} replied to your task` : `Your task to ${who}: done`;
     case 'blocked':

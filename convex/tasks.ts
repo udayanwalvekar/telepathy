@@ -1,4 +1,4 @@
-// Tasks as records (since 0.1.4). A task is a message of kind 'task' that carries its own state on the board, and every
+// Tasks as records. A task is a message of kind 'task' that carries its own state on the board, and every
 // change of state is one write here, in the same transaction as whatever caused it:
 //
 //   waiting     sent; nobody has it yet                         (send)
@@ -31,7 +31,7 @@ type Message = Doc<'messages'>;
 type Person = Doc<'people'>;
 type Device = Doc<'devices'>;
 
-/** A task's state as the board keeps it. Tasks sent before 0.1.4 have none: waiting until answered, then replied. */
+/** A task's state as the board keeps it. Tasks sent before records existed have none: waiting until answered, then replied. */
 export const stateOf = (m: Message) => m.taskState ?? (m.open ? 'waiting' : 'done');
 
 /** A task's record as laptops and the board page see it. The laptop and chat that have it are never in it. */
@@ -79,7 +79,7 @@ async function closeAsk(ctx: MutationCtx, m: Message) {
 export async function endByReply(
   ctx: MutationCtx,
   task: Message,
-  a: { device: Device; chat?: string; ends?: 'done' | 'blocked' | 'failed'; mid: string },
+  a: { device: Device; chat?: string; ends?: 'done' | 'blocked' | 'failed'; mid: string; takeOver?: boolean },
 ) {
   const state = stateOf(task);
   if (SETTLED.includes(state)) {
@@ -88,8 +88,9 @@ export async function endByReply(
   }
   if (state === 'running' && task.taskBy && task.taskBy !== a.device.did)
     throw refuse('taken', 'Your other laptop already has this task', { why: 'other-laptop' });
-  if (state === 'running' && a.chat && task.taskChat && task.taskChat !== a.chat)
-    throw refuse('taken', 'Another chat of yours already has this task', { why: 'another-chat' });
+  // Another chat on this same laptop: refused, naming it to this laptop, unless the laptop says that chat is gone.
+  if (state === 'running' && a.chat && task.taskChat && task.taskChat !== a.chat && !a.takeOver)
+    throw refuse('taken', 'Another chat of yours already has this task', { why: 'another-chat', holder: task.taskChat });
   const how = a.ends ? (state === 'running' ? task.taskHow : undefined) ?? ('command' as const) : ('reply' as const);
   await ctx.db.patch('messages', task._id, {
     taskState: a.ends ?? 'done',
@@ -109,20 +110,31 @@ async function myTask(ctx: QueryCtx, id: string, pid: string, side: 'to' | 'from
 }
 
 const chatArg = v.optional(v.string());
+/** A chat's name on the board is the laptop's own short word for it ("chat-<its Claude Code process>"). */
+export function checkChat(chat?: string) {
+  if (chat !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(chat)) throw refuse('bad-request', 'A chat’s name is up to 64 letters, digits, - or _');
+}
 
 /**
  * One chat takes a task (Ask Claude, or `telepathy task take`), before it reaches Claude: the board's one taker. The
  * same chat asking again keeps it. Another laptop or chat of theirs, or an end, and it's refused with why.
  */
 export const take = mutation({
-  args: { pass: v.string(), id: v.string(), how: v.union(v.literal('claude'), v.literal('command')), chat: chatArg },
+  // takeOver: this laptop checked that the chat of its own that has the task is gone (closed, or restarted as a new
+  // process), so it takes it over. Another laptop's hold is never taken over.
+  args: { pass: v.string(), id: v.string(), how: v.union(v.literal('claude'), v.literal('command')), chat: chatArg, takeOver: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
     const { person: me, device } = await requireLaptop(ctx, a.pass);
+    checkChat(a.chat);
     const m = await myTask(ctx, a.id, me.pid, 'to');
     const state = stateOf(m);
     if (state === 'running') {
       if (m.taskBy === device.did && (m.taskChat ?? null) === (a.chat ?? null)) return { ok: true as const, state };
-      return { ok: false as const, why: m.taskBy === device.did ? 'another-chat' : 'other-laptop', state };
+      if (m.taskBy !== device.did) return { ok: false as const, why: 'other-laptop', state };
+      // The same laptop: which chat has it is said only to this laptop, so it can tell whether that chat is still open.
+      if (!a.takeOver) return { ok: false as const, why: 'another-chat', state, holder: m.taskChat ?? null };
+      await ctx.db.patch('messages', m._id, { taskHow: a.how, taskAt: Date.now(), taskChat: a.chat });
+      return { ok: true as const, state };
     }
     if (state !== 'waiting') return { ok: false as const, why: 'ended', state };
     await ctx.db.patch('messages', m._id, { taskState: 'running', taskHow: a.how, taskAt: Date.now(), taskBy: device.did, taskChat: a.chat });
@@ -135,6 +147,7 @@ export const release = mutation({
   args: { pass: v.string(), id: v.string(), chat: chatArg },
   handler: async (ctx, a) => {
     const { person: me, device } = await requireLaptop(ctx, a.pass);
+    checkChat(a.chat);
     const m = await myTask(ctx, a.id, me.pid, 'to');
     if (stateOf(m) !== 'running' || m.taskBy !== device.did || (m.taskChat ?? null) !== (a.chat ?? null)) return { ok: false };
     await ctx.db.patch('messages', m._id, { taskState: 'waiting', taskAt: Date.now(), taskBy: undefined, taskChat: undefined, taskHow: undefined });
@@ -185,11 +198,16 @@ export const list = query({
       if (a.with) rows = rows.filter(m => m.from === a.with || m.to === a.with);
     } else {
       const me = c.person.pid;
-      const sent = await ctx.db.query('messages').withIndex('by_from_kind', q => q.eq('from', me).eq('kind', 'task')).order('desc').take(n);
-      const got = await ctx.db.query('messages').withIndex('by_to_kind', q => q.eq('to', me).eq('kind', 'task')).order('desc').take(n);
+      const w = a.with;
+      // With one person: their conversation's own messages, so an older task to them isn't hidden behind newer ones.
+      const sent = w
+        ? (await ctx.db.query('messages').withIndex('by_pair', q => q.eq('from', me).eq('to', w)).order('desc').take(n * 4)).filter(m => m.kind === 'task')
+        : await ctx.db.query('messages').withIndex('by_from_kind', q => q.eq('from', me).eq('kind', 'task')).order('desc').take(n);
+      const got = w
+        ? (await ctx.db.query('messages').withIndex('by_pair', q => q.eq('from', w).eq('to', me)).order('desc').take(n * 4)).filter(m => m.kind === 'task')
+        : await ctx.db.query('messages').withIndex('by_to_kind', q => q.eq('to', me).eq('kind', 'task')).order('desc').take(n);
       const seen = new Set<string>();
       rows = [...sent, ...got].filter(m => (seen.has(m.mid) ? false : (seen.add(m.mid), true)));
-      if (a.with) rows = rows.filter(m => (m.from === me ? m.to : m.from) === a.with);
     }
     rows.sort((x, y) => y.sentAt - x.sentAt);
     return { status: 'ok' as const, tasks: rows.slice(0, n).map(row) };
@@ -219,7 +237,9 @@ export const updates = query({
     return {
       status: 'ok' as const,
       tasks: kept.map(m => ({ id: m.mid, from: m.from, to: m.to, here: m.taskBy === c.device.did, ...taskView(m)! })),
-      last: kept.length ? (kept[kept.length - 1].taskAt ?? a.since) : a.since,
+      // When a list was full, the next read starts just before its last time, so a change at that same moment isn't
+      // skipped (the laptop drops what it already had).
+      last: full.length ? Math.max(a.since, upTo - 1) : kept.length ? (kept[kept.length - 1].taskAt ?? a.since) : a.since,
       more: full.length > 0,
     };
   },
@@ -247,17 +267,19 @@ export const setTasksFrom = mutation({
 /** The sweep's part (crons.ts): tasks nobody took expire, and tasks taken with no end heard become unknown. Each
  * change is its own small write, and its sender hears it like any other. */
 export async function settleTasks(ctx: MutationCtx, now: number) {
+  // Each row gets its own time (now, now + 1, ...), so a sender's live read never has two changes at one moment.
+  let at = now;
   for (const m of await ctx.db
     .query('messages')
     .withIndex('by_taskState', q => q.eq('taskState', 'waiting').lt('taskAt', now - TASK_WAIT_MS))
     .take(200))
-    await ctx.db.patch('messages', m._id, { taskState: 'expired', taskWhy: 'nobody-took-it', taskAt: now, ...(await closeAsk(ctx, m)) });
+    await ctx.db.patch('messages', m._id, { taskState: 'expired', taskWhy: 'nobody-took-it', taskAt: at++, ...(await closeAsk(ctx, m)) });
   for (const m of await ctx.db
     .query('messages')
     .withIndex('by_taskState', q => q.eq('taskState', 'running').lt('taskAt', now - TASK_RUN_MS))
     .take(200))
-    await ctx.db.patch('messages', m._id, { taskState: 'unknown', taskWhy: 'no-end-heard', taskAt: now, ...(await closeAsk(ctx, m)) });
-  // Tasks sent before 0.1.4 get a record too, so they reach an end like any other: waiting from now, or answered. Once
+    await ctx.db.patch('messages', m._id, { taskState: 'unknown', taskWhy: 'no-end-heard', taskAt: at++, ...(await closeAsk(ctx, m)) });
+  // Tasks sent before records existed get one too, so they reach an end like any other: waiting from now, or answered. Once
   // none is left, this is never looked at again (it would read every task each time).
   if (!(await getSetting<boolean>(ctx, 'tasks_recorded', false))) {
     const old = await ctx.db
@@ -266,7 +288,7 @@ export async function settleTasks(ctx: MutationCtx, now: number) {
       .filter(q => q.eq(q.field('taskState'), undefined))
       .take(100);
     for (const m of old)
-      await ctx.db.patch('messages', m._id, m.open ? { taskState: 'waiting', taskAt: now } : { taskState: 'done', taskHow: 'reply', taskAt: m.answeredAt ?? m.sentAt, taskResult: m.answeredBy });
+      await ctx.db.patch('messages', m._id, m.open ? { taskState: 'waiting', taskAt: at++ } : { taskState: 'done', taskHow: 'reply', taskAt: m.answeredAt ?? m.sentAt, taskResult: m.answeredBy });
     if (old.length < 100) await setSetting(ctx, 'tasks_recorded', true);
   }
 }
