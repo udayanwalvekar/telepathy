@@ -99,7 +99,7 @@ async function stopHelper(p) {
     } catch {}
 }
 /** Everything an update that's refused must leave exactly as it was: every file's place, mode and bytes. */
-function fingerprint(p) {
+function fingerprint(p, parts = ['app', 'bin', 'identity.json', 'locks.json']) {
   const h = createHash('sha256');
   const walk = f => {
     const st = fs.lstatSync(f);
@@ -108,7 +108,7 @@ function fingerprint(p) {
     else if (st.isDirectory()) for (const n of fs.readdirSync(f).sort()) walk(path.join(f, n));
     else h.update(fs.readFileSync(f));
   };
-  for (const n of ['app', 'bin', 'identity.json', 'locks.json']) walk(path.join(p.tp, n));
+  for (const n of parts) walk(path.join(p.tp, n));
   return h.digest('hex');
 }
 function ownFiles(p) {
@@ -385,13 +385,9 @@ describe('a release that doesn’t work here', () => {
     assert.deepEqual(await hello(p, ['updated']), []);
   });
 
-  const fingerprintApp = p => {
-    ownFiles(p);
-    const h = fingerprint(p);
-    fs.rmSync(path.join(p.tp, 'identity.json')); // these laptops haven't joined a team: their helpers stay offline
-    fs.rmSync(path.join(p.tp, 'locks.json'));
-    return h;
-  };
+  // These laptops haven't joined a team, and a helper may be running: no key goes in their folder, even for a moment, or
+  // the helper sees it at its next look and stops ("this laptop joined a team").
+  const fingerprintApp = p => fingerprint(p, ['app', 'bin']);
 });
 
 describe('an update that’s stopped halfway', () => {
