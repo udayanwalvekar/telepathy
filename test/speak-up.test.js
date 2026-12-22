@@ -332,6 +332,7 @@ describe('who a change touches', () => {
     assert.match(said, /src\/checkout\/pay\.ts/);
     assert.match(said, /not from a teammate/);
     assert.match(said, /tell your person in one line/);
+    assert.match(said, /unless their own rules say to ask/); // a rule of theirs is never talked around
     assert.equal(words.nudgeWords([]), null);
   });
 });

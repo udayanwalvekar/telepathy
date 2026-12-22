@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#65a66a84cb45cb92ba6334965d830b93e187b8f1 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -124,6 +124,8 @@ their board.
   (`~/.local/bin` or `~/bin` when one of them is on it). If none of your folders is on your PATH, setup adds one line
   to your shell's profile (`~/.zshrc`, `~/.bash_profile` or fish's `config.fish`), marked `# Telepathy`, and says so
   before it does. Nothing is installed outside your home folder and nothing needs a password.
+- Updates: the copy before the last update is kept in `~/.telepathy/app.previous`, and what the last check found is in
+  `~/.telepathy/update.json`. A file called `~/.telepathy/updates-off` means the person turned updates off.
 - The Claude Code add-on (a marketplace called `telepathy`) and the Telepathy skills for Codex
   (`~/.codex/skills/telepathy*`): if you already have a marketplace or a skill of that name that Telepathy didn't make,
   it's left as it is and setup says so.
@@ -204,3 +206,38 @@ npx -y -- /path/to/telepathy setup --team-source github:udayanwalvekar/telepathy
 The invite page tells teammates what to install: what setup ran from, when that's the official package or repo, or
 what `--team-source` says (only `@udayanwalvekar/telepathy@<version>` or `github:udayanwalvekar/telepathy#<full
 commit>`; never a folder, which teammates don't have). Run from a copy on your laptop, setup asks for it.
+
+## Staying up to date
+
+Telepathy updates itself. About once a day, while Claude Code is open, a laptop asks GitHub for the newest release:
+
+- It's taken only if it's signed with the maker's key, which works only with Touch ID on their own Mac, if the
+  download is exactly what was signed, and if it's newer than what's there. Otherwise nothing changes. The first install
+  isn't checked this way: that's the exact version in the line you ran.
+- The new copy is built beside the old one and has to start before it's used. It goes in only while no answer is being
+  written. If it then can't start, or keeps stopping in its first minutes, the old copy goes back.
+- The Claude Code add-on and the Codex skills move with it, unless the person removed or changed them. Chats that are
+  open pick up the add-on's part when they're next opened.
+- On the owner's laptop the team's board moves too. Until that laptop updates, the board stays as it is, and laptops
+  that are ahead of it keep working.
+- It never touches the laptop's key, its locks, or the Node it runs on. When a new version needs a newer Node, it says
+  so: install that Node, then run your setup or join line again.
+
+`telepathy update` does it now. `telepathy updates` says where things stand, and `telepathy updates off` or `on` is the
+switch. A copy installed from a folder doesn't update itself.
+
+Setup and join never put an older version over a newer one, on the laptop or on the team's board: they stop, change
+nothing, and say what to run instead. To go back on purpose, add `--allow-older` to the older version's line. (A version
+from before Telepathy could update itself doesn't know that flag: `telepathy setup --source <it> --allow-older` puts it
+on the laptop, `join` on a teammate's, and leaves the board.) What came after that version then stops working, for the
+whole team when the board goes back too. A board that can't say which version it runs is left as it is.
+
+**A laptop set up before Telepathy could update itself needs one line, once.** `telepathy updates` isn't a command there
+yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
+
+```
+npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a update
+```
+
+The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops
+keep the version they have, and each one runs this line once more, with the commit that holds the new key.
