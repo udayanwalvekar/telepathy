@@ -16,7 +16,7 @@ import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import * as install from '../src/setup/install.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
 import { waitFor } from './convex-helpers.js';
-import { ROOT, person } from './sandbox.js';
+import { ROOT, joinAllowing, person } from './sandbox.js';
 
 // Taken from the module object, so each test here can run (and fail) on its own against an older copy.
 const { PKG, sourceSpec } = install;
@@ -206,7 +206,7 @@ describe('the stranger’s install, on a fresh board', { skip }, () => {
     assert.ok(!fs.existsSync(path.join(kabir.tp, 'identity.json')), 'no key made, nothing joined');
     const people = await owner.installed(['people', '--json']);
     assert.deepEqual(people.json.people.map(p => p.name), ['Meera']);
-    const ok = await kabir.run(['join', lines.Kabir, '--json', '--folders', '~/Projects/checkout', '--answers', 'send', '--source', ROOT]);
+    const ok = await joinAllowing(kabir.run.bind(kabir), ['join', lines.Kabir, '--json', '--folders', '~/Projects/checkout', '--answers', 'send', '--source', ROOT]);
     assert.equal(ok.json?.status, 'done', ok.stdout + ok.stderr);
     assert.equal(ok.json.answers, 'send');
   });

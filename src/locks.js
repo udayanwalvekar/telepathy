@@ -9,6 +9,8 @@
 //   ask          { everyone: true } or { people: [ids], groups: [names] }: who may ask
 //   model        the Claude model the answerer uses
 //   claude       the command that starts Claude for the answerer, e.g. ["ccd"]; default ["claude"]
+//   auto         in "approve", what goes by itself all the same: [{ kind: "answer" or "task", from: id, folders?, at }]
+//                (src/auto.js); a file without it has none
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,9 +75,19 @@ export const DEFAULT_LOCKS = Object.freeze({
   ask: { everyone: true },
   model: 'sonnet',
   claude: null,
+  auto: [],
 });
 
 export const locksFile = home => path.join(home, 'locks.json');
+
+/** Whether this is a rule for one teammate and one kind of thing (src/auto.js). */
+export const isRule = r =>
+  !!r &&
+  typeof r === 'object' &&
+  ['answer', 'task'].includes(r.kind) &&
+  typeof r.from === 'string' &&
+  /^p_[A-Za-z0-9_-]{1,64}$/.test(r.from) &&
+  (r.folders === undefined || (Array.isArray(r.folders) && r.folders.every(f => typeof f === 'string' && path.isAbsolute(f))));
 
 /** Checks a locks document; returns why it's wrong, or null. */
 export function checkLocks(l) {
@@ -88,6 +100,7 @@ export function checkLocks(l) {
   if (!a.everyone && !(Array.isArray(a.people) && Array.isArray(a.groups))) return '"ask" is { everyone: true } or { people: [...], groups: [...] }';
   if (typeof l.model !== 'string' || !/^[A-Za-z0-9._[\]-]{1,80}$/.test(l.model)) return '"model" must be a model name';
   if (l.claude !== null && !(Array.isArray(l.claude) && l.claude.length && l.claude.every(w => typeof w === 'string'))) return '"claude" is a command as a list of words, or null';
+  if (l.auto !== undefined && !(Array.isArray(l.auto) && l.auto.every(isRule))) return '"auto" is a list of rules: { kind: "answer" or "task", from, folders }';
   return null;
 }
 
@@ -154,6 +167,12 @@ export function mayAsk(locks, person) {
   return (a.people ?? []).includes(person.id) || (!!person.group && (a.groups ?? []).includes(person.group));
 }
 
+/** A rule in plain words: "answers to Kabir from launch-notes". */
+const ruleWords = (r, who) =>
+  r.kind === 'task'
+    ? `tasks from ${who}, while Code Red is on`
+    : `answers to ${who} ${r.folders?.length ? `from ${r.folders.map(f => path.basename(f)).join(', ')}` : 'that use no files'}`;
+
 /** Your locks in plain words, for `telepathy locks` and the add-on. */
 export function describeLocks(l, names = {}) {
   const who = l.ask.everyone
@@ -164,6 +183,7 @@ export function describeLocks(l, names = {}) {
     `It never opens password and key files, .env files, SSH, cloud logins, browser profiles or keychains${l.never_read.length ? `, nor: ${l.never_read.join(', ')}` : ''}.`,
     `Who may ask: ${who}.`,
     l.mode === 'send' ? 'Answers go by themselves; you see each one after it’s sent.' : 'Answers wait as drafts for your Send.',
+    ...(l.auto?.length ? [`${l.mode === 'send' ? 'If you choose to approve them first, these still go' : 'These go'} by themselves: ${l.auto.map(r => ruleWords(r, names[r.from] ?? r.from)).join('; ')}.`] : []),
     `Model: ${l.model}${l.claude ? ` · started with: ${l.claude.join(' ')}` : ''}`,
   ].join('\n');
 }

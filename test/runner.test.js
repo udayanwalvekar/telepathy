@@ -459,6 +459,19 @@ describe('what goes back', () => {
     assert.deepEqual([b.told.ended[0].gone, b.record(t.id).state], [true, 'stopped']);
   });
 
+  it('the board refusing the result because its person or the team turned tasks off since: the card says which', async () => {
+    for (const [why, words] of [['not-agreed', /you turned tasks that run by themselves off/], ['team-off', /your team turned tasks that run by themselves off/]]) {
+      const b = laptop();
+      b.backend.send = async () => Promise.reject(Object.assign(new Error('stopped'), { code: 'stopped', why }));
+      b.red();
+      const t = b.task();
+      b.r.offer(t);
+      await until(() => b.record(t.id)?.ended_at && b.cards.length);
+      assert.deepEqual([b.record(t.id).state, b.record(t.id).why], ['stopped', why]);
+      assert.match(b.cards[0].note, words);
+    }
+  });
+
   it('a refusal that isn’t an off doesn’t say Code Red went off; one after the sender called it off leaves no card', async () => {
     const refusing = async e => {
       const b = laptop();

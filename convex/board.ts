@@ -16,12 +16,12 @@ import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from './_generated/server';
 import { slowDown } from './limits';
 import { taskView } from './tasks';
+import { mayRead, reader, seesReceipts } from './consent';
 import {
   LINK_MS,
   SKEW_MS,
   boardText,
   callerByPass,
-  canRead,
   cleanText,
   device,
   endPasses,
@@ -206,7 +206,7 @@ const threadView = (t: Thread, me: string) => {
 
 // The sender's laptop and proof ride along, so a laptop reading history checks each message itself (the board page
 // in a browser is served by this project, so it doesn't).
-const messageView = (m: Message) => ({
+const messageView = (m: Message, tellsSeen = true) => ({
   id: m.mid,
   thread: m.thread ?? null,
   seq: m.seq ?? 0,
@@ -225,15 +225,26 @@ const messageView = (m: Message) => ({
   answered_by: m.answeredBy ?? null,
   trace: m.trace ?? null,
   // When its person first dealt with it in Claude, and how (read, replied, claude): the board's one meaning of seen.
-  seen_at: m.seenAt ?? null,
-  seen_how: m.seenHow ?? null,
+  // Left out for everyone else when that person doesn't allow read receipts (messageViews).
+  seen_at: tellsSeen ? (m.seenAt ?? null) : null,
+  seen_how: tellsSeen ? (m.seenHow ?? null) : null,
   // A task's record (tasks.ts): its state in the board's own words, never the laptop or chat that has it.
   ...(m.kind === 'task' ? { task: taskView(m) } : {}),
   // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
   ...(m.system ? { system: m.system } : {}),
 });
 
-/** My conversations (or, for the owner, everyone's), newest first, within a window of lastAt. */
+/** Messages as `me` sees them: whether someone has read one shows only when that someone allows it. */
+async function messageViews(ctx: QueryCtx, me: { pid: string }, rows: Message[]) {
+  const tells = new Map<string, boolean>([[me.pid, true]]);
+  for (const m of rows) if (m.seenAt && !tells.has(m.to)) tells.set(m.to, await seesReceipts(ctx, m.to));
+  return rows.map(m => messageView(m, m.to === me.pid || (!m.seenQuiet && (tells.get(m.to) ?? true))));
+}
+
+const SCAN_MAX = 1000; // conversations the owner's list looks through for one page
+
+/** My conversations (or, for the owner, everyone's whose two people let the owner read them), newest first, within a
+ * window of lastAt. */
 async function listThreads(
   ctx: QueryCtx,
   me: { pid: string; role: string },
@@ -244,11 +255,18 @@ async function listThreads(
   const { before, since } = range;
   if (which === 'team') {
     if (me.role !== 'owner') return null;
-    return ctx.db
+    const mayRead = reader(ctx, me);
+    const out: Thread[] = [];
+    let seen = 0;
+    // A page is always full while there are more, however many conversations are left out of it.
+    for await (const t of ctx.db
       .query('threads')
       .withIndex('by_lastAt', q => (since !== undefined ? q.gte('lastAt', since) : before !== undefined ? q.lt('lastAt', before) : q))
-      .order('desc')
-      .take(n);
+      .order('desc')) {
+      if (await mayRead(t.key)) out.push(t);
+      if (out.length >= n || ++seen >= SCAN_MAX) break;
+    }
+    return out;
   }
   const asA = await ctx.db
     .query('threads')
@@ -340,13 +358,13 @@ export const history = query({
   handler: async (ctx, a) => {
     const c = await callerByPass(ctx, a.pass);
     if ('error' in c) return { status: c.error, messages: [], more: false };
-    if (!canRead(c.person, a.thread)) return { status: 'forbidden' as const, messages: [], more: false };
+    if (!(await mayRead(ctx, c.person, a.thread))) return { status: 'forbidden' as const, messages: [], more: false };
     const rows = await ctx.db
       .query('messages')
       .withIndex('by_thread_seq', q => (a.before !== undefined ? q.eq('thread', a.thread).lt('seq', a.before) : q.eq('thread', a.thread)))
       .order('desc')
       .take(MSG_PAGE + 1);
-    return { status: 'ok' as const, messages: rows.slice(0, MSG_PAGE).reverse().map(messageView), more: rows.length > MSG_PAGE };
+    return { status: 'ok' as const, messages: await messageViews(ctx, c.person, rows.slice(0, MSG_PAGE).reverse()), more: rows.length > MSG_PAGE };
   },
 });
 
@@ -357,12 +375,12 @@ export const tail = query({
   handler: async (ctx, a) => {
     const c = await callerByPass(ctx, a.pass);
     if ('error' in c) return { status: c.error, messages: [], cut: false };
-    if (!canRead(c.person, a.thread)) return { status: 'forbidden' as const, messages: [], cut: false };
+    if (!(await mayRead(ctx, c.person, a.thread))) return { status: 'forbidden' as const, messages: [], cut: false };
     const rows = await ctx.db
       .query('messages')
       .withIndex('by_thread_seq', q => q.eq('thread', a.thread).gte('seq', a.from))
       .take(TAIL_MAX + 1);
-    return { status: 'ok' as const, messages: rows.slice(0, TAIL_MAX).map(messageView), cut: rows.length > TAIL_MAX };
+    return { status: 'ok' as const, messages: await messageViews(ctx, c.person, rows.slice(0, TAIL_MAX)), cut: rows.length > TAIL_MAX };
   },
 });
 
@@ -374,8 +392,8 @@ export const one = query({
     if ('error' in c) return { status: c.error, message: null };
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.id)).unique();
     // Someone else's message and a message that doesn't exist look the same.
-    if (!m || !m.thread || !canRead(c.person, m.thread)) return { status: 'not-found' as const, message: null };
-    return { status: 'ok' as const, message: messageView(m) };
+    if (!m || !m.thread || !(await mayRead(ctx, c.person, m.thread))) return { status: 'not-found' as const, message: null };
+    return { status: 'ok' as const, message: (await messageViews(ctx, c.person, [m]))[0] };
   },
 });
 

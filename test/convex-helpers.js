@@ -42,10 +42,13 @@ export async function freshTeam() {
   await owner.join(url, code, { name: 'Udayan' });
   // The invite is the key: everyone joins straight in. The board tells the owner in a line of its own; the owner's
   // laptop takes those lines here, so each test starts with an empty inbox.
-  const add = async (name, extra = {}) => {
+  // Someone new has to say what they let the team do before anything is on for them (convex/consent.ts): here they allow
+  // everything, unless a test asks for them `unasked`.
+  const add = async (name, { unasked = false, ...extra } = {}) => {
     const c = new Client((homes.push(tmpHome()), homes.at(-1)));
     const out = await c.join(url, await owner.invite({ name, ...extra }), { label: `${name}’s laptop` });
     if (out.status !== 'active') throw new Error(`${name} joined as ${out.status}`);
+    if (!unasked) await allowAll(c);
     await takeBoardLines(owner);
     return c;
   };
@@ -55,6 +58,13 @@ export async function freshTeam() {
     madeHomes.clear();
   };
   return { url, owner, add, homes, cleanup };
+}
+
+/** This person goes through the whole list and says yes to each (a laptop on a board that doesn't ask: nothing to do). */
+export async function allowAll(c) {
+  const p = await c.permissions();
+  if (p?.needed === 'checklist') await c.setPermissions({ how: 'checklist', terms: p.terms, yes: p.items.filter(i => i.team).map(i => i.id) });
+  if (p?.needed === 'summary') await c.setPermissions({ how: 'summary', terms: p.terms });
 }
 
 /** The laptop takes the board's own lines waiting for it (only those, and only up to the first message that isn't one). */

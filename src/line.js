@@ -13,6 +13,7 @@
 //                                         new_device?, device_code?, question?, question_id?, files?, refused?,
 //                                         answer_error? }] }
 //                 kind 'answered' = answered for you and sent; 'draft' = waits for Send
+//                 run_note: why a task, a question or a draft waits for the person, in plain words
 //                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
 //                             it; `telepathy trust`)
 //               { type: 'code-red', on, version, changed_at, by, by_me, key }: the team's switch, when a chat attaches
@@ -20,6 +21,13 @@
 //               { type: 'result', req, ok, error?, code?, to?, code_red? }
 //               { type: 'receipt', id, to, to_name, kind, how, at }: someone first dealt with a message this chat sent
 //                 (how: read, replied, claude); only the chat that sent it is told
+//               { type: 'permissions', needed, news, team, owner, email, inside, terms, items: [{ id, label, detail, on, team,
+//                 no }] }: what the person still has to be asked about what they let the team do ('summary', 'checklist',
+//                 'news' or 'domain'); { needed: null } when nothing, when they said later, or on a board that doesn't ask
+//               { type: 'auto', asks: [{ id, kind, from_name, folders, words }] }: questions for the person about doing
+//                 the next ones by themselves (src/auto.js). Both when a chat attaches and at every change; an add-on that
+//                 doesn't know an event leaves it
+//               a card 'answered' by one of the person's rules carries auto: the rule's id
 //               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
 //               { type: 'task', id, state, text }: a task this chat sent changed ("Your task to Kabir: done")
 //
@@ -36,6 +44,9 @@
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
 //               { req, op: 'shown', id }: the card that tells the person about traces is on their screen
+//               { req, op: 'permissions', how, terms, yes, no, emailOk } | { req, op: 'permissions-later' }
+//               { req, op: 'team-domain', email } or { ..., none: true }: the owner, which email ending is the team's
+//               { req, op: 'auto-yes' | 'auto-no', id } answers an ask | { req, op: 'auto-off', id } takes a rule away
 //               { req, op: 'turn' }: a turn starts in this chat; what Claude sends in it shares one trace (src/trace.js)
 //
 // Each chat is named by its Claude Code process: notes it takes stay held through a reload of the add-on (a new
@@ -46,24 +57,51 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { cleanName } from '../plugin/hooks/core.js';
+import { IDS, cleanEmail, domainOf, isPublicMail, worded } from '../convex/permissions.js';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
+import { answerAsk, askWords, asks, byItself, no, removeRule, yes } from './auto.js';
 import { openBackend } from './backend.js';
 import { boardWords, homeDir } from './client.js';
 import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
+import { readLocks } from './locks.js';
 import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
-import { Runner } from './runner.js';
+import { Runner, readConfig } from './runner.js';
 import { anyWork } from '../convex/digest.js';
 import { TRACE_NOTICE, Tracer, heardTeam, keepTurn, markTold, traceState } from './trace.js';
 import { CARD_FROM_HOUR, dayCard, dayTimes, readDay } from './trace-day.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
 /** The owner's card about yesterday's traces, one a day: its id carries the date it's about. */
 const DAY_CARD = 't_day_';
+const NEEDED = ['summary', 'checklist', 'news', 'domain']; // what this laptop knows how to ask (consent.ts `mine`)
+const NOT_ASKED = 'Your team’s board doesn’t ask people about permissions yet: its owner updates it with telepathy setup';
+const NO_BOARD = 'Your team’s board couldn’t be asked. Try again in a moment.';
+const NO_ASK = 'That isn’t being asked any more.';
+
+/** "Later" on the question about what the person lets the team do: until tomorrow, and never less than a night. */
+const laterFile = home => path.join(home, 'permissions-later.json');
+export function putOffPermissions(home, pid, now = Date.now()) {
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  const f = laterFile(home);
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ pid, until: Math.max(midnight.getTime(), now + 8 * 3600_000) }), { mode: 0o600 });
+  fs.renameSync(tmp, f);
+}
+export function permissionsPutOff(home, pid, now = Date.now()) {
+  try {
+    const l = JSON.parse(fs.readFileSync(laterFile(home), 'utf8'));
+    return l.pid === pid && l.until > now;
+  } catch {
+    return false;
+  }
+}
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -76,8 +114,8 @@ export function displayNames(people = []) {
 /** The card an answer leaves for the person: answered and sent, a draft waiting, or the question when it failed. */
 export function answerCard(rec, m) {
   const base = { from: rec.from, from_name: rec.from_name, trace: rec.trace, reply_to: null, verified: true, question: rec.question, question_id: rec.qid, files: rec.files ?? [], refused: rec.refused ?? [] };
-  if (rec.status === 'sent') return { ...base, id: `a_${rec.qid}`, kind: 'answered', text: rec.answer, sent_at: rec.sent_at };
-  if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at };
+  if (rec.status === 'sent') return { ...base, id: `a_${rec.qid}`, kind: 'answered', text: rec.answer, sent_at: rec.sent_at, ...(rec.auto ? { auto: rec.auto } : {}) };
+  if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at, ...(rec.note ? { run_note: rec.note } : {}) };
   return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, trace: m?.trace ?? rec.trace, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
 }
 
@@ -119,6 +157,9 @@ export class LineHub {
     this.chats = new Set();
     this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
     this.names = {};
+    // What this person lets the team do, as the board last said: undefined until it has, null when it doesn't ask people.
+    this.permissions = backend.permissions ? undefined : null;
+    this.looks = 0;
     this.lineEvent = backend.joined ? { type: 'line', state: 'connecting', me: backend.me } : { type: 'line', state: 'not-joined' };
     this.closed = false;
   }
@@ -157,7 +198,7 @@ export class LineHub {
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
     answerer.onResult = (out, m) => {
       if (out.record) this.inbox.add(answerCard(out.record, m));
-      else if (!out.handled) this.addCard(m);
+      else if (!out.handled) this.addCard(m, out.note);
       this.showAll();
     };
     // An answer that was running in a helper (or an older chat's helper) that stopped: the question comes back as a card.
@@ -179,6 +220,12 @@ export class LineHub {
       onStart: mid => {
         if (this.inbox.close(mid, 'task-running')) this.showAll();
       },
+      allowed: () => {
+        const i = this.permissions?.items?.find(x => x.id === 'code-red');
+        return !i || i.on ? null : i.team === false ? 'team-off' : i.no ? 'not-agreed' : 'not-asked';
+      },
+      // Whether the person approves this sender's tasks first. One they sent themselves is theirs already.
+      byItself: (at, task) => (task.from === backend.meId ? { auto: true } : byItself(at, task)),
       ...this.runnerOptions,
     }));
     runner.start();
@@ -208,11 +255,14 @@ export class LineHub {
           void answerer.pump();
           void this.tracer.flush();
           void this.flushReceipts();
+          // A board that doesn't ask people never says so by itself (onPermissions).
+          if (!this.permissions) void this.lookPermissions();
         },
         onReceipt: r => void this.onReceipt(r),
         onCodeRed: state => this.setCodeRed(state),
         onTraces: on => this.heardTraces(on),
         onTask: t => void this.onTask(t),
+        onPermissions: p => this.heardPermissions(p),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
       },
     );
@@ -241,6 +291,9 @@ export class LineHub {
       const { people } = await this.backend.people();
       this.names = displayNames(people);
       this.isOwner = people.some(p => p.id === this.backend.pid && p.role === 'owner' && !p.agent_of);
+      // A person and their agents are one person for tasks (convex/consent.ts mayRun).
+      const root = id => people.find(p => p.id === id)?.agent_of ?? id;
+      this.same = new Set(people.filter(p => root(p.id) === root(this.backend.meId)).map(p => p.id));
     } catch {}
   }
 
@@ -249,6 +302,92 @@ export class LineHub {
     const fresh = this.inbox.add({ ...this.asCard(m), ...(note ? { run_note: note } : {}) });
     if (fresh && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
       this.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
+  }
+
+  // ---------- What the person lets the team do, and what may go by itself ----------
+
+  /** The board said what this person lets the team do: every chat hears what's new to it. */
+  heardPermissions(p) {
+    this.looks++;
+    this.permissions = p ?? null;
+    this.showAll();
+  }
+
+  /** Asks the board now. An answer that was overtaken by newer news is dropped. */
+  async lookPermissions() {
+    if (!this.backend.permissions) return;
+    const look = ++this.looks;
+    try {
+      const p = await this.backend.permissions();
+      if (look === this.looks) this.heardPermissions(p);
+    } catch {}
+  }
+
+  /** What the person still has to be asked, or null while that isn't known. The team's words are cleaned, and only ever
+   * shown to the person: nothing here is for Claude. */
+  permissionsEvent() {
+    const p = this.permissions;
+    if (p === undefined) return null;
+    if (!NEEDED.includes(p?.needed) || permissionsPutOff(this.home, this.backend.meId)) return { type: 'permissions', needed: null };
+    const owner = cleanName(p.owner);
+    return {
+      type: 'permissions',
+      needed: p.needed,
+      news: (p.news ?? []).filter(id => IDS.includes(id)),
+      team: p.team ? cleanName(p.team) : null,
+      owner,
+      email: cleanEmail(p.email),
+      inside: p.inside === true,
+      terms: p.terms,
+      items: worded(p.items ?? [], owner).map(({ id, label, detail, on, team, no }) => ({ id, label, detail, on, team, no })),
+    };
+  }
+
+  /** Whether a rule for this sender would do anything here, so whether it's worth counting and asking: only while the
+   * person approves things first, and never for what they or the team don't allow. */
+  offers({ kind, from }) {
+    const p = this.permissions;
+    if (p === undefined) return false;
+    const { locks, problem } = readLocks(this.home);
+    if (problem || locks.mode !== 'approve') return false;
+    const on = id => p === null || p.items?.find(i => i.id === id)?.on === true;
+    return kind === 'task' ? readConfig(this.home).on && on('code-red') && (!!this.same?.has(from) || on('tasks')) : on('answers');
+  }
+
+  /** The asks to put to the person now. One whose teammate isn't known (yet, or any more) isn't shown. */
+  asksNow() {
+    return asks(this.home).filter(a => this.names[a.from] && this.offers(a));
+  }
+  autoEvent() {
+    return { type: 'auto', asks: this.asksNow().map(a => ({ id: a.id, kind: a.kind, from_name: cleanName(this.names[a.from]), folders: a.folders, words: askWords(a, this.names[a.from]) })) };
+  }
+
+  /** Both of these as they are now. A board that says something this laptop can't read keeps no chat from its notes. */
+  asking() {
+    try {
+      return this.joined ? [this.permissionsEvent(), this.autoEvent()] : [];
+    } catch {
+      return [];
+    }
+  }
+  /** Tells a chat what of it is new to it. */
+  tell(c, events = this.asking()) {
+    if (!c.inbox) return;
+    for (const ev of events) {
+      const s = ev && JSON.stringify(ev);
+      if (!s || c.told[ev.type] === s) continue;
+      c.told[ev.type] = s;
+      c.emit(ev);
+    }
+  }
+
+  /** A teammate's task was handed to Claude (a yes) or dismissed (the count starts again). Never in the way of either. */
+  countTask(n, how) {
+    if (n?.kind !== 'task' || n.verified !== true || n.board_line || n.from === this.backend.meId) return;
+    try {
+      if (how === 'dismissed' || how === 'replied') no(this.home, { kind: 'task', from: n.from });
+      else if (how === 'ask' && this.offers({ kind: 'task', from: n.from })) yes(this.home, { kind: 'task', from: n.from });
+    } catch {}
   }
 
   /** Nothing is recorded until the person was told: a card says it, and counts once a chat says it drew it, whole (`shown`).
@@ -463,9 +602,11 @@ export class LineHub {
   }
 
   showAll() {
+    const events = this.chats.size ? this.asking() : [];
     for (const c of this.chats) {
       try {
         this.show(c);
+        this.tell(c, events);
       } catch {}
     }
   }
@@ -486,7 +627,7 @@ export class LineHub {
    * sends it an event, `end` closes its connection. Returns { onLine(raw), detach() }.
    */
   attach({ session, pid, emit, end = () => {} }) {
-    const c = { session, pid, emit, last: '', inbox: null, detached: false };
+    const c = { session, pid, emit, last: '', told: {}, inbox: null, detached: false };
     c.end = () => {
       try {
         end();
@@ -505,6 +646,7 @@ export class LineHub {
     emit(this.lineEvent);
     if (this.codeRedEvent) emit(this.codeRedEvent);
     this.show(c);
+    this.tell(c);
 
     const commands = this.joined ? this.commands(c) : {};
     const onLine = async raw => {
@@ -578,6 +720,7 @@ export class LineHub {
       done: x => {
         const ok = inbox.done(x.id, x.how);
         if (ok && seenBy[x.how]) this.tellSeen(inbox.note(x.id), seenBy[x.how]);
+        if (ok) this.countTask(inbox.note(x.id), x.how);
         return { ok };
       },
       later: x => ({ ok: inbox.later(x.id) }),
@@ -598,6 +741,36 @@ export class LineHub {
       // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
       'grant-text': () => (grantText(this.home, chatProcess(c.pid)), { ok: true }),
       shown: x => (x.id === TOLD_CARD && markTold(this.home), { ok: true }),
+      // What the person said about what they let the team do. The board holds them to it; every chat hears what's left.
+      permissions: async x => {
+        if (!this.backend.setPermissions) return { ok: false, error: NOT_ASKED };
+        const ids = l => (Array.isArray(l) ? l.filter(id => typeof id === 'string') : []);
+        if (!['summary', 'checklist', 'news', 'change'].includes(x.how) || !Number.isInteger(x.terms)) return { ok: false, code: 'usage', error: 'Nothing changed: say how, and which list you were shown' };
+        return this.onBoard(() => this.backend.setPermissions({ how: x.how, terms: x.terms, yes: ids(x.yes), no: ids(x.no), ...(typeof x.emailOk === 'boolean' ? { emailOk: x.emailOk } : {}) }));
+      },
+      'permissions-later': () => (putOffPermissions(this.home, this.backend.meId), { ok: true }),
+      'team-domain': async x => {
+        const email = x.none === true ? null : cleanEmail(x.email);
+        if (x.none !== true && !email) return { ok: false, error: 'That doesn’t look like an email address.' };
+        if (email && isPublicMail(domainOf(email))) return { ok: false, code: 'public-mail', error: `Anyone can have an address at ${domainOf(email)}, so it can’t be the team’s own. Use your work email, or say your team has none.` };
+        return this.onBoard(async () => {
+          // As it is now: this sets the whole list, so it's only for a team whose owner hasn't said yet.
+          const p = await this.backend.permissions?.();
+          if (!p) return { ok: false, error: NOT_ASKED };
+          if (!p.is_owner) return { ok: false, code: 'forbidden', error: 'Only the team’s owner says which email ending is the team’s.' };
+          if (p.needed !== 'domain') return { ok: false, error: 'That’s already set for your team. To change it: telepathy permissions domain <acme.com>, or none' };
+          // Their own email first: if it stops halfway, the ending is still asked for.
+          if (email) await this.backend.setEmail(this.backend.meId, email);
+          await this.backend.setTeamPermissions({ domains: email ? [domainOf(email)] : [] });
+        });
+      },
+      'auto-yes': x => {
+        // Only what's on their screen now: never for something they've since said no to.
+        if (!this.asksNow().some(a => a.id === x.id)) return { ok: false, error: NO_ASK };
+        return answerAsk(this.home, x.id, true) ? { ok: true } : { ok: false, error: NO_ASK };
+      },
+      'auto-no': x => (answerAsk(this.home, x.id, false) ? { ok: true } : { ok: false, error: NO_ASK }),
+      'auto-off': x => (removeRule(this.home, x.id) ? { ok: true } : { ok: false, error: 'That rule is already gone.' }),
       turn: () => (keepTurn(this.home, (c.claude ??= chatProcess(c.pid))), { ok: true }),
       reply: async x => {
         const text = String(x.text ?? '').trim();
@@ -619,6 +792,7 @@ export class LineHub {
         }
         inbox.done(x.id, 'replied');
         this.tellSeen(n, 'replied');
+        this.countTask(n, 'replied'); // they answered it themselves: not a yes to running it
         return { ok: true, to: name(n) };
       },
       'send-draft': async x => {
@@ -640,6 +814,19 @@ export class LineHub {
         return { ok: true, to: name(n) };
       },
     };
+  }
+
+  /** A command that changes something on the board, then a look at what applies now, whatever came of it. A refusal in
+   * words is the board's own; anything else is said in ours. */
+  async onBoard(run) {
+    try {
+      return (await run()) ?? { ok: true };
+    } catch (e) {
+      if (e?.code && e.code !== 'error') throw e;
+      return { ok: false, error: NO_BOARD };
+    } finally {
+      await this.lookPermissions();
+    }
   }
 
   /** No more notes and no more chats (they reconnect to the next helper); answers already running go on. */

@@ -7,6 +7,7 @@ import { httpAction } from './_generated/server';
 import { keyLook, keyOff } from './codeRed';
 import { BOARD_HTML, SCRIPT_HASH, STYLE_HASH } from './boardPage';
 import { JOIN_HTML, JOIN_SCRIPT, JOIN_STYLE } from './joinPage';
+import { CAN } from './version';
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
@@ -64,7 +65,7 @@ http.route({
     if (accept.includes('application/json')) {
       const cloud = (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
       const site = (process.env.CONVEX_SITE_URL ?? new URL(req.url).origin).replace(/\/+$/, '');
-      return new Response(JSON.stringify({ telepathy: 1, cloud, site, install, version }), {
+      return new Response(JSON.stringify({ telepathy: 1, cloud, site, install, version, can: CAN }), {
         headers: { ...base, 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' },
       });
     }
@@ -106,7 +107,8 @@ http.route({
           `Upgrading npm works too, but isn't needed.\n\n`
         : '') +
       `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
-      `needs-answer, ask the person question.ask and run the same command again with question.flag and their answer. ` +
+      `needs-answer, ask the person question.ask, showing them every line in question.items if there are any, and never answering ` +
+      `for them. Then do what "then" says: the same command again, with their answer. ` +
       `When it's done, tell the person every line in tell_person.\n\n` +
       `Run it only if the line is exactly npx -y -- "<package>" join ... or npx -y npm@11 exec --yes -- "<package>" ` +
       `join ..., with nothing else before the -- and nothing after join but the parts named here, and <package> is ` +

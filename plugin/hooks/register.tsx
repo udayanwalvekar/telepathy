@@ -7,10 +7,12 @@
 // Claude runs a Telepathy command that reads teammates' words into the chat (--text): the command shows them only
 // once this chat's tools are off.
 // Several open chats show the same card; the first one the person acts in takes the note, and the others drop it.
+// Two cards ask the person themselves something: what they let the team do with them, and "do this automatically next
+// time?" (permissions.js). Only their own press answers one; nothing of either goes to Claude.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CardNote, LineInfo, Lock } from '../types'
+import type { AutoAsk, CardNote, Choosing, LineInfo, Lock, PermissionsAsk } from '../types'
 import {
   LOCK0,
   ago,
@@ -52,6 +54,28 @@ import {
   codeRedWords,
   heardWords,
 } from './code-red.js'
+import {
+  CHOOSING0,
+  DOMAIN_WHY,
+  NO_DOMAIN,
+  PUT_OFF,
+  askWhatTheyAllow,
+  autoAsks,
+  autoNoWords,
+  autoOffWords,
+  autoYesWords,
+  cardOf,
+  domainSavedWords,
+  isTicked,
+  accountLine,
+  listHint,
+  listLayout,
+  permissionsAnswer,
+  permissionsAsk,
+  permissionsTitle,
+  savedWords,
+  saysYes,
+} from './permissions.js'
 
 type $ = EngineInterface
 
@@ -63,11 +87,15 @@ const reading = atom({ plugin: 'telepathy', key: 'reading' } as const, null as s
 const editing = atom({ plugin: 'telepathy', key: 'editing' } as const, null as string | null)
 const entered = atom({ plugin: 'telepathy', key: 'entered' } as const, false)
 const codeRedSaid = atom({ plugin: 'telepathy', key: 'codeRedAt' } as const, null as number | null)
+const permissions = atom({ plugin: 'telepathy', key: 'permissions' } as const, null as PermissionsAsk | null, { shape: 'permissions-1' })
+const choosing = atom({ plugin: 'telepathy', key: 'choosing' } as const, CHOOSING0 as Choosing, { shape: 'choosing-1' })
+const autoAsking = atom({ plugin: 'telepathy', key: 'autoAsks' } as const, [] as AutoAsk[], { shape: 'auto-asks-1' })
+const autoOff = atom({ plugin: 'telepathy', key: 'autoOff' } as const, [] as string[])
 
-/** A task that's a card although Code Red is on, or that this laptop tried: which, in a few words. The whole of it is in
- * the panel Read opens. */
-const runNoteShort = (note: string) =>
-  /^It waits its turn/.test(note) ? 'waits its turn' : /^Your laptop (was doing|tried) this/.test(note) ? 'your laptop tried it' : 'didn’t run by itself'
+/** A task that's a card although Code Red is on, or that this laptop tried, or a question that waits because of what the
+ * person or their team allows: which, in a few words. The whole of it is in the panel Read opens. */
+const runNoteShort = (note: string, kind: string) =>
+  kind !== 'task' ? 'waits for you' : /^It waits its turn/.test(note) ? 'waits its turn' : /^Your laptop (was doing|tried) this/.test(note) ? 'your laptop tried it' : 'didn’t run by itself'
 
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
@@ -79,6 +107,10 @@ let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
 let seq = 0
 const waiting = new Map<number, (r: Result) => void>()
 const inFlight = new Set<string>()
+// What's in the owner's work-email field so far, for its Save button.
+let workEmail = ''
+// The last button pressed above the prompt, and when (see the ui.press hook).
+let pressed: { card: string; at: number } | undefined
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
 let noticeShown = false // the helper knows this chat drew the card about traces
@@ -163,6 +195,17 @@ async function handle($: $, raw: string) {
     done?.({ ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red })
   } else if (ev.type === 'code-red') {
     await heardCodeRed($, ev)
+  } else if (ev.type === 'permissions') {
+    // What the person still has to be asked, or nothing any more (answered or put off, here or in another chat).
+    const ask = permissionsAsk(ev)
+    await update($, permissions, () => ask)
+    if (!ask) {
+      workEmail = ''
+      await update($, choosing, () => CHOOSING0)
+    }
+  } else if (ev.type === 'auto') {
+    const home = await $.env.get('HOME').catch(() => undefined)
+    await update($, autoAsking, () => autoAsks(ev, home))
   } else if (ev.type === 'updated') {
     // Telepathy updated itself: said once, in the first chat the new helper hears from.
     const words = updatedWords(ev.version)
@@ -374,6 +417,91 @@ async function startEdit($: $, n: CardNote) {
   if (band) await $.ui.focus({ requestId: band, key: `edit-box-${n.id}` }).catch(() => {})
 }
 
+// ---- What the person lets the team do, and "do this automatically next time?" -----------------------------------
+
+const reason = (r: Result) => clean(r.error ?? 'Telepathy didn’t answer').text
+
+/** One answer at a time: a second press while one is on its way does nothing. */
+async function once(key: string, go: () => Promise<unknown>) {
+  if (inFlight.has(key)) return
+  inFlight.add(key)
+  try {
+    await go()
+  } finally {
+    inFlight.delete(key)
+  }
+}
+
+/** Opens the card, or its whole list, and puts the keys on its first line. The button that was pressed goes in the same
+ * drawing, and the ring falls to its neighbour then: the keys are moved once that has happened. */
+async function showList($: $, ask: PermissionsAsk, how: Partial<Choosing>) {
+  const listed = how.list || ask.needed === 'checklist' || ask.needed === 'news'
+  const first = listed ? (ask.items[0]?.id ?? null) : null
+  await update($, choosing, c => ({ ...c, open: true, row: first, ...how }))
+  await $.clock.sleep(60)
+  const key = ask.needed === 'domain' ? 'perm-email' : first ? `perm-row-${first}` : 'perm-ok'
+  if (band) await $.ui.focus({ requestId: band, key }).catch(() => {})
+}
+
+/** A line pressed: ticked, or unticked. It stays in this chat until Save. */
+const toggle = ($: $, item: PermissionsAsk['items'][number]) =>
+  update($, choosing, c => ({ ...c, open: true, row: item.id, ticks: { ...c.ticks, [item.id]: !isTicked(item, c) } }))
+
+/** OK, or Save: `ask` is what was on screen, so the board can tell when the team has changed what it asks for since. */
+const answerPermissions = ($: $, ask: PermissionsAsk) =>
+  once('permissions', async () => {
+    const sent = permissionsAnswer(ask, await read($, choosing))
+    const out = await helper($, sent)
+    if (!out.ok) {
+      // Their email isn't the team's own after all: the list is what they go through.
+      if (out.code === 'checklist') await update($, choosing, c => ({ ...c, open: true, list: true }))
+      return $.ui.toast(`Not saved: ${reason(out)}`, { timeoutMs: 10_000 })
+    }
+    await answered($, savedWords(ask, sent))
+  })
+
+async function answered($: $, words: string) {
+  workEmail = ''
+  await update($, permissions, () => null)
+  await update($, choosing, () => CHOOSING0)
+  $.ui.toast(words, { timeoutMs: 10_000 })
+}
+
+const permissionsLater = ($: $) =>
+  once('permissions', async () => {
+    const out = await helper($, { op: 'permissions-later' })
+    if (!out.ok) return $.ui.toast(reason(out))
+    await answered($, PUT_OFF)
+  })
+
+/** The owner: the team's email ending is theirs, or the team doesn't share one (`null`). */
+const saveDomain = ($: $, email: string | null) =>
+  once('permissions', async () => {
+    const typed = email?.trim()
+    if (typed === '') return $.ui.toast('Type your work email first.')
+    const out = await helper($, { op: 'team-domain', ...(typed ? { email: typed } : { none: true }) })
+    if (!out.ok) return $.ui.toast(`Not saved: ${reason(out)}`, { timeoutMs: 10_000 })
+    await answered($, typed ? domainSavedWords(typed) : NO_DOMAIN)
+  })
+
+const answerAuto = ($: $, ask: AutoAsk, yes: boolean) =>
+  once(ask.id, async () => {
+    const out = await helper($, { op: yes ? 'auto-yes' : 'auto-no', id: ask.id })
+    if (!out.ok) return $.ui.toast(`Not saved: ${reason(out)}`)
+    await update($, autoAsking, asks => asks.filter(a => a.id !== ask.id))
+    if (yes) await update($, autoOff, off => off.filter(id => id !== ask.id))
+    $.ui.toast(yes ? autoYesWords(ask) : autoNoWords(ask), { timeoutMs: 10_000 })
+  })
+
+/** Stop doing this, on an answer that went by itself. The answer's card stays. */
+const stopAuto = ($: $, n: CardNote, rule: string) =>
+  once(rule, async () => {
+    const out = await helper($, { op: 'auto-off', id: rule })
+    if (!out.ok) return $.ui.toast(reason(out))
+    await update($, autoOff, off => [...off.filter(id => id !== rule), rule].slice(-50))
+    $.ui.toast(autoOffWords(n.from_name), { timeoutMs: 10_000 })
+  })
+
 async function closeIfOpen($: $, id: string) {
   if ((await read($, reading)) === id) await $.ui.close({ id: PANE })
 }
@@ -541,6 +669,32 @@ export const register: Register = on => {
 
   // ---- Drawing --------------------------------------------------------------------------------------------------
 
+  // When a card goes, the ring stays at its place in the row, so a second Enter meant for what was just there can land on
+  // a question. A yes from the person counts only when no other card was pressed a moment before.
+  on('ui.press', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const at = await $.clock.now()
+    const card = cardOf(e.element)
+    if (pressed && pressed.card !== card && at - pressed.at < 1500 && saysYes(e.element)) {
+      pressed.at = at
+      return { element: e.element }
+    }
+    pressed = { card, at }
+    return next(e)
+  })
+
+  // Which line of the permissions list is in focus: what it means shows beside it. Once the person is in the card, a
+  // teammate's note coming in doesn't fold it.
+  on('ui.focus', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const moved = await next(e)
+    if (moved.deny || !(await read($, permissions))) return moved
+    const at = e.element ?? ''
+    const row = at.startsWith('perm-row-') ? at.slice('perm-row-'.length) : null
+    const inside = at.startsWith('perm-') && at !== 'perm-open' && at !== 'perm-later'
+    const c = await read($, choosing)
+    if (c.row !== row || (inside && !c.open)) await update($, choosing, x => ({ ...x, row, open: x.open || inside }))
+    return moved
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     band = e.requestId
@@ -550,7 +704,14 @@ export const register: Register = on => {
     const replyId = await read($, replying)
     const editId = await read($, editing)
     const locked = held.on || held.entering.length > 0
-    if (!list.length && !locked && status.state !== 'cut-off' && status.state !== 'no-helper' && status.why !== 'clock')
+    // The two questions for the person keep out of the way: never while tools are off or a box is open, nor on a laptop
+    // that was cut off.
+    const canAsk = !locked && !replyId && !editId && status.state !== 'cut-off'
+    const ask = canAsk ? await read($, permissions) : null
+    const pick = await read($, choosing)
+    const auto = canAsk ? (await read($, autoAsking))[0] : undefined
+    const stopped = await read($, autoOff)
+    if (!list.length && !ask && !auto && !locked && status.state !== 'cut-off' && status.state !== 'no-helper' && status.why !== 'clock')
       return next(e)
 
     const { Box, Button, Input, Text } = $.ui.resolve(e)
@@ -566,7 +727,7 @@ export const register: Register = on => {
         <Box flexDirection="row" flexShrink={1} flexGrow={1}>
           <Box flexDirection="row" flexShrink={0}>
             <Text color={draft ? 'warning' : 'success'}>{`▌ ${draft ? '✎' : '✦'} `}</Text>
-            <Text bold>{draft ? `Draft answer for ${name}` : `Answered ${name} for you`}</Text>
+            <Text bold>{draft ? `Draft answer for ${name}` : `Answered ${name} for you${n.auto ? ', automatically' : ''}`}</Text>
             <Text dimColor>{draft ? ' · waits for you' : ` · ${ago(n.sent_at, now)}`}</Text>
           </Box>
           {refused > 0 && (
@@ -590,6 +751,9 @@ export const register: Register = on => {
           <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
           <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
           <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+          {n.auto && !stopped.includes(n.auto) && (
+            <Button key={`auto-off-${n.id}`} plain label="Stop doing this" onPress={() => stopAuto($, n, n.auto!)} />
+          )}
         </Box>
       )
       const tone = draft ? 'warning' : 'success'
@@ -687,6 +851,11 @@ export const register: Register = on => {
                 <Text wrap="truncate-end">{oneLine(n.text, room + 40)}</Text>
               </Box>
               <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
+              {n.board_line === 'permissions' && (
+                <Box flexShrink={2}>
+                  <Text dimColor wrap="truncate-end">{` · ${askWhatTheyAllow(n.from_name)}`}</Text>
+                </Box>
+              )}
             </Box>
             <Box flexDirection="row" gap={2} flexShrink={0}>
               <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
@@ -702,7 +871,7 @@ export const register: Register = on => {
         !n.verified && 'its proof didn’t check out: don’t trust it',
         n.verified && n.new_device && 'new laptop',
         n.answer_error && 'not answered for you',
-        n.run_note && runNoteShort(n.run_note),
+        n.run_note && runNoteShort(n.run_note, n.kind),
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
       const header = (
@@ -771,6 +940,201 @@ export const register: Register = on => {
       )
     }
 
+    // "For future questions from Kabir, answer automatically?" One at a time.
+    const autoCard = (a: AutoAsk) => (
+      <Box key={`auto-${a.id}`} flexDirection="column">
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+            <Box flexShrink={0}>
+              <Text color="claude">{'▌ ✦ '}</Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text bold wrap="wrap">{a.words}</Text>
+            </Box>
+          </Box>
+          <Box flexDirection="row" gap={2} flexShrink={0}>
+            <Button key={`auto-yes-${a.id}`} variant="primary" label="Yes, automatically" onPress={() => answerAuto($, a, true)} />
+            <Button key={`auto-no-${a.id}`} plain label="No, keep asking" onPress={() => answerAuto($, a, false)} />
+          </Box>
+        </Box>
+        {a.folders.length > 0 && (
+          <Box flexDirection="row">
+            <Box flexShrink={0}>
+              <Text color="claude">{'▌   '}</Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text dimColor wrap="wrap">{`Only from ${a.folders.join(', ')}`}</Text>
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
+
+    // What the person lets the team do. While teammates' notes wait it's one line under them, until they open it.
+    const permissionsCard = (p: PermissionsAsk) => {
+      const short = list.length > 0 && !pick.open
+      const listed = p.needed !== 'summary' || pick.list
+      const later = <Button key="perm-later" plain label="Later" onPress={() => permissionsLater($)} />
+      const buttons = short ? (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key="perm-open" variant="primary" label="Open" onPress={() => showList($, p, {})} />
+          {later}
+        </Box>
+      ) : p.needed === 'domain' ? (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key="perm-save" variant="primary" label="Save" onPress={() => saveDomain($, workEmail)} />
+          <Button key="perm-none" plain label="We don’t share one" onPress={() => saveDomain($, null)} />
+          {later}
+        </Box>
+      ) : listed ? (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key="perm-save" variant="primary" label="Save" onPress={() => answerPermissions($, p)} />
+          {later}
+        </Box>
+      ) : (
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Button key="perm-ok" variant="primary" label="OK" onPress={() => answerPermissions($, p)} />
+          <Button key="perm-change" plain label="Change" onPress={() => showList($, p, { list: true })} />
+          {later}
+        </Box>
+      )
+      const header = (
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+            <Box flexShrink={0}>
+              <Text color="claude">{'▌ ✦ '}</Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text bold wrap="truncate-end">{permissionsTitle(p, { listed, short })}</Text>
+            </Box>
+          </Box>
+          {buttons}
+        </Box>
+      )
+      if (short) return header
+      const bar = (rows: number) => (
+        <Box flexDirection="column" width={4} flexShrink={0}>
+          {Array.from({ length: rows }, () => (
+            <Text color="claude">▌</Text>
+          ))}
+        </Box>
+      )
+      if (p.needed === 'domain')
+        return (
+          <Box flexDirection="column">
+            {header}
+            <Box flexDirection="row">
+              {bar(1)}
+              <Box flexShrink={1}>
+                <Text dimColor wrap="wrap">{DOMAIN_WHY}</Text>
+              </Box>
+            </Box>
+            <Box flexDirection="row">
+              {bar(1)}
+              <Box flexGrow={1} flexShrink={1}>
+                <Input
+                  key="perm-email"
+                  label="Work email"
+                  placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
+                  submitLabel="save"
+                  autoFocus
+                  onInput={text => {
+                    workEmail = text
+                  }}
+                  onSubmit={text => void saveDomain($, text)}
+                />
+              </Box>
+            </Box>
+          </Box>
+        )
+      const invited = p.needed === 'summary' && p.email && (
+        <Box flexDirection="row">
+          {bar(1)}
+          <Box flexDirection="row" gap={2} flexShrink={1}>
+            <Box flexShrink={1}>
+              <Text wrap="truncate-end">{pick.notMine ? `You said ${p.email} isn’t your email` : `You were invited as ${p.email}`}</Text>
+            </Box>
+            {pick.notMine ? (
+              <Button key="perm-mine" plain label="It is mine" onPress={() => update($, choosing, c => ({ ...c, notMine: false }))} />
+            ) : (
+              <Button key="perm-not-mine" plain label="Not my email" onPress={() => showList($, p, { list: true, notMine: true })} />
+            )}
+          </Box>
+        </Box>
+      )
+      if (!listed)
+        return (
+          <Box flexDirection="column">
+            {header}
+            {invited}
+            {p.items.map(i => (
+              <Box flexDirection="row">
+                {bar(1)}
+                <Box flexShrink={1}>
+                  <Text wrap="truncate-end">
+                    <Text color="success">✓</Text>
+                    {` ${i.label}`}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+            {p.items.some(i => i.id === 'owner-reads') && (
+              <Box flexDirection="row">
+                {bar(1)}
+                <Box flexShrink={1}>
+                  <Text dimColor wrap="wrap">{accountLine(p)}</Text>
+                </Box>
+              </Box>
+            )}
+          </Box>
+        )
+      // The list, and what the line in focus means: beside it, or under it where the window is narrow. Neither moves a
+      // line when it changes, so the next click lands where it was aimed.
+      const hint = listHint(p)
+      const at = listLayout(p.items.map(i => i.label), [hint, ...p.items.map(i => i.detail)], e.props.bodyColumns)
+      const detail = (p.items.length > 1 && e.props.isFocused !== false && p.items.find(i => i.id === pick.row)?.detail) || hint
+      const rows = (
+        <Box flexDirection="column" width={at.left} flexShrink={0}>
+          {p.items.map(i => {
+            const ticked = isTicked(i, pick)
+            return (
+              <Button key={`perm-row-${i.id}`} plain onPress={() => toggle($, i)}>
+                <Text color={ticked ? 'success' : undefined} dimColor={!ticked}>
+                  {ticked ? '[✓]' : '[ ]'}
+                </Text>
+                <Text dimColor={!ticked}>{` ${i.label}`}</Text>
+              </Button>
+            )
+          })}
+        </Box>
+      )
+      const meaning = (
+        <Box width={at.right} flexShrink={1} minHeight={at.beside ? undefined : at.rows}>
+          <Text dimColor wrap="wrap">{detail}</Text>
+        </Box>
+      )
+      return (
+        <Box flexDirection="column">
+          {header}
+          {invited}
+          <Box flexDirection="row">
+            {bar(at.beside ? at.rows : p.items.length + at.rows)}
+            {at.beside ? (
+              <Box flexDirection="row">
+                {rows}
+                {meaning}
+              </Box>
+            ) : (
+              <Box flexDirection="column">
+                {rows}
+                {meaning}
+              </Box>
+            )}
+          </Box>
+        </Box>
+      )
+    }
+
     return (
       <Box flexDirection="column">
         {locked && (
@@ -797,6 +1161,8 @@ export const register: Register = on => {
         {list.length > SHOWN && (
           <Text dimColor>{`  + ${list.length - SHOWN} more note${list.length - SHOWN === 1 ? '' : 's'}`}</Text>
         )}
+        {auto && autoCard(auto)}
+        {ask && permissionsCard(ask)}
       </Box>
     )
   })
@@ -810,16 +1176,18 @@ export const register: Register = on => {
     const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
     if (n.kind === 'answered' || n.kind === 'draft') {
       const draft = n.kind === 'draft'
+      const stopped = await read($, autoOff)
       const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
       return (
         <Box flexDirection="column" gap={1}>
           <Box flexDirection="column">
             <Text color={draft ? 'warning' : 'success'} bold>
-              {draft ? `✎  Draft answer for ${cleanName(n.from_name)}` : `✦  Answered ${cleanName(n.from_name)} for you`}
+              {draft ? `✎  Draft answer for ${cleanName(n.from_name)}` : `✦  Answered ${cleanName(n.from_name)} for you${n.auto ? ', automatically' : ''}`}
             </Text>
             <Text dimColor>
               {draft ? 'Your answerer wrote it; nothing is sent until you press Send.' : `Sent ${sent} by your answerer, marked as answered for you.`}
             </Text>
+            {draft && n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
           </Box>
           <Box flexDirection="column">
             <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
@@ -838,7 +1206,7 @@ export const register: Register = on => {
               ))}
             </Box>
           )}
-          <Text dimColor>{draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.'}</Text>
+          <Text dimColor>{draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : n.auto && !stopped.includes(n.auto) ? 'Reply, Done or Stop doing this on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.'}</Text>
         </Box>
       )
     }

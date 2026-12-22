@@ -160,12 +160,6 @@ export function threadPeople(key: string): [string, string] | null {
   const m = KEY.exec(key);
   return m && m[1] <= m[2] ? [m[1], m[2]] : null;
 }
-/** Who may read a conversation: the two people in it, and the team's owner (his pick: the owner reads everything). */
-export function canRead(me: { pid: string; role: string }, key: string): boolean {
-  const two = threadPeople(key);
-  if (!two) return false;
-  return two.includes(me.pid) || me.role === 'owner';
-}
 
 async function resolve(ctx: QueryCtx, s: { did: string; pid: string; expiresAt: number } | null) {
   if (!s) return { error: 'no-pass' as const };

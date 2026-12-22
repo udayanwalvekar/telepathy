@@ -6,6 +6,7 @@ import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, SKEW_MS, cleanText, device, inboxCount, joinText, log, pairCode, passMsFor, person, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig, vouchedText } from './lib';
+import { newConsent } from './consent';
 import { deliver } from './messages';
 import { slowDown } from './limits';
 
@@ -31,6 +32,8 @@ const joinArgs = {
   did: v.string(),
   // For a laptop invite: this laptop's key, signed with the one-time key its person's other laptop vouched for.
   vouchProof: v.optional(v.string()),
+  // This laptop can ask its person what they let the team do (consent.ts).
+  asks: v.optional(v.boolean()),
 };
 type Joined = {
   pid: string;
@@ -113,6 +116,9 @@ export const joinTx = internalMutation({
         group: inv.group,
         agentOf: inv.kind === 'agent' ? inv.forPid : undefined,
       });
+      // What they let the team do starts here (consent.ts). A laptop that can ask its person says so (`asks`); one older
+      // than that joins on the old terms, and its person is asked once it's updated.
+      if (inv.kind === 'person') await ctx.db.insert('consents', newConsent(pid, inv.email, a.asks ? 'waiting' : 'before'));
     }
     const bootstrap = inv.role === 'owner' && !inv.createdBy;
     const status: 'active' | 'pending' = bootstrap || inv.instant === true ? 'active' : 'pending';

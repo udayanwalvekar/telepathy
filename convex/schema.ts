@@ -32,6 +32,7 @@ export const runWhy = v.union(
   v.literal('time'),
   v.literal('helper-stopped'),
   v.literal('not-agreed'),
+  v.literal('team-off'),
   v.literal('run-lost'),
   v.literal('other'),
 );
@@ -108,6 +109,8 @@ export default defineSchema({
     name: v.optional(v.string()),
     role: v.optional(v.union(v.literal('owner'), v.literal('admin'), v.literal('member'), v.literal('guest'))),
     group: v.optional(v.string()),
+    // The email its maker says this person has (consent.ts): it decides which screen they get, never who they are.
+    email: v.optional(v.string()),
     forPid: v.optional(v.string()),
     createdBy: v.optional(v.string()),
     // The laptop that made it: an invite from a laptop that's been cut off since lets nobody in.
@@ -155,12 +158,14 @@ export default defineSchema({
     open: v.optional(v.boolean()),
     answeredAt: v.optional(v.number()),
     answeredBy: v.optional(v.string()),
-    // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it.
-    system: v.optional(v.literal('joined')),
+    // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it;
+    // "permissions" when what someone allows changed, to the team's owner.
+    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'))),
     // When its person first dealt with it in Claude, and how: read it (Read on its card), replied (Reply), or handed it
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),
     seenHow: v.optional(v.union(v.literal('read'), v.literal('replied'), v.literal('claude'))),
+    seenQuiet: v.optional(v.boolean()), // read while its person didn't allow read receipts: its sender never hears it
     // A task's record (kind 'task' only; tasks sent before records existed get one from the sweep). It waits until one of its person's chats takes it (Ask Claude, or
     // the command) or they reply, runs while one has it, and ends: done, blocked, failed, cancelled by its sender,
     // unknown (no end heard within a day of being taken) or expired (nobody took it within three days). Every change is
@@ -271,6 +276,26 @@ export default defineSchema({
 
   // Rules, guidelines and goals: one row each. Checked by every function that sends.
   settings: defineTable({ key: v.string(), value: v.string() }).index('by_key', ['key']),
+
+  // What each person lets the team do with them (consent.ts; permissions.js has the list). One row a person; none for
+  // someone who joined before people were asked. `choices` holds only what they said themselves: true yes, false no.
+  consents: defineTable({
+    pid: v.string(),
+    email: v.optional(v.string()),
+    // The person's own word on that email: true it's theirs, false it isn't.
+    emailOk: v.optional(v.boolean()),
+    // before: joined before anyone was asked · waiting: joined, hasn't answered yet · agreed: answered
+    state: v.union(v.literal('before'), v.literal('waiting'), v.literal('agreed')),
+    // They went through the whole list: only what they ticked is on, also when the team asks for more later.
+    own: v.boolean(),
+    choices: v.record(v.string(), v.boolean()),
+    // Every permission they've been asked about or told of, so only what's new is asked next time.
+    asked: v.array(v.string()),
+    // The version of the team's ticks they answered.
+    terms: v.number(),
+    at: v.number(),
+    changedAt: v.optional(v.number()),
+  }).index('by_pid', ['pid']),
 
   log: defineTable({ actor: v.optional(v.string()), event: v.string(), data: v.string() }),
 

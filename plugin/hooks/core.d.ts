@@ -32,5 +32,6 @@ export function relayRetry(
   lastedMs: number,
   how?: { attached?: boolean; code?: number | null },
 ): { wait: number; quick: number; node: boolean; failures: number; giveUp: boolean }
+export function firstWord(name: unknown): string
 export function receiptWords(r: { to_name?: string; kind?: string; how?: string }): string
 export function laterLine(putOff: { from_name?: string; until: number }[] | undefined, now: number): string | null
