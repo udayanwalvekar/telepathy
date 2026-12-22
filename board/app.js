@@ -4,6 +4,7 @@
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
 import { lasted, layout, namer, titleOf } from './trace.js';
+import { NOTHING_RUNS } from '../plugin/hooks/code-red.js';
 import { TASK_ENDED, taskWords } from '../plugin/hooks/tasks.js';
 
 const cloud = document.querySelector('meta[name="tp-cloud"]')?.content || '';
@@ -188,6 +189,11 @@ const S = {
   open: null,
   view: 'list',
   offline: 0, // since when the board can't be reached
+  red: null, // Code Red, the team's switch: null until the board has said
+  redInfo: null, // what's known around it, read while its card is open
+  redWatch: null,
+  redLive: null, // the watch on its state, for as long as the page is open
+  redLost: 0, // since when nobody here knows its state: the board went away, and hasn't said it again yet
   signingOut: false,
   defaultOpened: false,
   phone: matchMedia('(max-width: 760px)'),
@@ -248,6 +254,7 @@ function startBoard(s) {
       S.team = res.team;
       if (!S.lists.mine.started) {
         loadList('mine');
+        watchRed();
         s.watch('board:waiting', {}, w => {
           if (w.status !== 'ok') return;
           S.waiting = { items: w.items, more: w.more, loaded: true };
@@ -266,6 +273,9 @@ function startBoard(s) {
     if (!down) {
       if (S.offline) {
         S.offline = 0;
+        // Back online, but what we have of Code Red is from before: unknown until the board says it again.
+        watchRed();
+        if (F.red) watchRedInfo();
         render();
       }
       return;
@@ -273,6 +283,7 @@ function startBoard(s) {
     const since = Date.now();
     offlineTimer = setTimeout(() => {
       S.offline = since;
+      S.redLost ||= since;
       render();
     }, 2500);
   });
@@ -523,7 +534,7 @@ function closeTrace() {
   F.msgs.querySelector(`[data-trace="${CSS.escape(t.id)}"]`)?.focus({ preventScroll: true });
 }
 addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || e.defaultPrevented || !S.open?.trace) return;
+  if (e.key !== 'Escape' || e.defaultPrevented || !S.open?.trace || F.red) return; // an open card takes Esc itself
   e.preventDefault();
   leaveTrace();
 });
@@ -578,10 +589,14 @@ function render() {
   queued = true;
   requestAnimationFrame(() => {
     queued = false;
+    // Code Red's button and its card's Close keep the keyboard while a live change redraws them.
+    const at = document.activeElement?.id;
     renderTop();
     renderStrip();
     renderList();
     renderConvo();
+    renderRed();
+    if (at && document.activeElement?.id !== at) document.getElementById(at)?.focus({ preventScroll: true });
   });
 }
 
@@ -591,9 +606,128 @@ function renderTop() {
     brand(),
     S.team ? h('span.team', { text: S.team }) : null,
     h('span.spacer'),
+    redButton(),
     me ? h('span.who-me', {}, face(me.id, true), h('span.myname', { text: me.name })) : null,
     h('button.textbtn', { type: 'button', on: { click: signOut } }, 'Sign out'),
   );
+}
+
+// Code Red, the team's one switch: its state in the header, and a card with the rest. Read only, like the page: a
+// browser can't switch it. While the board can't be reached nobody knows its state, so it never says "off" then, nor
+// once it's back until the board has said it again.
+const freshArgs = () => (S.redLost ? { fresh: Date.now() } : {});
+function watchRed() {
+  S.redLive?.close();
+  S.redLive = S.s.watch('codeRed:live', freshArgs(), r => {
+    if (r.status !== 'ok') return;
+    S.red = r.state;
+    if (!S.offline) S.redLost = 0;
+    render();
+  }, () => {});
+}
+/** What's around it (who can stop it, who knows, the last changes), while its card is open. */
+function watchRedInfo() {
+  S.redWatch?.close();
+  S.redWatch = S.s.watch('codeRed:status', freshArgs(), r => {
+    if (r.status !== 'ok') return;
+    S.redInfo = r;
+    render();
+  }, () => {});
+}
+function redButton() {
+  if (!S.red) return null;
+  const word = S.redLost ? 'unknown' : S.red.on ? 'on' : 'off';
+  return h(
+    'button.textbtn.red' + (word === 'on' ? '.on' : ''),
+    { type: 'button', id: 'red', 'aria-haspopup': 'dialog', 'aria-label': S.redLost ? 'Code Red: can’t tell' : null, on: { click: openRed } },
+    S.redLost ? null : h('span.rdot', { 'aria-hidden': 'true' }),
+    `Code Red ${word}`,
+  );
+}
+function openRed() {
+  if (F.red) return;
+  F.red = h('dialog.sheet', { 'aria-labelledby': 'red-title' });
+  // A press beside the card closes it. One on the card's own edges lands on the dialog too, so its box decides.
+  F.red.addEventListener('click', e => {
+    const b = F.red.getBoundingClientRect();
+    if (e.target === F.red && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) F.red.close();
+  });
+  F.red.addEventListener('close', () => {
+    S.redWatch?.close();
+    S.redWatch = S.redInfo = null;
+    F.red.remove();
+    F.red = null;
+    document.getElementById('red')?.focus();
+  });
+  watchRedInfo();
+  root.append(F.red);
+  renderRed();
+  F.red.showModal();
+}
+/** "today at 1:10 PM", "yesterday at ...", "on 19 Dec at ...". */
+const whenWords = t => `${{ 0: 'today', 1: 'yesterday' }[daysAgo(t)] ?? `on ${new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`} at ${clock(t)}`;
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const redBy = (id, key) => (key ? `The key “${key}”` : id ? nameOf(id) : 'Someone');
+function renderRed() {
+  if (!F.red) return;
+  const s = S.red;
+  const info = S.redInfo;
+  const isOwner = S.me.role === 'owner' && !S.me.agent_of;
+  const mayStop = !!info?.can_switch_off.some(p => p.id === S.me.id);
+  const said = s.version ? `${redBy(s.changed_by?.id, s.changed_by_key)} switched it ${s.on ? 'on' : 'off'} ${whenWords(s.changed_at)}.` : 'It has never been switched on.';
+  const line = (pic, title, sub, end) =>
+    h('li', {}, pic, h('span.who', {}, h('span.n', { text: title }), sub ? h('span.s', { text: sub }) : null), end ? h('span.time', { text: end }) : null);
+  const owner = [...S.people.values()].find(p => p.role === 'owner' && !p.agent_of);
+  const how = !info
+    ? null
+    : S.redLost
+      ? mayStop && 'To make sure it’s off, tell your agent “code red off” in any chat.'
+      : s.on
+        ? mayStop
+          ? 'To switch it off, tell your agent “code red off” in any chat.'
+          : `To get it switched off, ask ${info.can_switch_off.map(p => nameOf(p.id)).join(' or ')}.`
+        : isOwner
+          ? `To switch it on, type “/code-red on” in Claude Code. It asks for your Touch ID, and it works only on ${info.on_with?.key ? info.on_with.key.label : 'the Mac that made this team'}.`
+          : owner && `Only ${owner.name} can switch it on.`;
+  const missing = [...new Set((info?.laptops ?? []).filter(l => !l.heard).map(l => l.person_id))].map(id => (id === S.me.id ? 'a laptop of yours' : person(id).agent_of ? person(id).name : `${person(id).name}’s laptop`));
+  const addable = isOwner && info && [...S.people.values()].find(p => !p.left && !p.agent_of && !info.can_switch_off.some(x => x.id === p.id));
+  const top = F.red.scrollTop;
+  fill(
+    F.red,
+    h(
+      'div.shead',
+      {},
+      h('h2', { id: 'red-title', text: S.redLost ? 'Can’t tell if Code Red is on' : `Code Red is ${s.on ? 'on' : 'off'}` }),
+      h('button.textbtn', { type: 'button', id: 'red-close', on: { click: () => F.red.close() } }, 'Close'),
+    ),
+    h('p', { text: S.redLost ? `Can’t reach your board since ${clock(S.redLost)}. Code Red was ${s.on ? 'on' : 'off'} then.` : said }),
+    h('p.mut', { text: 'While it’s on, your team’s agents can do tasks by themselves. ' + NOTHING_RUNS }),
+    how ? h('p', { text: how }) : null,
+    info
+      ? [
+          h('h3', { text: 'Can switch it off' }),
+          h(
+            'ul',
+            {},
+            info.can_switch_off.map(p => line(face(p.id, true), nameOf(p.id), person(p.id).role === 'owner' ? 'Owner' : isOwner ? 'Added by you' : null)),
+            (info.keys ?? []).map(k => line(h('span.av.sm.agent', { vars: { '--h': hue(k.id) }, 'aria-hidden': 'true', text: initials(k.name).slice(0, 1) }), k.name, 'A tool that can only switch it off', k.used_at ? `Last used ${whenWords(k.used_at)}` : 'Never used')),
+          ),
+          // An example with someone it's true of: a teammate who can't switch it off yet.
+          addable ? h('p.mut', { text: `To add someone, tell your agent. For example: “let ${firstName(addable.id)} switch Code Red off”.` }) : null,
+          info.laptops_total && s.version && !S.redLost && info.state.version === s.version
+            ? [
+                h('h3', { text: `Who knows it’s ${s.on ? 'on' : 'off'}` }),
+                h('p', { text: `${info.laptops_heard} of ${info.laptops_total} laptops know.${missing.length ? ` Not yet: ${missing.join(', ')}.` : ''}` }),
+                info.laptops_heard < info.laptops_total ? h('p.mut', { text: 'One that doesn’t may be asleep, offline, without a chat open, or on an older Telepathy.' }) : null,
+              ]
+            : null,
+          info.changes?.length
+            ? [h('h3', { text: 'Last changes' }), h('ul', {}, info.changes.slice(0, 10).map(c => line(h(`span.rdot${c.on ? '.lit' : ''}`, { 'aria-hidden': 'true' }), `${c.on ? 'On' : 'Off'}, by ${c.key ? `the key “${c.key}”` : (c.by === S.me.name ? 'you' : (c.by ?? 'someone'))}`, null, cap(whenWords(c.at)))))]
+            : null,
+        ]
+      : [h('span.sk.sk-line', { vars: { width: '40%' }, 'aria-hidden': 'true' }), h('span.sk.sk-line', { vars: { width: '70%' }, 'aria-hidden': 'true' })],
+  );
+  F.red.scrollTop = top;
 }
 
 function renderStrip() {
