@@ -24,6 +24,8 @@ export type CardNote = {
   refused?: { tool: string; path: string; why: string; pattern?: string }[]
   /** A question the answerer tried and couldn't answer: why. */
   answer_error?: string
+  /** A line the board wrote itself ('joined': someone joined with an invite you made), not a message from anyone. */
+  board_line?: string
 }
 
 export type LineInfo = {

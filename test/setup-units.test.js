@@ -11,7 +11,8 @@ import { parseInvite } from '../src/setup/join.js';
 import { regionFor } from '../src/setup/region.js';
 import { STARTING_POINTS, USES, settingsFor } from '../src/setup/starting-points.js';
 import { cutAnsi, keys } from '../src/setup/ui.js';
-import { parsePeople } from '../src/setup/owner.js';
+import { parsePeople, refreshInvites } from '../src/setup/owner.js';
+import { sha256 } from '../src/crypto.js';
 import { isOfficial } from '../src/setup/install.js';
 import { ROOT } from './sandbox.js';
 
@@ -22,8 +23,19 @@ describe('setup and join, part by part', () => {
       assert.deepEqual(parseInvite(pasted), {
         site: 'https://happy-otter-123.convex.site',
         code: 'tp_0123456789abcdef0123456789abcdef',
+        secret: null,
         link,
       });
+    // Another laptop's line carries its vouch secret after the link, outside it: found here, never part of the link.
+    const secret = 'tpv_fedcba9876543210fedcba9876543210';
+    for (const pasted of [`Join my team on Telepathy: ${link} ${secret}`, `"${link} ${secret}"`, `${link}\n${secret}`])
+      assert.deepEqual(parseInvite(pasted), {
+        site: 'https://happy-otter-123.convex.site',
+        code: 'tp_0123456789abcdef0123456789abcdef',
+        secret,
+        link,
+      });
+    assert.equal(parseInvite(`${link}#${secret}`).secret, null, 'never read from inside the link');
     assert.equal(parseInvite('https://happy-otter-123.convex.site/join'), null, 'no code, no invite');
     assert.equal(parseInvite('https://x.convex.site/join#tp_short'), null);
   });
@@ -148,5 +160,78 @@ describe('setup and join, part by part', () => {
       new RegExp(`npx -y -- (@udayanwalvekar/telepathy@${v.replace(/\./g, '\\.')}|github:udayanwalvekar/telepathy#[0-9a-f]{40}) setup --json`).test(page),
       'SETUP.md names the owner’s command',
     );
+  });
+});
+
+describe('setup’s saved invite lines, checked with the board first', () => {
+  const URL = 'https://happy-otter-123.convex.site';
+  const lineFor = n => `Join my team on Telepathy: ${URL}/join#tp_${sha256(n).slice(0, 32)}`;
+  const hashOf = n => sha256(`tp_${sha256(n).slice(0, 32)}`);
+  /** A stand-in board: `states` by person, and every call it got. */
+  function board(states, { fail = false, drop = null } = {}) {
+    const calls = { states: [], made: [] };
+    return {
+      calls,
+      inviteStates: async hashes => {
+        calls.states.push(hashes.length);
+        if (fail) throw new Error('board unreachable');
+        const invites = {};
+        for (const [n, s] of Object.entries(states)) if (hashes.includes(hashOf(n)) && n !== drop) invites[hashOf(n)] = s;
+        return { status: 'ok', invites };
+      },
+      makeInvite: async ({ name, replaces }) => {
+        calls.made.push({ name, replaces: replaces ?? null });
+        return { token: `tp_${sha256('new ' + name).slice(0, 32)}`, instant: true, expiresAt: Date.now() + 86_400_000 };
+      },
+      inviteLine: token => `Join my team on Telepathy: ${URL}/join#${token}`,
+    };
+  }
+  const saved = names => Object.fromEntries(names.map(n => [n, { line: lineFor(n), at: Date.now(), url: URL }]));
+
+  it('a lookup that fails, or an answer that’s missing, stops setup: no new line while an old one may still work', async () => {
+    for (const opts of [{ fail: true }, { drop: 'Kabir' }]) {
+      const b = board({ Kabir: { state: 'unused', instant: true, expiresAt: Date.now() + 3600_000 }, Vikram: { state: 'expired' } }, opts);
+      await assert.rejects(
+        refreshInvites({ client: b, invites: saved(['Kabir', 'Vikram']), people: ['Kabir', 'Vikram'], url: URL }),
+        e => e.code === 'invites' && /no new line was made/.test(e.message),
+      );
+      assert.deepEqual(b.calls.made, [], JSON.stringify(opts));
+    }
+  });
+
+  it('asks in batches of 50, with no cap: all 120 saved lines are checked', async () => {
+    const names = Array.from({ length: 120 }, (_, i) => `P${i}`);
+    const b = board(Object.fromEntries(names.map(n => [n, { state: 'unused', instant: true, expiresAt: Date.now() + 3600_000 }])));
+    await refreshInvites({ client: b, invites: saved(names), people: names, url: URL });
+    assert.deepEqual(b.calls.states, [50, 50, 20]);
+    assert.deepEqual(b.calls.made, [], 'every one still good: none replaced');
+  });
+
+  it('keeps a good line; marks used ones joined or waiting; replaces confirmed-gone ones, and ends a still-working one in the same write', async () => {
+    const soon = Date.now() + 5 * 60_000;
+    const later = Date.now() + 3600_000;
+    const b = board({
+      Good: { state: 'unused', instant: true, expiresAt: later },
+      Joined: { state: 'used', instant: true },
+      Waits: { state: 'used', instant: false, waiting: true },
+      Gone: { state: 'expired', instant: true },
+      Unknown: { state: 'unknown' },
+      Old: { state: 'unused', instant: false, expiresAt: later },
+      Soon: { state: 'unused', instant: true, expiresAt: soon },
+    });
+    const people = ['Good', 'Joined', 'Waits', 'Gone', 'Unknown', 'Old', 'Soon', 'New'];
+    const writes = [];
+    const out = await refreshInvites({ client: b, invites: saved(people.slice(0, 7)), people, url: URL, onWrite: all => writes.push(structuredClone(all)) });
+    assert.equal(out.Good.line, lineFor('Good'));
+    assert.deepEqual([out.Joined.joined, out.Joined.waiting], [true, false]);
+    assert.deepEqual([out.Waits.joined, out.Waits.waiting], [false, true]);
+    assert.deepEqual(b.calls.made, [
+      { name: 'Gone', replaces: null },
+      { name: 'Unknown', replaces: null },
+      { name: 'Old', replaces: hashOf('Old') },
+      { name: 'Soon', replaces: hashOf('Soon') },
+      { name: 'New', replaces: null },
+    ]);
+    assert.ok(writes.length >= 6);
   });
 });

@@ -40,11 +40,13 @@ export async function freshTeam() {
   const homes = [];
   const owner = new Client((homes.push(tmpHome()), homes.at(-1)));
   await owner.join(url, code, { name: 'Udayan' });
-  // Everyone new waits for approval; the owner checks the pairing code their screen shows.
+  // The invite is the key: everyone joins straight in. The board tells the owner in a line of its own; the owner's
+  // laptop takes those lines here, so each test starts with an empty inbox.
   const add = async (name, extra = {}) => {
     const c = new Client((homes.push(tmpHome()), homes.at(-1)));
-    const out = await c.join(url, await owner.invite({ name, ...extra }));
-    await owner.approve(out.pairCode);
+    const out = await c.join(url, await owner.invite({ name, ...extra }), { label: `${name}’s laptop` });
+    if (out.status !== 'active') throw new Error(`${name} joined as ${out.status}`);
+    await takeBoardLines(owner);
     return c;
   };
   const cleanup = async clients => {
@@ -53,6 +55,15 @@ export async function freshTeam() {
     madeHomes.clear();
   };
   return { url, owner, add, homes, cleanup };
+}
+
+/** The laptop takes the board's own lines waiting for it (only those, and only up to the first message that isn't one). */
+export async function takeBoardLines(c) {
+  const { messages } = await c.call('query', anyApi.messages.pending);
+  for (const m of messages) {
+    if (!m.system) break;
+    await c.call('mutation', anyApi.messages.ack, { id: m.id });
+  }
 }
 
 export const waitFor = async (ok, ms = 5000) => {

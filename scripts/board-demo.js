@@ -27,16 +27,17 @@ const laptop = name => {
 };
 const meera = laptop('Meera');
 await meera.join(url, code, { name: 'Meera Iyer' });
+// The invite is the key: each laptop is in as soon as it joins.
 const add = async (name, opts) => {
   const c = laptop(name.split(' ')[0]);
-  await meera.approve((await c.join(url, await meera.invite(opts))).pairCode);
+  await c.join(url, await meera.invite(opts));
   return c;
 };
 const arjun = await add('Arjun Mehta', { name: 'Arjun Mehta', role: 'admin' });
 const kabir = await add('Kabir Shah', { name: 'Kabir Shah', group: 'Product' });
 const sara = await add('Sara Thomas', { name: 'Sara Thomas', group: 'Design' });
 const studio = laptop('Studio');
-await meera.approve((await studio.join(url, await meera.invite({ kind: 'agent', name: 'Studio Mac' }))).pairCode);
+await studio.join(url, await meera.invite({ kind: 'agent', name: 'Studio Mac' }));
 for (const c of [arjun, kabir, sara, studio]) await c.people();
 
 // When it was sent, as a clock time on a day before today: how long ago that is.

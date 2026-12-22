@@ -60,11 +60,15 @@ export const peek = internalQuery({
   },
 });
 
-/** Tests age a board link or a waiting browser to prove an old one is refused. */
+/** Tests age a board link, an invite (by its hash) or a waiting browser to prove an old one is refused. */
 export const age = internalMutation({
-  args: { link: v.optional(v.string()), did: v.optional(v.string()), ms: v.number() },
+  args: { link: v.optional(v.string()), invite: v.optional(v.string()), did: v.optional(v.string()), ms: v.number() },
   handler: async (ctx, a) => {
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    if (a.invite) {
+      const i = await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', a.invite!)).unique();
+      if (i) await ctx.db.patch('invites', i._id, { expiresAt: i.expiresAt - a.ms });
+    }
     if (a.link) {
       const l = await ctx.db.query('boardLinks').withIndex('by_hash', q => q.eq('hash', a.link!)).unique();
       if (l) await ctx.db.patch('boardLinks', l._id, { expiresAt: l.expiresAt - a.ms });
@@ -116,5 +120,85 @@ export const clearLimits = internalMutation({
   handler: async ctx => {
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
     for (const row of await ctx.db.query('limits').take(10_000)) await ctx.db.delete('limits', row._id);
+  },
+});
+
+/** Tests play a laptop or browser that joined before 0.1.2 and still waits for its code to be approved (since 0.1.2 an
+ * invite or a board link lets it in at once). `newPerson` also plays their person not let in yet. */
+export const pend = internalMutation({
+  args: { did: v.string(), newPerson: v.optional(v.boolean()) },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.did)).unique();
+    if (!d) return {};
+    await ctx.db.patch('devices', d._id, {
+      status: 'pending',
+      approvedBy: undefined,
+      ...(d.kind === 'browser' ? { until: Date.now() + 15 * 60_000 } : {}),
+    });
+    for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', a.did)).take(100)) await ctx.db.delete('sessions', s._id);
+    if (a.newPerson) {
+      const p = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', d.pid)).unique();
+      if (p) await ctx.db.patch('people', p._id, { approved: false });
+    }
+    return {};
+  },
+});
+
+/** Tests play an invite left in the board from before 0.1.2: no `instant`, no laptop recorded, seven days. */
+export const oldInvite = internalMutation({
+  args: { hash: v.string(), name: v.string(), createdBy: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: 'member', createdBy: a.createdBy, expiresAt: Date.now() + 7 * 86_400_000 });
+    return {};
+  },
+});
+
+/** Tests play a board that lies: a cut-off laptop shown as active again. */
+export const revive = internalMutation({
+  args: { did: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.did)).unique();
+    if (d) await ctx.db.patch('devices', d._id, { status: 'active' });
+    return {};
+  },
+});
+
+/** Tests make a laptop look older (when it joined), for the first-day rule on cutting off. */
+export const ageDevice = internalMutation({
+  args: { did: v.string(), ms: v.number() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const d = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.did)).unique();
+    if (d) await ctx.db.patch('devices', d._id, { joinedAt: (d.joinedAt ?? d._creationTime) - a.ms });
+    return {};
+  },
+});
+
+/** Tests look at everything the board keeps about invites, laptops and its log (to prove a secret never got here). */
+export const dump = internalQuery({
+  args: {},
+  handler: async ctx => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    return {
+      invites: await ctx.db.query('invites').take(10_000),
+      devices: await ctx.db.query('devices').take(10_000),
+      log: await ctx.db.query('log').take(10_000),
+      messages: await ctx.db.query('messages').take(10_000),
+    };
+  },
+});
+
+/** Tests play a board that lies: one laptop's vouch shown on another laptop too. */
+export const copyVouch = internalMutation({
+  args: { from: v.string(), to: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const f = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.from)).unique();
+    const t = await ctx.db.query('devices').withIndex('by_did', q => q.eq('did', a.to)).unique();
+    if (f?.vouch && t) await ctx.db.patch('devices', t._id, { vouch: f.vouch });
+    return {};
   },
 });

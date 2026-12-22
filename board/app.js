@@ -1,4 +1,4 @@
-// Telepathy's board in a browser: sign in with a one-time link and a pairing code, then read your conversations
+// Telepathy's board in a browser: sign in with a one-time link from your laptop, then read your conversations
 // live. Read only: nothing here sends a message. Its only write marks what you've seen.
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
@@ -71,7 +71,29 @@ function idb(mode, fn) {
 }
 const loadKey = () => idb('readonly', s => s.get(cloud));
 const saveKey = k => idb('readwrite', s => s.put(k, cloud));
-const dropKey = () => idb('readwrite', s => s.delete(cloud)).catch(() => {});
+/** Forgets this browser's saved key only if it's still the one `did` was signed in with, in one storage step: an old
+ * tab whose session ended (signed out by a newer link) never deletes the key the newer link saved. */
+const dropKey = did =>
+  new Promise(resolve => {
+    const open = indexedDB.open('telepathy', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('keys');
+    open.onerror = () => resolve(false);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('keys', 'readwrite');
+      const store = tx.objectStore('keys');
+      let dropped = false;
+      const req = store.get(cloud);
+      req.onsuccess = () => {
+        if (req.result && did && req.result.did === did) {
+          store.delete(cloud);
+          dropped = true;
+        }
+      };
+      tx.oncomplete = () => resolve(dropped);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    };
+  });
 
 // ---------- Sign-in screens ----------
 
@@ -84,10 +106,9 @@ function gate(...content) {
 const ENDED = {
   none: [
     'Open your board from your laptop',
-    'Ask your Claude to “open my board”. It gives you a link that works once, for five minutes. This browser then shows a code, and you approve it from your laptop.',
+    'Ask your Claude to “open my Telepathy board”, or run telepathy board --open on your laptop. It opens your board here with a link that works once, for five minutes.',
   ],
   link: ['This link no longer works', 'Each link opens your board once, within five minutes. Ask your Claude to open your board again for a new one.'],
-  timeout: ['This code ran out before it was approved', 'Ask your Claude to open your board again. You’ll get a new link and a new code.'],
   'cut-off': ['This browser has been cut off', 'It can no longer read your board. To read it here again, ask your Claude to open your board.'],
   'signed-out': ['Signed out', 'This browser can no longer read your board. To open it here again, ask your Claude to open your board.'],
   network: ['Can’t reach your board', 'Check your connection, then try again.'],
@@ -101,79 +122,38 @@ function ended(kind) {
   );
 }
 
-function welcome(token) {
-  const err = h('p.err', { role: 'alert' });
-  const btn = h('button.btn', { type: 'button', on: { click: go } }, 'Continue');
-  gate(
-    h('h1', { text: 'Open your board in this browser' }),
-    h('p', { text: 'Press Continue and this browser shows a six-digit code. Approve that code from your laptop, and your board opens here.' }),
-    btn,
-    err,
-    h('p.small', { text: 'Only continue if you asked your Claude to open your board.' }),
-  );
-  async function go() {
-    btn.disabled = true;
-    btn.textContent = 'Making this browser’s key…';
-    err.textContent = '';
-    try {
-      const key = await newBrowserKey();
-      const s = new BoardSession(convex, key, { onEnd });
-      const out = await s.redeem(token, browserLabel(navigator.userAgent));
+/** A one-time link from the person's laptop: this browser makes its own key, uses the link, and opens the board. An
+ * earlier key this browser had is signed out once the new one is in (it may have been someone else's board). */
+async function welcome(token, oldKey = null) {
+  gate(h('div.waiting', { role: 'status' }, h('span.dot'), h('span', { text: 'Opening your board…' })));
+  try {
+    const key = await newBrowserKey();
+    const s = new BoardSession(convex, key, { onEnd });
+    const out = await s.redeem(token, browserLabel(navigator.userAgent));
+    sessionStorage.removeItem('tp-token');
+    await saveKey({ ...key, did: out.did });
+    await s.signIn();
+    if (oldKey && oldKey.did !== out.did) {
+      const old = new BoardSession(convex, oldKey, { onEnd: () => {} });
+      Promise.race([old.signIn().then(() => old.signOut()), new Promise(r => setTimeout(r, 5000))])
+        .catch(() => {})
+        .finally(() => old.close());
+    }
+    return startBoard(s);
+  } catch (e) {
+    if (e.code === 'bad-link') {
       sessionStorage.removeItem('tp-token');
-      await saveKey({ ...key, did: out.did });
-      pairing(s, out);
-    } catch (e) {
-      if (e.code === 'bad-link') {
-        sessionStorage.removeItem('tp-token');
-        return ended('link');
-      }
-      btn.disabled = false;
-      btn.textContent = 'Continue';
-      err.textContent =
-        e.code === 'stale'
-          ? 'This computer’s clock is off by more than a minute. Set the time right, then press Continue.'
-          : 'Couldn’t reach your board. Check your connection, then press Continue again.';
+      return ended('link');
     }
-  }
-}
-
-async function pairing(s, info) {
-  const code = info.pairCode;
-  const d = code.replace('-', '').split('');
-  gate(
-    h('h1', { text: 'Approve this browser from your laptop' }),
-    h('p', {}, 'Ask your Claude to approve this code, or run ', h('span.cmd.mono', { text: `telepathy approve ${code}` }), ' on your laptop.'),
-    h(
-      'div.code',
-      { role: 'img', 'aria-label': `Pairing code ${d.join(' ')}` },
-      d.slice(0, 3).map(x => h('span.mono', { text: x })),
-      h('span.gap'),
-      d.slice(3).map(x => h('span.mono', { text: x })),
-    ),
-    h('p', { text: 'Approve only a code you can see here, on your own screen.' }),
-    h('div.waiting', { role: 'status' }, h('span.dot'), h('span', { text: `Waiting for your approval. The code works until ${clock(info.until)}.` })),
-  );
-  let done = false;
-  let stop = null;
-  const timer = setInterval(() => Date.now() > info.until && finish('timeout'), 5000);
-  async function finish(how) {
-    if (done) return;
-    done = true;
-    clearInterval(timer);
-    stop?.();
-    if (how === 'active') {
-      try {
-        await s.signIn();
-        return startBoard(s);
-      } catch (e) {
-        if (!['cut-off', 'pending', 'no-device'].includes(e.code)) return ended('network');
-        how = 'cut-off';
-      }
+    if (e.code === 'stale') {
+      sessionStorage.removeItem('tp-token');
+      return gate(
+        h('h1', { text: 'This computer’s clock is off' }),
+        h('p', { text: 'It’s off by more than a minute. Set the time right, then ask your Claude to open your board again.' }),
+      );
     }
-    await dropKey();
-    ended(how === 'timeout' || how === 'not-approved' ? 'timeout' : how === 'cut-off' ? 'cut-off' : 'none');
+    ended('network');
   }
-  stop = await s.watchApproval(res => (res.status === 'pending' ? null : finish(res.status)));
 }
 
 /** The first answer to "am I approved?" for a key this browser already has. */
@@ -241,8 +221,9 @@ const otherIn = key => {
 const rowFor = key => S.lists.mine.rows.get(key) || S.lists.team.rows.get(key);
 
 function onEnd(why) {
+  const did = S.s?.key?.did;
   S.s?.close();
-  dropKey();
+  dropKey(did);
   ended(S.signingOut ? 'signed-out' : why === 'network' ? 'network' : 'cut-off');
 }
 
@@ -739,7 +720,7 @@ function renderConvo() {
       prev = null;
     }
     kids.push(bubble(o, m, prev, mineRow, { before: list[i - 1], after: list[i + 1] }));
-    prev = m;
+    prev = m.system ? null : m;
   });
   fill(el, ...kids);
   if (o.stick || (o.atBottom && !o.prepend)) {
@@ -757,6 +738,8 @@ const KIND = { question: 'Question', task: 'Task', result: 'Result' };
 const FOLD_CHARS = 700;
 const FOLD_LINES = 9;
 function bubble(o, m, prev, mineRow, near) {
+  // A line the board wrote itself ("Riya Sen joined from …"): centred, quiet, no one's message.
+  if (m.system) return h('div.sys', { 'data-id': m.id }, h('span', { text: m.text }), h('span.when', { text: ` · ${clock(m.sent_at)}` }));
   // Yours on the right. In someone else's conversation (the owner reading), both people sit on the left, named.
   const right = mineRow && m.from === S.me.id;
   const cont = prev && prev.from === m.from && m.sent_at - prev.sent_at < 5 * 60_000;
@@ -829,6 +812,9 @@ async function boot() {
   } catch {
     key = null;
   }
+  // A link from the person's laptop comes first, whatever this browser had: it signs in as the link's owner and is
+  // spent, and this browser's earlier place on the board is signed out once the new one is in.
+  if (token) return welcome(token, key?.did ? key : null);
   if (key?.did) {
     const s = new BoardSession(convex, key, { onEnd });
     const st = await firstApproval(s);
@@ -840,12 +826,11 @@ async function boot() {
       } catch (e) {
         if (!['cut-off', 'pending', 'no-device'].includes(e.code)) return ended('network');
       }
-    } else if (st.status === 'pending' && !token) return pairing(s, st);
-    // Cut off, ran out, or a fresh link while an old code waited: this browser starts over.
-    await dropKey();
-    if (!token) return ended(st.status === 'cut-off' ? 'cut-off' : st.status === 'not-approved' ? 'timeout' : 'none');
+    }
+    // Cut off, or left waiting from before links opened the board by themselves: this browser starts over.
+    await dropKey(key.did);
+    return ended(st.status === 'cut-off' ? 'cut-off' : 'none');
   }
-  if (token) return welcome(token);
   ended('none');
 }
 // A new link pasted into a tab that's already open on the board starts over with it.

@@ -30,5 +30,5 @@ folder on the never-read list; say why if it does.
 
 Passwords and key files, .env files, SSH, cloud logins, browser profiles and keychains are never opened whatever the
 locks say. Nothing is answered until at least one folder is picked. A change to the locks stops any answer that's being
-written at that moment, and nothing of it is sent. A question from a teammate's new laptop (one this laptop hasn't
-seen before) is never answered for them until the person trusts that laptop.
+written at that moment, and nothing of it is sent. A question from a teammate's new laptop (one no laptop of theirs
+still on the team vouched for) is never answered for them until the person trusts that laptop.

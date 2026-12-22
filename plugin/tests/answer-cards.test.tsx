@@ -79,3 +79,29 @@ test('Edit opens the draft in a box holding its words', async ($, on) => {
   expect((box as { props?: { value?: string } })?.props?.value).toBe(draft.text)
   await ui.unmount()
 })
+
+test('a line the board wrote itself ("… joined from …") shows as the board’s, with Done only: no Read, Reply or Ask Claude', async ($, on) => {
+  const line = {
+    id: 'm_000000000000000000000009',
+    from: 'p_riya',
+    from_name: 'Riya Sen',
+    kind: 'note',
+    text: 'Riya Sen joined from Riya’s MacBook Air',
+    reply_to: null,
+    sent_at: NOW,
+    verified: false,
+    mine: false,
+    board_line: 'joined',
+  }
+  on('clock.now', () => ({ value: NOW + 2 * 60_000 }))
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'notes' ? { value: { value: { shape: 'notes-2', value: [line] }, version: 1 } } : next(e),
+  )
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^Board · $/ }))?.text).toBe('Board · ')
+  expect((await ui.find({ type: 'Text', text: /^Riya Sen joined from Riya’s MacBook Air$/ }))?.text).toBe('Riya Sen joined from Riya’s MacBook Air')
+  expect((await ui.find({ key: `done-${line.id}` }))?.key).toBe(`done-${line.id}`)
+  for (const key of [`read-${line.id}`, `reply-${line.id}`, `ask-${line.id}`, `dismiss-${line.id}`]) expect(await ui.find({ key })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /proof didn’t check out/ })).toBe(undefined)
+  await ui.unmount()
+})

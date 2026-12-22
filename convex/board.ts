@@ -1,9 +1,9 @@
-// The board in a browser: the one-time link that opens it, its sign-in with a pairing code, and what it reads.
+// The board in a browser: the one-time link that opens it, its sign-in, and what it reads.
 //
-// Signing in keeps the laptop's safety. The person's laptop makes a one-time link (five minutes; the token sits in the
-// link's fragment, so no server log ever holds it). The browser makes its own key, redeems the token, and shows a
-// six-digit pairing code. Nothing is readable until the person approves that code from their laptop. Then the
-// browser signs in like a laptop (a pass of an hour, renewed while the page is open) and can be cut off like one.
+// The person's laptop makes a one-time link (five minutes; the token sits in the link's fragment, so no server log
+// ever holds it) and opens it in their browser. The browser makes its own key and redeems the token: that's the
+// sign-in, with no code to check (since 0.1.2). The browser then signs in like a laptop (a pass of an hour, renewed
+// while the page is open) and can be cut off like one.
 //
 // Reading is lean, because Convex's free plan allows 1 GB of reads a month for the whole team:
 //   threads / history   one page at a time, read once
@@ -17,11 +17,11 @@ import { action, internalMutation, internalQuery, mutation, query, type QueryCtx
 import { slowDown } from './limits';
 import {
   LINK_MS,
-  PAIR_MS,
   SKEW_MS,
   boardText,
   callerByPass,
   canRead,
+  cleanText,
   device,
   endPasses,
   getSetting,
@@ -62,8 +62,8 @@ export const makeLink = mutation({
   },
 });
 
-/** The browser redeems its link with its own new key. It joins as a browser of the link's person, waiting for that
- * person to approve its pairing code from their laptop. A link works once, for five minutes. */
+/** The browser redeems its link with its own new key, and is in: a browser of the link's person. The link came from
+ * that person's own laptop, which opened it, so it's the proof. A link works once, for five minutes. */
 const redeemArgs = {
   token: v.string(),
   publicKey: v.string(),
@@ -73,10 +73,10 @@ const redeemArgs = {
   time: v.number(),
   proof: v.string(),
 };
-type Redeemed = { did: string; pairCode: string; name: string; until: number };
+type Redeemed = { did: string; name: string; status: 'active' };
 
-/** What became of a link this person made: not opened yet, or opened by a browser now waiting with its pairing code,
- * or approved. Setup shows that code on the laptop so the person checks it matches the browser's screen. */
+/** What became of a link this person made: not opened yet, or opened (approved). A browser left waiting from before
+ * 0.1.2 shows as waiting, with its pairing code. */
 export const linkState = query({
   args: { pass: v.string(), hash: v.string() },
   handler: async (ctx, a) => {
@@ -133,23 +133,26 @@ export const redeemTx = internalMutation({
     if (!p || p.removed) throw refuse('bad-link', 'This link is for someone no longer on the team');
     if ((await device(ctx, a.did)) || (await ctx.db.query('devices').withIndex('by_publicKey', q => q.eq('publicKey', a.publicKey)).unique()))
       throw refuse('exists', 'This browser is already on the team');
+    // A link made by a laptop that has since been cut off opens nothing.
+    const maker = await device(ctx, link.madeBy);
+    if (!maker || maker.status !== 'active') throw refuse('bad-link', 'This link came from a laptop that has been cut off');
     await ctx.db.insert('devices', {
       did: a.did,
       pid: link.pid,
       publicKey: a.publicKey,
-      label: (a.label ?? 'Browser').slice(0, 80),
+      label: cleanText(a.label ?? '') || 'Browser',
       kind: 'browser',
-      status: 'pending',
+      status: 'active',
+      approvedBy: link.pid,
       alg: a.alg,
-      until: Date.now() + PAIR_MS,
     });
     await ctx.db.patch('boardLinks', link._id, { usedAt: Date.now(), browser: a.did });
     await log(ctx, link.pid, 'board.redeemed', { did: a.did });
-    return { did: a.did, pairCode: await pairCode(a.publicKey), name: p.name, until: Date.now() + PAIR_MS };
+    return { did: a.did, name: p.name, status: 'active' };
   },
 });
 
-/** A waiting browser (or a laptop that just joined) asks whether it has been approved. It proves it holds its key,
+/** A browser or a laptop asks whether it's in (since 0.1.2 nothing new waits; older laptops still ask). It proves it holds its key,
  * and learns nothing but its own status. Live: it hears the approval the moment it happens. */
 export const pairing = query({
   args: { did: v.string(), sig: v.string() },
@@ -219,6 +222,8 @@ const messageView = (m: Message) => ({
   open: m.open === true,
   answered_at: m.answeredAt ?? null,
   answered_by: m.answeredBy ?? null,
+  // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
+  ...(m.system ? { system: m.system } : {}),
 });
 
 /** My conversations (or, for the owner, everyone's), newest first, within a window of lastAt. */

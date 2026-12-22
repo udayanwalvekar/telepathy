@@ -9,14 +9,14 @@
 //      laptop joins with it. The deploy key stays only on this laptop (mode 600).
 //   4. The starting point's rules and guidelines are saved, and an invite line is made for each teammate.
 //   5. The `telepathy` command, the Claude Code add-on and the Telepathy skill (Claude and Codex) are installed.
-//   6. The board opens in the browser; its pairing code is checked here and approved.
+//   6. The board opens in the browser, from a one-time link this laptop made (no code to check, since 0.1.2).
 //
 // Every step is saved as it finishes (~/.telepathy/setup.json), so running the same line again picks up where it
 // stopped: after a sign-in, after an answer an agent had to go and ask for, or after Ctrl-C.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client, homeDir, newInviteCode } from '../client.js';
+import { Client, homeDir, newInviteCode, parseToken } from '../client.js';
 import { sha256 } from '../crypto.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
@@ -297,14 +297,13 @@ async function setup(flags, ui, home) {
     if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && locks.mode !== flags.answers))
       writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
-    const invites = readInvites(home);
-    for (const name of A.people) {
-      const had = invites[name];
-      if (had && had.url === target.url && had.at > Date.now() - 6.5 * 24 * 3600_000) continue;
-      const code = await client.invite({ name });
-      invites[name] = { line: client.inviteLine(code), at: Date.now(), url: target.url };
-      writeSecret(invitesFile(home), JSON.stringify(invites, null, 2));
-    }
+    const invites = await refreshInvites({
+      client,
+      invites: readInvites(home),
+      people: A.people,
+      url: target.url,
+      onWrite: all => writeSecret(invitesFile(home), JSON.stringify(all, null, 2)),
+    });
     if (A.people.length)
       ui.ok(`${A.people.length === 1 ? 'An invite' : `${A.people.length} invites`} made: ${A.people.join(', ')}`);
 
@@ -324,6 +323,57 @@ async function setup(flags, ui, home) {
 }
 
 const invitesFile = home => path.join(ownerDir(home), 'invites.json');
+
+/**
+ * The invite line each person gets, checked with the board first. A saved line is shown again only if the board says
+ * it's unused, made by 0.1.2 (in at once) and good for a while. Used: that person joined, or waits for their code to be
+ * approved; no new line. Otherwise a new line, and one that might still work stops working in the same write. If the
+ * board can't say where a line stands (the lookup fails, or an answer is missing), it stops: never a second line while
+ * the first may still let someone in. Looked up 50 at a time. Returns the invites, saved after each change by onWrite.
+ */
+export async function refreshInvites({ client, invites, people, url, onWrite = () => {}, now = () => Date.now() }) {
+  const saved = people.filter(n => invites[n]?.url === url && parseToken(invites[n].line).code);
+  const hashOf = n => sha256(parseToken(invites[n].line).code);
+  const states = {};
+  const cantSay = why =>
+    new ConvexStepError(
+      'invites',
+      'Couldn’t check your saved invite lines with your board, so no new line was made (an old one may still work). Run the same line again.',
+      why,
+    );
+  for (let i = 0; i < saved.length; i += 50) {
+    const batch = saved.slice(i, i + 50).map(hashOf);
+    let r;
+    try {
+      r = await client.inviteStates(batch);
+    } catch (e) {
+      throw cantSay(String(e?.message ?? e));
+    }
+    for (const h of batch) {
+      if (!r?.invites?.[h]?.state) throw cantSay(`no answer for one saved line (${r?.status ?? 'no status'})`);
+      states[h] = r.invites[h];
+    }
+  }
+  for (const name of people) {
+    const had = invites[name];
+    const st8 = saved.includes(name) ? states[hashOf(name)] : null;
+    if (st8?.state === 'used') {
+      const next = { ...had, joined: !st8.waiting, waiting: !!st8.waiting };
+      if (JSON.stringify(next) !== JSON.stringify(had)) {
+        invites[name] = next;
+        onWrite(invites);
+      }
+      continue;
+    }
+    if (st8?.state === 'unused' && st8.instant && st8.expiresAt > now() + 15 * 60_000) continue;
+    // Confirmed gone (ran out, or the board doesn't have it), or still working (made before 0.1.2, or nearly out): a
+    // still-working one is ended by the same write that makes its replacement.
+    const made = await client.makeInvite({ name, ...(st8?.state === 'unused' ? { replaces: hashOf(name) } : {}) });
+    invites[name] = { line: client.inviteLine(made.token), at: now(), url, expiresAt: made.expiresAt, instant: made.instant };
+    onWrite(invites);
+  }
+  return invites;
+}
 function readInvites(home) {
   try {
     return JSON.parse(fs.readFileSync(invitesFile(home), 'utf8'));
@@ -572,7 +622,7 @@ async function installAll(ui, home, spec, st, save) {
   };
 }
 
-/** Opens the owner's board in their browser and approves it once its pairing code matches. */
+/** Opens the owner's board in their browser, from a one-time link this laptop made: the link is the sign-in. */
 async function openBoard(ui, client, flags, st, save) {
   if (st.done.boardApproved && !flags.board) return { approved: true, site: client.site };
   const link = await client.boardLink();
@@ -582,29 +632,21 @@ async function openBoard(ui, client, flags, st, save) {
       approved: false,
       link: link.url,
       expires_at: link.expiresAt,
-      tell_person: [
-        `Open your board: ${link.url}`,
-        'It works once, for five minutes. The browser shows a six-digit code; tell me the code and I’ll approve it.',
-      ],
-      then: 'When the person reads you the code from their browser: telepathy approve <code>',
+      tell_person: [`Open your board: ${link.url}`, 'It works once, for five minutes.'],
     };
   }
   ui.line('');
   ui.line(ui.bold('Your board'));
   ui.whole(`  ${ui.sky(link.url)}`);
   ui.line(
-    ui.dim(
-      opened
-        ? '  Opened in your browser. Press Continue there.'
-        : '  Open it in your browser (it works once, for five minutes) and press Continue.',
-    ),
+    ui.dim(opened ? '  Opened in your browser.' : '  Open it in your browser. It works once, for five minutes.'),
   );
   const s = ui.step('Waiting for your browser');
   let state = null;
   const end = Date.now() + 5 * 60_000;
   while (Date.now() < end) {
     state = await client.linkState(link.hash);
-    if (state.state === 'waiting' || state.state === 'approved') break;
+    if (state.state === 'approved' || state.state === 'gone') break;
     await new Promise(r => setTimeout(r, 1000));
   }
   if (state?.state === 'approved') {
@@ -613,45 +655,18 @@ async function openBoard(ui, client, flags, st, save) {
     s.done('Board open in your browser');
     return { approved: true, site: client.site };
   }
-  if (state?.state !== 'waiting') {
-    s.fail('The browser didn’t open the board. Ask your agent to “open my board” any time.');
-    return { approved: false, link: link.url };
-  }
-  s.done('Your browser opened the board');
-  let yes;
-  try {
-    yes = await ui.pick({
-      id: 'board-code',
-      question: `Does your browser show ${state.pairCode}?`,
-      short: 'Board code',
-      hint: 'Only approve a code you can see on your own screen.',
-      options: [
-        { value: 'yes', label: `Yes, it shows ${state.pairCode}` },
-        { value: 'no', label: 'No, it shows something else' },
-      ],
-    });
-  } catch (e) {
-    if (!(e instanceof Need)) throw e;
-    return {
-      approved: false,
-      link: link.url,
-      tell_person: [`Your browser shows a code. If it’s ${state.pairCode}, tell me and I’ll approve it.`],
-      then: `When the person confirms the code: telepathy approve ${state.pairCode}`,
-    };
-  }
-  if (yes !== 'yes') {
-    ui.warn('Not approved. That browser stays locked out; ask your agent to “open my board” for a new link.');
-    return { approved: false };
-  }
-  await client.approve(state.did);
-  st.done.boardApproved = true;
-  save();
-  ui.ok('Board open in your browser');
-  return { approved: true, site: client.site };
+  s.fail('The browser didn’t open the board. Ask your agent to “open my board” any time.');
+  return { approved: false, link: link.url };
 }
 
 function handover(ui, { st, A, target, invites, point, installed, board, client }) {
-  const lines = A.people.map(n => ({ name: n, line: invites[n]?.line }));
+  const lines = A.people.map(n => ({
+    name: n,
+    line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
+    ...(invites[n]?.joined ? { joined: true } : {}),
+    ...(invites[n]?.waiting ? { waiting: true } : {}),
+  }));
+  const toSend = lines.filter(l => l.line);
   ui.line('');
   ui.line(`${ui.mark()}  ${ui.bold(`${A.team} is set up`)}`);
   ui.line('');
@@ -668,19 +683,22 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     indent: '  ',
     style: ui.dim,
   });
-  if (lines.length) {
+  if (toSend.length) {
     ui.line('');
     ui.line(ui.bold('Send each person their own line'));
-    ui.para('They paste it into their Claude. It works once, for seven days, and only after you approve their code.', {
+    ui.para('They paste it into their Claude, and they’re in. Each line works once, for one day, so send it only to them. Your board shows you when they join.', {
       lead: '  ',
       indent: '  ',
       style: ui.dim,
     });
-    for (const l of lines) {
+    for (const l of toSend) {
       ui.line(`  ${l.name}:`);
       ui.whole(`    ${ui.sky(l.line)}`);
     }
   }
+  for (const l of lines.filter(x => x.joined)) ui.ok(`${l.name} already joined`);
+  for (const l of lines.filter(x => x.waiting))
+    ui.skip(`${l.name} used their line and is waiting for your approval: telepathy pending shows their code`);
   if (st.convex.kind === 'try') {
     ui.line('');
     ui.para('This board is on a temporary Convex project, for trying Telepathy: it stops after a day.', {
@@ -720,7 +738,9 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
     teammates_install: st.teamSource,
     tell_person: [
       ...(where ? [where] : []),
-      ...(lines.length ? ['Send each teammate their own invite line (below); they paste it into their Claude.'] : []),
+      ...(toSend.length
+        ? ['Send each teammate their own invite line (below), only to them: it works once, for a day. They paste it into their Claude.']
+        : []),
       ...(board?.tell_person ?? []),
       ...next,
     ],

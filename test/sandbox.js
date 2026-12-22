@@ -31,6 +31,8 @@ export function person(name, { root = fs.mkdtempSync(path.join(SANDBOXES, `tp-${
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
     CODEX_HOME: path.join(home, '.codex'),
     TELEPATHY_NO_OPEN: '1',
+    // A made-up laptop name, never this Mac's own.
+    TELEPATHY_LAPTOP_NAME: `${name[0].toUpperCase()}${name.slice(1)}’s MacBook Pro`,
     npm_config_cache: NPM_CACHE,
     npm_config_update_notifier: 'false',
     TMPDIR: os.tmpdir(),

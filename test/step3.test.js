@@ -99,6 +99,7 @@ describe('step 3: keys, tokens and card numbers are scrubbed', () => {
     ['Twilio key', 'SK0123456789abcdef0123456789abcdef'],
     ['Convex key', 'prod:happy-otter-123|eyJ2MiI6IjAxMjM0NTY3ODkwYWJjZGVmIn0='],
     ['Telepathy invite', 'tp_0123456789abcdef0123456789abcdef'],
+    ['Telepathy invite', 'tpv_0123456789abcdef0123456789abcdef'],
     ['password in a link', 'postgres://bob:hunter2pass@db.example.com:5432/app'],
     ['bearer token', 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz.0123'],
     ['secret value', 'DB_PASSWORD=correct-horse-battery'],
@@ -257,6 +258,23 @@ describe('step 3: the reader refuses by itself, whatever Claude asks', () => {
     assert.equal(tools.read({ path: '~/.ssh/id_ed25519' }).log.why, 'never-read');
     assert.equal(tools.read({ path: '/etc/hosts' }).log.why, 'outside');
     assert.deepEqual(touched, []);
+  });
+
+  it('an invite line in an allowed file comes back without its code or its laptop key, from read and from search', () => {
+    const w = world();
+    const code = 'tp_' + 'c0de'.repeat(8);
+    const key = 'tpv_' + 'beef'.repeat(8);
+    fs.writeFileSync(path.join(w.folder, 'handover.md'), `New laptop: Join my team on Telepathy: https://x.convex.site/join#${code} ${key}\nAlone: ${key}\n`);
+    const tools = makeTools(new Guard({ folders: [w.folder] }));
+    const r = tools.read({ path: path.join(w.folder, 'handover.md') });
+    assert.doesNotMatch(r.text, /c0dec0de|beefbeef/);
+    assert.equal((r.text.match(/\[removed: Telepathy invite\]/g) ?? []).length, 3);
+    const s = tools.search({ query: 'laptop' });
+    assert.doesNotMatch(s.text, /c0dec0de|beefbeef/);
+    // And an answer that quotes one sends neither.
+    const { text } = answerText({ owner: 'Udayan', body: `Here: ${code} ${key}, and again ${key}.`, files: ['launch-notes/handover.md'] });
+    assert.doesNotMatch(text, /c0dec0de|beefbeef/);
+    assert.match(text, /\[removed: Telepathy invite\]/);
   });
 
   it('a key inside an allowed file comes back scrubbed, from read and from search', () => {
@@ -585,11 +603,11 @@ function chat(home, session, backend, answerer) {
 }
 
 describe('step 3: what the person sees in their Claude chat', NEEDS_CLAUDE, () => {
-  it('the add-on draws "Answered Kabir for you" (Read, Reply, Done) and a draft (Send, Edit, Don’t send), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
+  it('the add-on draws "Answered Kabir for you" (Read, Reply, Done), a draft (Send, Edit, Don’t send) and the board’s own lines (Done only), holds its tool lock around teammates’ words, and keeps its chat on the laptop’s helper: claude plugin test', () => {
     // Claude Code refuses to run a folder's own tests from inside it, so it runs from the temp folder.
     const r = spawnSync('claude', ['plugin', 'test', path.join(ROOT, 'plugin')], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 120_000 });
     const out = `${r.stdout}${r.stderr}`;
-    assert.match(out, /9 pass/, out);
+    assert.match(out, /10 pass/, out);
     assert.match(out, /0 fail/, out);
   });
 });

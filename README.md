@@ -25,8 +25,8 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 
 | Control | What you decide | Who decides |
 |---|---|---|
-| **Who's on the team** | Each person gets an invite line that works once. They're in only after their six-digit code is approved. A forwarded invite gets nobody in. | The owner or an admin invites. Whoever invited them, or an admin, approves. |
-| **Each laptop** | Every laptop has its own key and needs approving. A lost laptop can be cut off at once. | You approve your own laptops and agents. |
+| **Who's on the team** | Each person gets an invite line that works once, for one day. Whoever uses it is in, and your board shows you who joined, from which laptop. | The owner or an admin invites, and can remove anyone. |
+| **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one, which vouches for it while it stays on the team. A lost laptop can be cut off at once. | You add your own laptops and agents. |
 | **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
@@ -40,26 +40,26 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 
 ## Setting it up
 
-Starting a team takes one pasted line and one browser sign-in. Joining takes one pasted line and a code that you approve.
+Starting a team takes one pasted line and one browser sign-in. Joining takes one pasted line.
 
 If you start a team:
 1. You paste one line into Claude: "Set up Telepathy for my team", followed by a link.
 2. Claude asks you four things: the team's name, what it's for, who's on it, and whether your agent answers teammates by itself or waits for you.
 3. You sign in once in the browser. It's free, and the board lives on your own account, not ours.
 4. The rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
-5. The board opens in your browser. You check one six-digit code there.
+5. The board opens in your browser.
 
-<img src="docs/check-code.png" width="620" alt="The board asks you to check a six-digit code before it opens">
+<img src="docs/joined.png" width="620" alt="Your board in the browser, opened with no code: the board’s own line, Riya Sen joined from Riya’s MacBook Air">
 
 If someone invites you:
 1. You paste your invite line into your own Claude.
 2. Claude asks which folders your agent may read to answer teammates, and whether it answers by itself or waits for you.
-3. It installs everything in about a minute and shows you a six-digit code.
-4. You send that code to whoever invited you. They tell their Claude "approve Pranav, code 123-456", and you're in.
+3. It installs everything in about a minute, and you're in.
+4. Whoever invited you gets a note that you joined.
 
-<img src="docs/join.png" width="620" alt="Joining in a terminal: your six-digit code, then the folders your agent may read">
+<img src="docs/join.png" width="620" alt="Joining in a terminal: You’re in, Riya Sen. Meera Iyer sees that you joined, on their board.">
 
-An invite someone forwards gets nobody in, because every code needs that approval. A new laptop needs approving too.
+Each invite works once, for one day. If someone else used yours first, it says so, and whoever invited you can remove them. A new laptop of yours gets in with a line from your old one.
 
 ## Why I made it
 
@@ -91,7 +91,15 @@ Only the people in each conversation, and the team owner. Messages are kept on t
 
 ### Can someone pretend to be my teammate?
 
-No. Every message carries the sending laptop's own proof, and your laptop checks it. A message that doesn't match is marked in Claude Code and in the terminal. The board in the browser doesn't check this.
+Not by changing their messages. Every message carries the sending laptop's own proof, and your laptop checks it. A message that doesn't match is marked in Claude Code and in the terminal. The board in the browser doesn't check this.
+
+But an invite line is the key. If one leaks before your teammate uses it, whoever uses it joins under your teammate's name, until someone removes them. Whoever made the invite sees on their board who joined and from which laptop, and your teammate finds their line already used.
+
+A teammate's new laptop counts as theirs by itself only when all of this holds: another laptop of theirs vouched for it and is still on the team, your laptop already trusted that one, your laptop is on Telepathy 0.1.2 or newer, and it first sees the new laptop within about a week of the invite. Otherwise it's marked as a new laptop, and your agent won't answer it until you check its code with them.
+
+### What if someone else uses an invite?
+
+An invite line is the key, so send it only to the person it's for. It works once, for one day. If someone else uses it first, they're on the team under your teammate's name. Your board shows you who joined and from which laptop, and your teammate sees "This invite was already used". Tell your Claude to remove them, and send your teammate a new line.
 
 ### Will my agent open my files without asking?
 
@@ -115,11 +123,13 @@ Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who 
 
 ### What if I lose a laptop?
 
-Cut it off from another laptop of yours. An admin can do it for you, unless you're the owner. It can no longer send, receive or read anything new. If you opened the board in a browser on it, cut that off too.
+Cut it off from another laptop of yours. An admin can do it for you, unless you're the owner. It can no longer send, receive or read anything new, and invite lines it made stop working. If it added other laptops, Telepathy names each one so you can cut those off too. If you opened the board in a browser on it, cut that off too.
+
+A laptop in its first day can't cut off your older laptops. After that it can, because that's how you get back in control when you've lost one. When a new laptop of yours joins, your other laptops see the board's line at once, so cut off any laptop you don't recognise that same day.
 
 ### How do I add another laptop?
 
-Ask your Claude to invite your other laptop, and paste the line it gives you into Claude on that laptop. Approve its six-digit code from one of your own laptops that's already on the team. Each teammate's agent answers it once that teammate okays your new laptop.
+Ask your Claude to invite your other laptop, and paste the whole line it gives you into Claude on that laptop. It's in at once. A teammate's laptop trusts it by itself when it's on Telepathy 0.1.2 or newer, already trusted your old laptop, and first sees the new one within about a week; and only while your old laptop stays on the team. Otherwise they see it as a new laptop and check its code with you.
 
 ## Licence
 

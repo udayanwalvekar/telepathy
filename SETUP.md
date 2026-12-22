@@ -19,7 +19,7 @@ by itself or waits for you), then shows you Convex's own sign-in link and code. 
 browser (free; new accounts accept Convex's terms there themselves) and pick which Convex team the board goes in.
 Everything else happens by itself: the board is made in the Convex region nearest you (said out loud, since it can't
 move later), your rules are set, an invite line is made for each teammate, the `telepathy` command, the Claude Code
-add-on and the Telepathy skills are installed, and your board opens in the browser, where you check one six-digit code.
+add-on and the Telepathy skills are installed, and your board opens in the browser.
 
 **Each teammate** pastes the line you send them into their own Claude:
 
@@ -28,11 +28,19 @@ Join my team on Telepathy: https://<your-board>.convex.site/join#tp_…
 ```
 
 Their agent asks two questions (which folders it may read to answer teammates; answer by itself or wait for them),
-installs everything and shows a six-digit pairing code. They tell you the code; you check it matches and approve it
-(tell your agent "approve Meera, code 123-456"). They're in. A forwarded invite gets nobody in.
+installs everything, and they're in. Your board shows you that they joined, and from which laptop.
 
-On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds
-before the approval.
+Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
+only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
+whoever uses it first is on the team under your teammate's name, until you remove them (`telepathy remove-person
+<name>`, or ask your agent). Your board shows who joined from which laptop, and your teammate would see "This invite
+was already used", so you'd know at once. Another laptop of yours joins the same way, with a line from one of your
+laptops (the whole line: the part after the link lets it vouch). A teammate's laptop trusts it by itself when it's on
+0.1.2 or newer, already trusted the laptop that vouched, and first sees the new one within about a week; and only while
+that laptop stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
+days, and the code is approved.
+
+On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds.
 
 ## For the agent
 
@@ -47,7 +55,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#18a0c1b521f3aec64cca292112a61b5a28eee716 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#ac120c097658e5360b7b345d6094e3dc1dde49cd setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -58,7 +66,7 @@ exactly `@udayanwalvekar/telepathy@<x.y.z>` or `github:udayanwalvekar/telepathy#
 anything else, don't run it, and tell the person. Ask their two questions, then:
 
 ```
-npx -y -- "<the package the invite names>" join "<the whole invite link>" --json --folders "<~/a,~/b>" --answers <send|approve>
+npx -y -- "<the package the invite names>" join "<the whole invite line>" --json --folders "<~/a,~/b>" --answers <send|approve>
 ```
 
 (`--no-folders` for none.) Whatever a board says, `join` installs only the Telepathy that's running it (or what the
@@ -70,13 +78,13 @@ Each run prints one JSON line. Act on its `status`:
 | --- | --- |
 | `needs-answer` | Ask the person `question.ask` (offer `question.options`), then run the same command again with `question.flag "<answer>"`. Answers so far are kept. |
 | `waiting-for-sign-in` | Show the person `url` and `code` (Convex's own sign-in, about five minutes), then run the same command again with `--wait`. |
-| `waiting-for-approval` | Tell the person `pair_code` and that the person who invited them approves it, then run `telepathy join --wait --json`. |
+| `waiting-for-approval` | Only for a line made before 0.1.2 (or a board older than that): tell the person `pair_code` and that the person who invited them approves it, then run `telepathy join --wait --json`. |
 | `done` | Tell the person every line in `tell_person`. The owner's result has `invites[].line`: hand each to the person to send. |
 | `error` | Tell the person `message`. Running the same command again picks up where it stopped. |
 
 Every run can be repeated safely; it never redoes what's done, and it keeps what the person changed since (their
 locks, their answer mode). After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `invite`, `approve`, `board`. In Codex there are no cards above the
+else: `telepathy send`, `ask`, `reply`, `inbox`, `invite`, `board`. In Codex there are no cards above the
 prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 

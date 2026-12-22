@@ -13,7 +13,8 @@
 //                                         new_device?, device_code?, question?, question_id?, files?, refused?,
 //                                         answer_error? }] }
 //                 kind 'answered' = answered for you and sent; 'draft' = waits for Send
-//                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (`telepathy trust`)
+//                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
+//                             it; `telepathy trust`)
 //               { type: 'result', req, ok, error?, to? }
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
@@ -31,11 +32,11 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
-import { homeDir } from './client.js';
+import { boardWords, homeDir } from './client.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox } from './inbox.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
 export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
@@ -162,11 +163,15 @@ export class LineHub {
       from: m.from,
       from_name: this.names[m.from] ?? m.from_name ?? 'someone',
       kind: m.kind,
-      text: m.text,
+      // A board line's label is the joiner's own words: a card shows fixed words instead (it's never handed to Claude,
+      // but its title sits in the chat's view).
+      text: m.board_line ? boardWords(m, id => this.names[id] ?? 'someone') : m.text,
       reply_to: m.reply_to ?? null,
       sent_at: m.sent_at,
       verified: m.verified === true,
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
+      // A line the board wrote itself: the card says so, and offers nothing but Done.
+      ...(m.board_line ? { board_line: m.board_line } : {}),
     };
   }
 

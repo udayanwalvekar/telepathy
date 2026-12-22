@@ -1,7 +1,9 @@
 // Step 4's checks (plan.html): the board in a browser.
 //   - its link carries the token only in the fragment, and the page is served by the team's own project
-//   - a browser can't see anything before its pairing code is approved
-//   - a link works once and runs out; so does a waiting code
+//   - the one-time link from the person's laptop is the sign-in: the browser is in at once, as that person, with no
+//     code (since 0.1.2); without a link nothing is readable
+//   - a link works once and runs out; a link from a laptop since cut off opens nothing; a browser left waiting from
+//     before 0.1.2 is still approved only by its own person, and runs out
 //   - a person sees only conversations they're in, on every read and live update, even with other people's ids
 //   - the board in a browser only reads: it can't send, take delivery, approve, invite or make links
 //   - a cut-off browser's live view ends at once
@@ -25,8 +27,8 @@ let team, owner, kabir, dev, gita, clients;
 const convexes = [];
 const sessions = [];
 
-/** A browser: its own Convex connection and key. Opens `laptop`'s board with a fresh link. */
-async function browser(laptop, { p256 = false, approve = true } = {}) {
+/** A browser: its own Convex connection and key. Opens `laptop`'s board with a fresh link, and signs in. */
+async function browser(laptop, { p256 = false, signIn = true } = {}) {
   const { url } = await laptop.boardLink();
   const token = tokenFrom(new URL(url).hash);
   const convex = new ConvexClient(team.url, { unsavedChangesWarning: false });
@@ -35,10 +37,7 @@ async function browser(laptop, { p256 = false, approve = true } = {}) {
   const s = new BoardSession(convex, await newBrowserKey({ forceP256: p256 }), { onEnd: why => ended.push({ why, at: Date.now() }) });
   sessions.push(s);
   const out = await s.redeem(token, 'Test browser');
-  if (approve) {
-    await laptop.approve(out.pairCode);
-    await s.signIn();
-  }
+  if (signIn) await s.signIn();
   return { s, out, ended, url, token };
 }
 
@@ -93,11 +92,8 @@ describe('Step 4: the board in a browser', () => {
     assert.equal(fs.readFileSync(new URL('../convex/boardPage.ts', import.meta.url), 'utf8'), ts, 'run npm run build:board');
   });
 
-  it("a browser can't see anything before its pairing code is approved", async () => {
-    const b = await browser(owner, { approve: false });
-    assert.match(b.out.pairCode, /^\d{3}-\d{3}$/);
-    // It can't sign in, so it has no pass, and without one every read and write is refused.
-    await assert.rejects(b.s.signIn(), e => e.code === 'pending');
+  it('the link is the sign-in: the browser is in at once as its person, with no code; without a link nothing is readable', async () => {
+    // Before any link: a made-up pass reads nothing and writes nothing.
     const http = new ConvexHttpClient(team.url);
     const pass = randomBytes(32).toString('hex');
     const t = [owner.identity.pid, dev.identity.pid].sort().join('|');
@@ -118,26 +114,53 @@ describe('Step 4: the board in a browser', () => {
       ['board:makeLink', { hash: '0'.repeat(64) }],
     ])
       await assert.rejects(http.mutation(fn, { pass, ...args }), e => e.data?.code === 'no-pass', fn);
-    // Asking "am I approved?" says only that, and only to the holder of the browser's key.
+    // The link from Udayan's laptop: the browser is in at once, as Udayan, with no code to approve.
+    const { url, hash } = await owner.boardLink();
+    const convex = new ConvexClient(team.url, { unsavedChangesWarning: false });
+    convexes.push(convex);
+    const s = new BoardSession(convex, await newBrowserKey());
+    sessions.push(s);
+    const out = await s.redeem(tokenFrom(new URL(url).hash), 'Test browser');
+    assert.equal(out.status, 'active');
+    assert.equal(out.pairCode, undefined, 'no code to show');
+    assert.equal((await owner.linkState(hash)).state, 'approved');
+    await s.signIn();
+    const me = await s.read('board:start');
+    assert.equal(me.me.name, 'Udayan');
+    assert.equal(me.device.kind, 'browser');
+    // Nothing waits for anyone's approval.
+    assert.equal((await owner.pending()).length, 0);
+    // Asking "am I in?" says only that, and only to the holder of the browser's key.
+    let st = null;
+    const stop = await s.watchApproval(r => (st = r));
+    await waitFor(() => st);
+    stop();
+    assert.equal(st.status, 'active');
+    assert.equal((await http.query('board:pairing', { did: s.key.did, sig: 'AAAA' })).status, 'unknown');
+  });
+
+  it('a browser left waiting from before 0.1.2 is approved only by its own person', async () => {
+    const b = await browser(owner, { signIn: false });
+    await admin().mutation(anyApi.devtools.pend, { did: b.s.key.did });
+    await assert.rejects(b.s.signIn(), e => e.code === 'pending');
+    const code = (await owner.pending()).find(d => d.id === b.s.key.did).pairCode;
     let st = null;
     const stop = await b.s.watchApproval(r => (st = r));
-    await waitFor(() => st);
-    assert.deepEqual([st.status, st.pairCode], ['pending', b.out.pairCode]);
-    assert.equal((await http.query('board:pairing', { did: b.s.key.did, sig: 'AAAA' })).status, 'unknown');
+    await waitFor(() => st?.status === 'pending');
+    assert.equal(st.pairCode, code);
     // Nobody else can approve someone's browser: not a member, not an admin, not even the owner for another person.
-    const a2 = await browser(kabir, { approve: false });
-    await assert.rejects(owner.approve(a2.out.pairCode), e => e.code === 'forbidden');
-    await assert.rejects(dev.approve(b.out.pairCode), e => e.code === 'forbidden');
-    // Its own person approves it from their laptop: the waiting browser hears it at once, and can sign in.
+    const a2 = await browser(kabir, { signIn: false });
+    await admin().mutation(anyApi.devtools.pend, { did: a2.s.key.did });
+    const code2 = (await kabir.pending()).find(d => d.id === a2.s.key.did).pairCode;
+    await assert.rejects(owner.approve(code2), e => e.code === 'forbidden');
+    await assert.rejects(dev.approve(code), e => e.code === 'forbidden');
     const t0 = Date.now();
-    await owner.approve(b.out.pairCode);
+    await owner.approve(code);
     await waitFor(() => st.status === 'active', 2000);
     assert.ok(Date.now() - t0 < 1000, `approval took ${Date.now() - t0} ms to reach the browser`);
     stop();
     await b.s.signIn();
-    const me = await b.s.read('board:start');
-    assert.equal(me.me.name, 'Udayan');
-    assert.equal(me.device.kind, 'browser');
+    assert.equal((await b.s.read('board:start')).me.name, 'Udayan');
   });
 
   it('a browser without Ed25519 signs in the same way with an ECDSA P-256 key', async () => {
@@ -146,8 +169,8 @@ describe('Step 4: the board in a browser', () => {
     assert.equal((await b.s.read('board:start')).me.name, 'Dev');
   });
 
-  it('a link works once and runs out after five minutes; a waiting code runs out after fifteen', async () => {
-    const first = await browser(owner, { approve: false });
+  it('a link works once and runs out after five minutes; a link from a laptop since cut off opens nothing; an old waiting code runs out', async () => {
+    const first = await browser(owner);
     // The same link again, from another browser, gets nobody in.
     const convex = new ConvexClient(team.url, { unsavedChangesWarning: false });
     convexes.push(convex);
@@ -160,9 +183,18 @@ describe('Step 4: the board in a browser', () => {
     await assert.rejects(other.redeem(token), e => e.code === 'bad-link');
     // A wrong token, too.
     await assert.rejects(other.redeem('x'.repeat(32)), e => e.code === 'bad-link');
-    // A code nobody approved within fifteen minutes can't be approved later by mistake.
-    await admin().mutation(anyApi.devtools.age, { did: first.s.key.did, ms: PAIR_MS + 1000 });
-    await assert.rejects(owner.approve(first.out.pairCode), e => e.code === 'not-found');
+    // A link made by a laptop that's cut off before it's opened opens nothing.
+    const spare = await team.add('Spare');
+    clients.push(spare);
+    const link = await spare.boardLink();
+    await owner.removeDevice(spare.identity.did);
+    await assert.rejects(other.redeem(tokenFrom(new URL(link.url).hash)), e => e.code === 'bad-link');
+    // A browser left waiting from before 0.1.2 that nobody approved within fifteen minutes can't be approved later.
+    const old = await browser(owner, { signIn: false });
+    await admin().mutation(anyApi.devtools.pend, { did: old.s.key.did });
+    const code = (await owner.pending()).find(d => d.id === old.s.key.did).pairCode;
+    await admin().mutation(anyApi.devtools.age, { did: old.s.key.did, ms: PAIR_MS + 1000 });
+    await assert.rejects(owner.approve(code), e => e.code === 'not-found');
   });
 
   it("a person sees only conversations they're in, on every read and live update, even with other people's ids", async () => {
@@ -222,12 +254,14 @@ describe('Step 4: the board in a browser', () => {
 
   it('the board in a browser only reads: it can’t send, take delivery, approve, invite or make links', async () => {
     const b = await browser(owner);
-    const pending = await browser(owner, { approve: false });
+    const pending = await browser(owner, { signIn: false });
+    await admin().mutation(anyApi.devtools.pend, { did: pending.s.key.did });
+    const pendingCode = (await owner.pending()).find(d => d.id === pending.s.key.did).pairCode;
     const send = { mid: 'm_' + randomBytes(12).toString('hex'), to: kabir.identity.pid, kind: 'note', text: 'from a browser', sentAt: Date.now(), sig: 'x' };
     for (const [fn, args] of [
       ['messages:send', send],
       ['messages:ack', { id: 'm_' + '0'.repeat(24) }],
-      ['team:approve', { id: pending.out.pairCode }],
+      ['team:approve', { id: pendingCode }],
       ['team:invite', { hash: '1'.repeat(64), kind: 'person', name: 'Someone' }],
       ['team:removeDevice', { id: dev.identity.did }],
       ['team:setSettings', { guidelines: 'x' }],
@@ -291,7 +325,8 @@ describe('Step 4: the board in a browser', () => {
     b.s.watch('board:tail', { thread: key, from: last + 1 }, r => (tail = r.messages));
     let list = [];
     const newest = Math.max(...(await b.s.read('board:threads', { scope: 'mine' })).threads.map(t => t.last_at));
-    b.s.watch('board:changes', { scope: 'mine', since: newest - 5000 }, r => (list = r.threads));
+    // Only what changes from now on (newest - 1 keeps this conversation in the window, and nothing older).
+    b.s.watch('board:changes', { scope: 'mine', since: newest - 1 }, r => (list = r.threads));
     await new Promise(r => setTimeout(r, 400));
     const cursor = await logCursor();
 

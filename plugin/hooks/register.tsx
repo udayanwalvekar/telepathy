@@ -475,6 +475,24 @@ export const register: Register = on => {
 
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
+      if (n.board_line) {
+        // The board's own line ("Riya Sen joined from Riya's MacBook Air"): no one's message, nothing to reply to.
+        return (
+          <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
+            <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+              <Text color="claude">{'▌ ● '}</Text>
+              <Text dimColor>{'Board · '}</Text>
+              <Box flexShrink={1}>
+                <Text wrap="truncate-end">{cleanName(n.text)}</Text>
+              </Box>
+              <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
+            </Box>
+            <Box flexDirection="row" gap={2} flexShrink={0}>
+              <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+            </Box>
+          </Box>
+        )
+      }
       const name = cleanName(n.from_name)
       const { removed } = clean(n.text)
       const tone = n.verified ? 'claude' : 'warning'
@@ -629,7 +647,7 @@ export const register: Register = on => {
           </Text>
           <Text dimColor>{`${kindWord(n)} · sent ${sent}`}</Text>
           {n.verified && n.new_device ? (
-            <Text color="warning">{`New laptop: signed by a laptop of theirs this one hasn’t seen before (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
+            <Text color="warning">{`New laptop: signed by a laptop of theirs that none of their other laptops vouched for (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
           ) : n.verified ? (
             <Text dimColor>Proof checked: signed by a laptop of theirs this one already knew.</Text>
           ) : (
