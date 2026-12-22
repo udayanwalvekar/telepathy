@@ -15,13 +15,16 @@
 //                 kind 'answered' = answered for you and sent; 'draft' = waits for Send
 //                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
 //                             it; `telepathy trust`)
-//               { type: 'result', req, ok, error?, to? }
+//               { type: 'code-red', on, version, changed_at, by, by_me, key }: the team's switch, when a chat attaches
+//                 and at every change (nothing until this laptop has heard it: silence never means off)
+//               { type: 'result', req, ok, error?, code?, to?, code_red? }
 //               { type: 'receipt', id, to, to_name, kind, how, at }: someone first dealt with a message this chat sent
 //                 (how: read, replied, claude); only the chat that sent it is told
 //               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
 //               { req, op: 'send-draft', id, text? } | { req, op: 'drop-draft', id }
+//               { req, op: 'code-red', do: 'status' | 'on' | 'off' | 'heard' }
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
 //
@@ -36,6 +39,7 @@ import readline from 'node:readline';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { openBackend } from './backend.js';
 import { boardWords, homeDir } from './client.js';
+import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
 
@@ -156,6 +160,7 @@ export class LineHub {
           void this.flushReceipts();
         },
         onReceipt: r => void this.onReceipt(r),
+        onCodeRed: state => this.setCodeRed(state),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
       },
     );
@@ -248,6 +253,20 @@ export class LineHub {
     for (const c of this.chats) c.emit(ev);
   }
 
+  /** The switch as this laptop says it: names from the team's list, "you" for this person. */
+  codeRedOf(r) {
+    return asCodeRed(r, { me: this.backend.pid, name: id => this.names[id] });
+  }
+
+  /** The team's switch, or a change to it: every chat hears, at once. */
+  setCodeRed(state) {
+    this.codeRedState = state;
+    const ev = { type: 'code-red', ...this.codeRedOf({ state }) };
+    if (this.codeRedEvent?.changed_at === ev.changed_at) return;
+    this.codeRedEvent = ev;
+    for (const c of this.chats) c.emit(ev);
+  }
+
   show(c) {
     if (!c.inbox) return;
     const notes = c.inbox.view().map(n => ({
@@ -312,6 +331,7 @@ export class LineHub {
     if (this.joined) c.inbox = new Inbox(path.join(this.home, 'inbox'), { session, pid });
     this.chats.add(c);
     emit(this.lineEvent);
+    if (this.codeRedEvent) emit(this.codeRedEvent);
     this.show(c);
 
     const commands = this.joined ? this.commands(c) : {};
@@ -334,7 +354,7 @@ export class LineHub {
               ? await commands[cmd.op](cmd)
               : { ok: false, error: `Unknown command ${cmd.op}` };
       } catch (e) {
-        out = { ok: false, error: e.message };
+        out = { ok: false, error: e.message, ...(e.code ? { code: e.code } : {}) };
       } finally {
         this.inflight--;
       }
@@ -364,6 +384,17 @@ export class LineHub {
       },
       later: x => ({ ok: inbox.later(x.id) }),
       release: () => (inbox.release(), { ok: true }),
+      'code-red': async x => {
+        const { codeRed } = this.backend;
+        if (x.do === 'on' || x.do === 'off') {
+          const r = await codeRed.switch(x.do === 'on');
+          const code_red = this.codeRedOf(r);
+          return x.do === 'off' && r.state.on ? { ok: false, code: 'newer-on', error: 'Code Red was switched on again after your off, so it’s still on. Say it again to stop this one.', code_red } : { ok: true, code_red };
+        }
+        if (x.do !== 'status' && x.do !== 'heard') return { ok: false, code: 'usage', error: 'Nothing changed: ask for status, on, off or heard' };
+        const now = await codeRed.read();
+        return { ok: true, code_red: this.codeRedOf(x.do === 'heard' ? await codeRed.heard(now.state.version) : now) };
+      },
       // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
       'grant-text': () => (grantText(this.home, chatProcess(c.pid)), { ok: true }),
       reply: async x => {

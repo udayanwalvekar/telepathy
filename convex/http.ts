@@ -4,6 +4,7 @@
 import { httpRouter } from 'convex/server';
 import { internal } from './_generated/api';
 import { httpAction } from './_generated/server';
+import { keyLook, keyOff } from './codeRed';
 import { BOARD_HTML, SCRIPT_HASH, STYLE_HASH } from './boardPage';
 import { JOIN_HTML, JOIN_SCRIPT, JOIN_STYLE } from './joinPage';
 
@@ -100,6 +101,10 @@ http.route({
     return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
   }),
 });
+
+// Code Red for another tool of the owner's, with a stop-only key: look at it, or switch it off. There is no way on.
+http.route({ path: '/code-red', method: 'GET', handler: keyLook });
+http.route({ path: '/code-red/off', method: 'POST', handler: keyOff });
 
 http.route({
   path: '/',

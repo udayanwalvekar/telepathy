@@ -5,11 +5,13 @@ process.removeAllListeners('warning'); // Node's built-in SQLite says it's exper
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { codeRedWords } from '../plugin/hooks/code-red.js';
 import { clean, cleanName, receiptWords } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
 import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
+import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
@@ -18,6 +20,7 @@ import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const argv = process.argv.slice(2);
+if (argv[0] === 'code' && argv[1] === 'red') argv.splice(0, 2, 'code-red'); // typed the way it's said
 const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] === '--help' || argv[0] === '-h' ? 'help' : argv[0];
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
@@ -151,6 +154,11 @@ The team:
                                                          (after checking its code with them)
   telepathy pending | approve <pairing code> [--for <name>]   a laptop that joined before your board's 0.1.2 and still waits
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
+  telepathy code-red                                     the team's one switch for agents working by themselves: is it on,
+                                                         who changed it and when (nothing runs on it yet)
+  telepathy code-red off | on                            off: the owner and the off list. On: the owner, by hand
+  telepathy code-red off-list [add <who> | remove <who>]   who can switch it off besides the owner (the owner decides)
+  telepathy code-red keys [add <tool> | remove <tool>]   a key for another tool that can only switch it off (the owner)
   telepathy board [--open]                               a one-time link that opens your board in a browser
   telepathy settings                                     the team's rules, guidelines and goals
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
@@ -349,6 +357,8 @@ async function main() {
         await c.removePerson(p.id);
         return out({ ok: true, id: p.id }, 'Removed. Every laptop and agent of theirs is cut off. Their old messages stay in the log.');
       }
+      case 'code-red':
+        return await codeRedCommand(c, pos, { out, json: JSON_OUT, names: nameOf, byHand: !!process.stdin.isTTY && TERMINAL });
       case 'settings': {
         const s = await c.settings();
         return out(s, JSON.stringify(s, null, 2));
@@ -529,6 +539,7 @@ async function main() {
             JSON_OUT ? say(JSON.stringify({ type: 'answer', ...answerSummary(r.record, words) })) : say(`\n${describeAnswer(r.record, words)}`);
           },
         });
+        let codeRed;
         if (!JSON_OUT) say('Listening. Ctrl-C to stop.');
         // Who read what you sent: names and how, never their words.
         const receipt = r => {
@@ -548,6 +559,15 @@ async function main() {
           {
             onReady: () => void answerer.pump(),
             onReceipt: receipt,
+            also: () =>
+              followCodeRed(c, state => {
+                // The switch as it is when this starts only when it's on; every change after that.
+                const news = codeRed === undefined ? state.on : state.changed_at !== codeRed;
+                codeRed = state.changed_at;
+                if (!news) return;
+                const s = asCodeRed({ state }, { me: c.identity.pid, name });
+                say(JSON_OUT ? JSON.stringify({ type: 'code-red', on: s.on, changed_at: s.changed_at, by: s.by, key: s.key }) : `\n${codeRedWords(s, Date.now())}`);
+              }),
             onClose: why =>
               why === 'clock'
                 ? fail('This laptop’s clock is off by more than a minute, so the team’s board turns it away. Fix the clock, then listen again.', 'clock')

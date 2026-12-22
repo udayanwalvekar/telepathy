@@ -177,6 +177,27 @@ export default defineSchema({
 
   log: defineTable({ actor: v.optional(v.string()), event: v.string(), data: v.string() }),
 
+  // Code Red: the team's one switch for agents doing work by themselves (convex/codeRed.ts). At most one row, so every
+  // laptop's live view of it hears a change at once. No row: it has never been switched on.
+  codeRed: defineTable({
+    on: v.boolean(),
+    version: v.number(), // one more at every change
+    activation: v.string(), // new each time it goes on; while it's off, the one that ended
+    // When it last changed, on the board's own clock and always later than the change before: a laptop ignores anything
+    // older than what it already heard. While it's on, this is when it went on.
+    changedAt: v.number(),
+    changedBy: v.optional(v.string()), // the person who changed it
+    changedByKey: v.optional(v.string()), // or the name of the stop-only key that did
+    changes: v.array(v.object({ on: v.boolean(), at: v.number(), by: v.optional(v.string()), key: v.optional(v.string()) })), // the last 20
+  }),
+  // Who may switch it off besides the owner. The owner keeps this list.
+  codeRedOff: defineTable({ pid: v.string(), at: v.number() }).index('by_pid', ['pid']),
+  // Keys for another tool of the owner's: each can look at the switch and turn it off, never on. Only the hash is kept.
+  codeRedKeys: defineTable({ kid: v.string(), hash: v.string(), name: v.string(), at: v.number(), usedAt: v.optional(v.number()) })
+    .index('by_hash', ['hash']),
+  // Which change each laptop last said it heard: one row per laptop, so laptops answering at once never wait on each other.
+  codeRedHeard: defineTable({ did: v.string(), version: v.number(), at: v.number() }).index('by_did', ['did']),
+
   // Rate limits on the doors that need no pass (join, sign-in, board-link redemption): one counter per door (and per
   // laptop or link where that matters) per fixed window. Anyone on the internet can knock on these doors, so a flood
   // is turned away before it can use up the team's free Convex allowance.

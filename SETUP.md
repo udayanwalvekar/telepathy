@@ -99,6 +99,10 @@ their board.
   touched).
 - Each laptop's key: `~/.telepathy/identity.json` (mode 600). It never leaves the laptop.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
+- The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
+  late is ignored.
+- Stop-only keys you make for another tool: `~/.telepathy/stop-keys` (each file is mode 600), only on the owner's laptop.
+  The board keeps a fingerprint of each key, never the key.
 - Telepathy itself: `~/.telepathy/app`, with the `telepathy` command linked into a folder of yours on your PATH
   (`~/.local/bin` or `~/bin` when one of them is on it). If none of your folders is on your PATH, setup adds one line
   to your shell's profile (`~/.zshrc`, `~/.bash_profile` or fish's `config.fish`), marked `# Telepathy`, and says so
@@ -106,6 +110,56 @@ their board.
 - The Claude Code add-on (a marketplace called `telepathy`) and the Telepathy skills for Codex
   (`~/.codex/skills/telepathy*`): if you already have a marketplace or a skill of that name that Telepathy didn't make,
   it's left as it is and setup says so.
+
+## A key that can only stop Code Red
+
+Code Red is the team's one switch for agents doing tasks by themselves (nothing runs on it yet). The owner can give
+another tool, like an assistant they talk to on their phone, a key that switches it off. The key can look at the switch
+and switch it off. It can't switch it on or do anything else.
+
+On the owner's laptop:
+
+```
+telepathy code-red keys add Alfred
+```
+
+It saves the key in a file in `~/.telepathy/stop-keys` and says which one. It never prints the key. Give the tool that
+file, then delete it.
+
+The tool makes two requests. First it looks:
+
+```
+GET https://<your-board>.convex.site/code-red
+Authorization: Bearer <the key>
+
+{"changed":false,"on":true,"activation":"cr_…","changed_at":1798000000000}
+```
+
+If `on` is true, it switches off the one it just saw, by its `activation`:
+
+```
+POST https://<your-board>.convex.site/code-red/off
+Authorization: Bearer <the key>
+
+{"activation":"cr_…"}
+```
+
+`keys add` tells you the address too. The answers to that second request:
+
+| answer | what it means |
+| --- | --- |
+| 200 | It's off. `changed` says whether this request did it, or it was off already. |
+| 409 | It's still on. Someone switched it on again after the tool looked, so nothing changed. Look again, then switch that one off. |
+| 400 | Nothing changed. The request didn't name an `activation`. |
+| 401 | The key isn't one your team made, or it was removed. |
+| 429 | Too many tries just now. Wait as many seconds as `Retry-After` says. |
+
+Anything else, or no answer, means the tool can't tell. It should say that, never that Code Red is off.
+
+Send the key in that header, never in the address, and don't put it on a command line, where other programs on the
+computer can read it. Look only when you're about to switch it off, not on a timer: more than 30 looks a minute are turned
+away. `telepathy code-red keys` lists the keys and when each was last used.
+`telepathy code-red keys remove Alfred` ends one at once.
 
 ## Other places a board can live
 

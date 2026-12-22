@@ -43,6 +43,8 @@ export const PATTERNS = [
   { kind: 'Convex key', re: /\b(?:prod|dev|preview|project):[A-Za-z0-9:_-]+\|[A-Za-z0-9+/=_-]{20,}|\b[a-z0-9][a-z0-9-]*\|[0-9a-f]{40,}\b/g },
   // An invite's code and a laptop line's vouch secret (tpv_), together or on their own.
   { kind: 'Telepathy invite', re: /\btpv?_[0-9a-f]{32}\b/g },
+  // A key that can only stop Code Red.
+  { kind: 'Telepathy stop key', re: /\btps_[0-9a-f]{32}\b/g },
   { kind: 'password in a link', re: /\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi, keep: (m, a, b) => `${a}[removed: password]${b}` },
   { kind: 'bearer token', re: /\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/g, keep: (m, a) => `${a}[removed: bearer token]` },
   // A value written next to a word that says it is secret: api_key = ..., "password": "...", SECRET=...
