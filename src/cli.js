@@ -378,7 +378,9 @@ async function main() {
         if (!who || !words.length) fail(`Usage: telepathy ${cmd} <who> <text>`);
         const kind = cmd === 'ask' ? 'question' : flag('kind') ?? 'note';
         const m = await c.send(who, words.join(' '), { kind, chat: chatAbove() });
-        return out({ ok: true, id: m.id, kind: m.kind, to: m.to }, `Sent (${m.kind}).`);
+        // Who it really went to: a forgiving name ("Pranav" when only Pranavi is on the team) may not be who was meant.
+        const toName = (await nameOf())(m.to);
+        return out({ ok: true, id: m.id, kind: m.kind, to: m.to, to_name: toName }, `Sent to ${toName} (${m.kind}).`);
       }
       case 'reply': {
         const [ref, ...words] = pos;
@@ -398,17 +400,23 @@ async function main() {
         if (!orig) fail('No message to reply to.', 'not-found');
         const to = orig.from === me ? orig.to : orig.from;
         const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: chatAbove() });
-        return out({ ok: true, id: m.id, reply_to: orig.id }, 'Replied.');
+        // A reply is a way of dealing with a message, from here as from a card: its sender hears it (once; a board
+        // older than receipts, or one already dealt with, changes nothing).
+        if (orig.to === me) await c.markSeen(orig.id, 'replied').catch(() => {});
+        const toName = (await nameOf())(to);
+        return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName }, `Replied to ${toName}.`);
       }
       case 'inbox': {
         const name = await nameOf();
         if (flags.everyone) {
           // The owner's view of the whole team: who talks with whom, no words. Anyone else is refused by the board.
-          const { threads } = await ownerOnly(() => c.call('query', api.board.threads, { scope: 'team' }));
+          const { threads, more } = await ownerOnly(() => c.call('query', api.board.threads, { scope: 'team' }));
           const convs = threads.map(t => ({ between: [t.a, t.b], names: [name(t.a), name(t.b)], last_from: name(t.last_from), last_kind: t.last_kind, last_at: t.last_at }));
-          return out({ conversations: convs }, () =>
+          // The newest 40; older ones are on the board.
+          const older = more ? `These are the newest ${convs.length}. Older conversations are on the board: telepathy board --open` : null;
+          return out({ conversations: convs, more: !!more, ...(older ? { more_words: older } : {}) }, () =>
             convs.length
-              ? [...convs.map(t => `  ${t.names.join(' and ')}: the last from ${t.last_from} (${t.last_kind}), ${when(t.last_at)}`), 'Their messages: telepathy read <who> --with <who>'].join('\n')
+              ? [...convs.map(t => `  ${t.names.join(' and ')}: the last from ${t.last_from} (${t.last_kind}), ${when(t.last_at)}`), ...(older ? [older] : []), 'Their messages: telepathy read <who> --with <who>'].join('\n')
               : 'Nobody on the team has sent anything yet.',
           );
         }
@@ -466,7 +474,7 @@ async function main() {
           const list = messages.map(m =>
             m.system
               ? boardFixed(m, name)
-              : { id: m.id, from: m.from, from_name: name(m.from), to: m.to, to_name: name(m.to), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null, ...(m.seen_at ? { seen: m.seen_how, seen_at: m.seen_at } : {}) },
+              : { id: m.id, from: m.from, from_name: name(m.from), to: m.to, to_name: name(m.to), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null, ...(m.seen_how ? { seen: m.seen_how, seen_at: m.seen_at } : {}) },
           );
           return out({ ...between, count: list.length, messages: list }, () =>
             list.length

@@ -52,7 +52,9 @@ What the person's own agent may read to answer teammates (their locks) is the `t
 When the person asks you to send something to a teammate ("tell Kabir the cut is up", "send this to Madhavji: ..."),
 send it right away: their asking is the yes. Don't show them the words first or ask them to confirm. Send their words;
 if they asked you to write it (a summary, an update), write it and send it. Then say in one line who it went to and
-what it said. Never send on your own, and never reply to a note unless the person asks you to.
+what it said, using the name the command answers (`to_name`), not the one the person typed: a forgiving match may have
+found someone else ("Pranav" when only Pranavi is on the team). Never send on your own, and never reply to a note unless
+the person asks you to. A reply counts as dealing with the note: its sender hears "replied".
 
 - Names are forgiving: a first name, a full name, any case, "madhav" for Madhav, "Madhavji". If two people match, or
   nobody does, the command says who's on the team: ask the person which one they meant. Never guess.

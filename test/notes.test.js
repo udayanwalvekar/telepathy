@@ -21,7 +21,7 @@ import { Client } from '../src/client.js';
 import { Inbox } from '../src/inbox.js';
 import * as line from '../src/line.js';
 import * as join from '../src/setup/join.js';
-import { freshTeam, waitFor } from './convex-helpers.js';
+import { admin, freshTeam, waitFor } from './convex-helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -244,7 +244,73 @@ describe('read receipts: the chat that sent a note hears when it’s dealt with 
     const m = await kabir.send('Meera', 'Standup moved to 11');
     await assert.rejects(owner.markSeen(m.id, 'read'), e => e.code === 'not-found');
     assert.equal(line.receiptFor({ id: m.id, kind: 'note', verified: false }, 'read'), null);
-    assert.deepEqual(line.receiptFor({ id: 'a_x', kind: 'answered', question_id: 'm_q', verified: true }, 'read'), { id: 'm_q', how: 'read' });
+    // An answer card tells the asker only when the person sends words: Reply, or Send on a draft. Done and Don't send don't.
+    assert.equal(line.receiptFor({ id: 'a_x', kind: 'answered', question_id: 'm_q', verified: true }, 'read'), null);
+    assert.equal(line.receiptFor({ id: 'a_y', kind: 'draft', question_id: 'm_r', verified: true }, 'read'), null);
+    assert.deepEqual(line.receiptFor({ id: 'a_x', kind: 'answered', question_id: 'm_q', verified: true }, 'replied'), { id: 'm_q', how: 'replied' });
+  });
+});
+
+describe('from the command too: a reply counts as dealt with, and a send says who it really went to', () => {
+  let team, owner, kabir, pranavi;
+  before(async () => {
+    team = await freshTeam();
+    owner = team.owner;
+    kabir = await team.add('Kabir');
+    pranavi = await team.add('Pranavi Sen');
+  });
+  after(() => team.cleanup([owner, kabir, pranavi]));
+
+  it('"telepathy reply" (Codex, a reply typed in Claude, an older add-on) tells the sender "replied"', async () => {
+    const m = await kabir.send('Udayan', 'Can I merge the pricing branch?');
+    const r = cli(owner.dir, ['reply', 'Kabir', 'Yes, go ahead']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([r.json.reply_to, r.json.to_name], [m.id, 'Kabir']);
+    const thread = [owner.identity.pid, kabir.identity.pid].sort().join('|');
+    assert.equal((await kabir.history(thread)).messages.find(x => x.id === m.id).seen_how, 'replied');
+  });
+
+  it('"tell Pranav ..." when only Pranavi is on the team: it goes, and the answer names Pranavi Sen', async () => {
+    const r = cli(owner.dir, ['send', 'Pranav', 'The deck is ready']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([r.json.to, r.json.to_name], [pranavi.identity.pid, 'Pranavi Sen']);
+    const words = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'src', 'cli.js'), 'ask', 'Pranav', 'Is the deck ready?'], {
+      env: { ...process.env, TELEPATHY_HOME: owner.dir },
+      encoding: 'utf8',
+    }).stdout.trim();
+    assert.equal(words, 'Sent to Pranavi Sen (question).');
+  });
+});
+
+describe('after the upgrade: what the old board counted as seen keeps counting, and nothing drifts', () => {
+  let team, owner, kabir;
+  before(async () => {
+    team = await freshTeam();
+    owner = team.owner;
+    kabir = await team.add('Kabir');
+  });
+  after(() => team.cleanup([owner, kabir]));
+
+  it('two notes opened on the old board, one dealt with in Claude since: one is still new, and no one is told twice', async () => {
+    const sent = [];
+    for (const t of ['one', 'two', 'three']) sent.push(await owner.send('Kabir', `Note ${t}`));
+    const thread = [owner.identity.pid, kabir.identity.pid].sort().join('|');
+    const side = owner.identity.pid < kabir.identity.pid ? 'b' : 'a';
+    // The board before: Kabir opened the conversation with two notes in it. Then, after the upgrade, Note two was dealt
+    // with in Claude, which counted it again.
+    await admin().mutation(anyApi.devtools.oldSeen, { thread, [side]: 2 });
+    await kabir.markSeen(sent[1].id, 'read');
+    const unseen = async () => (await kabir.threads()).threads.find(t => t.key === thread).unseen;
+    assert.equal(await unseen(), 0, 'before the backfill the count has drifted');
+    await admin().mutation(anyApi.crons.sweep, {});
+    assert.equal(await unseen(), 1, 'Note three is still new');
+    const { messages } = await owner.history(thread);
+    const one = messages.find(m => m.id === sent[0].id);
+    assert.ok(one.seen_at, 'Note one counts as seen');
+    assert.equal(one.seen_how, null, 'but nobody says it was read in Claude');
+    // Dealing with Note one in Claude now changes nothing and tells no one: it was already seen.
+    assert.equal((await kabir.markSeen(sent[0].id, 'read')).first, false);
+    assert.equal(await unseen(), 1);
   });
 });
 

@@ -762,10 +762,10 @@ function meta(m, near) {
     const words = `${m.kind === 'task' ? 'Result' : 'Answered'} ${clock(m.answered_at)}`;
     // A link only when the answer isn't the very next message.
     out.push(near.after?.id === m.answered_by ? words : h('button.link', { type: 'button', on: { click: () => jumpTo(m.answered_by) } }, words));
-  } else if (m.seen_at && !toMe) out.push(seenText(m));
+  } else if (m.seen_how && !toMe) out.push(seenText(m));
   else if (m.delivered_at && !toMe) out.push(`Delivered to ${possessive(m.to)} laptop`);
   // A question or task still waiting for its answer: whether its person has read it yet.
-  if (asks && m.open && m.seen_at && !toMe) out.push(seenText(m));
+  if (asks && m.open && m.seen_how && !toMe) out.push(seenText(m));
   return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
 }
 function quote(o, id) {

@@ -67,7 +67,9 @@ export function answerCard(rec, m) {
 export function receiptFor(n, how) {
   if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
   if (n.board_line) return { id: n.id, how: 'read' };
-  if (n.kind === 'answered' || n.kind === 'draft') return n.question_id ? { id: n.question_id, how } : null;
+  // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
+  // they already have the answer, and Done or Don't send isn't the person reading their question.
+  if (n.kind === 'answered' || n.kind === 'draft') return n.question_id && how === 'replied' ? { id: n.question_id, how } : null;
   if (n.verified !== true) return null;
   return { id: n.id, how };
 }
