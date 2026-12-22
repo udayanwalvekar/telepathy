@@ -66,6 +66,15 @@ export class Inbox {
     return added;
   }
 
+  /** A card with something new on it. `back`: one that was closed or put off comes back too: a task this laptop took and
+   * couldn't finish. */
+  again(note, { back = true } = {}) {
+    const f = this.file(note.id, 'json');
+    fs.writeFileSync(`${f}.tmp`, JSON.stringify({ ...note, received_at: this.note(note.id)?.received_at ?? this.now() }), { mode: 0o600 });
+    fs.renameSync(`${f}.tmp`, f);
+    if (back) for (const x of ['done', 'taken', 'later']) fs.rmSync(this.file(note.id, x), { force: true });
+  }
+
   /** Notes from the same person, sent before this one and put off: back at once. */
   unputOff(newer) {
     for (const f of fs.readdirSync(this.dir)) {

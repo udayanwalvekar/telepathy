@@ -167,7 +167,8 @@ The team:
   telepathy pending | approve <pairing code> [--for <name>]   a laptop that joined before your board's 0.1.2 and still waits
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
   telepathy code-red                                     the team's one switch for agents working by themselves: is it on,
-                                                         who changed it and when (nothing runs on it yet)
+                                                         who changed it and when. While it's on, tasks run by themselves
+                                                         on laptops that were turned on for it (telepathy runs)
   telepathy code-red off | on                            off: the owner and the off list. On: the owner's Touch ID
   telepathy code-red off-list [add <who> | remove <who>]   who can switch it off besides the owner (the owner decides)
   telepathy code-red keys [add <tool> | remove <tool>]   a key for another tool that can only switch it off (the owner)
@@ -177,12 +178,23 @@ The team:
 
 ${TASKS_HELP}
 
+Tasks that run by themselves on this laptop, once you turn it on, and only while Code Red is on:
+  telepathy runs                                         is this laptop turned on, what's running, how the last ones ended
+  telepathy runs on [--tools <name,...>]                 turn this laptop on (on a Mac, with your Touch ID)
+  telepathy runs off                                     turn it off, and stop what's running
+  telepathy runs pause | resume                          take no new tasks for a while; what's running goes on
+  telepathy runs stop [<run>]                            stop what's running now
+  A run works as you, with your access. It gets none of your connected tools (MCP servers), like a signed-in browser or
+  your email, unless you name them with --tools. At most two at once, ten an hour, and two hours each.
+
 Answering for you (your locks live only on this laptop):
   telepathy locks                                        your locks in plain words
   telepathy locks folders add <folder>... | folders remove <folder>...
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
-  telepathy locks model <model> | claude <command...> | claude default | login | off
+  telepathy locks model <model> | claude <command...> | claude default | off
+  telepathy locks login                                  a Claude login of its own, for answers and for tasks that run by
+                                                         themselves
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
   telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
@@ -195,7 +207,24 @@ Keeping up to date (it updates itself, about once a day, when nothing is running
 
 Every command takes --json for agents.`;
 
+// ---------- Inside a run ----------
+// A task that runs by itself (src/runner.js) has TELEPATHY_RUN set. The switches that control it are its person's, so the
+// command doesn't change them from there, and doesn't read teammates' words in (nothing would switch that run's tools
+// off). This isn't a wall: a run works as the person, and a program that clears its environment gets past this. What
+// stops a run is Code Red, its lease and its guard. Looking at where things stand and sending a note go on as always.
+function refuseInRun() {
+  const no = words => fail(`${words} This is a task running by itself, and only its person can do that. Nothing changed.`, 'in-a-run');
+  if (flags.text) fail('A task that runs by itself can’t read teammates’ words in. Without --text this shows who sent what.', 'in-a-run');
+  if (cmd === 'code-red' && pos[0] === 'on') no('Code Red can’t be switched on from here.');
+  if (cmd === 'code-red' && ['off-list', 'keys'].includes(pos[0]) && pos[1]) no('Who can switch Code Red off can’t be changed from here.');
+  if (cmd === 'tasks' && pos[0] === 'from' && pos[1]) no('Who may give tasks can’t be changed from here.');
+  if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
+  if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && pos.length) no('The team’s rules and words can’t be changed from here.');
+  if (['runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
+}
+
 async function main() {
+  if (process.env.TELEPATHY_RUN) refuseInRun();
   if (cmd === 'version') return out({ version: PKG_VERSION }, `telepathy ${PKG_VERSION}`);
   if (!cmd || cmd === 'help' || flags.help) return say(HELP);
   if (cmd === 'line') {
@@ -207,7 +236,8 @@ async function main() {
   }
   if (cmd === 'daemon') {
     // This laptop's one helper for every open chat (src/daemon.js). Started by the chats themselves; the flags are for
-    // the add-on's relay (--ensure), tests and a new install (--stop), and a look (--status).
+    // the add-on's relay and the login job (--ensure: start it if none runs, then end), tests and a new install (--stop),
+    // and a look (--status).
     const relay = await import('./relay.js');
     if (flags.ensure) {
       // The add-on's relay connects to the socket this prints: the one of the Telepathy folder this command uses (the
@@ -273,6 +303,10 @@ async function main() {
     const { runJoin } = await import('./setup/join.js');
     process.exitCode = await runJoin(pos, flags);
     return;
+  }
+  if (cmd === 'runs') {
+    const { runsCommand } = await import('./runs-cli.js');
+    return await runsCommand(pos, { home: homeDir(), out, fail, json: JSON_OUT, tools: 'tools' in flags ? (flags.tools ?? '') : undefined });
   }
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
   if (cmd === 'trace' && isTraceSwitch(pos[0])) return traceSwitch(pos[0], { home: homeDir(), out });

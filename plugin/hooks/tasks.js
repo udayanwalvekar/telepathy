@@ -2,18 +2,23 @@
 // what the board's record says (convex/tasks.ts): never "done" for a task nobody said was done. No imports.
 //
 //   waiting    Not started yet
-//   running    Kabir handed it to Claude 10:42 · Kabir took it 10:42
+//   running    Kabir handed it to Claude 10:42 · Kabir took it 10:42 · Kabir's laptop is doing it 10:42 (by itself, while
+//              Code Red is on)
 //   done       Kabir replied 10:42 (a reply ended it) · Done 10:42
 //   blocked    Blocked 10:42 (their result says why)
-//   failed     Didn't finish 10:42 (their result says why)
+//   failed     Didn't finish 10:42 (their result says why) · Stopped before it finished (their laptop was stopped)
 //   cancelled  Cancelled 10:42
-//   unknown    Not sure how it ended: nobody said, a day after it was taken
+//   unknown    Not sure how it ended: nobody said, a day after it was taken · Not sure how it ended: Kabir's laptop went
+//              quiet while doing it
 //   expired    Nobody took it within 3 days
 
 export const TASK_STATES = ['waiting', 'running', 'done', 'blocked', 'failed', 'cancelled', 'unknown', 'expired'];
 /** States a task never leaves by itself. A late end can still settle `unknown`. */
 export const TASK_ENDED = ['done', 'blocked', 'failed', 'cancelled', 'unknown', 'expired'];
 export const TASK_WAIT_DAYS = 3;
+
+/** Whose laptop, as the reader reads it: "Your laptop", "Kabir’s laptop". */
+const laptopOf = who => (/^(you|yourself)$/i.test(who) ? 'Your laptop' : `${who}’s laptop`);
 
 /**
  * Where a task stands, in a few words. `t`: { state, at, how, why }. `who`: the first name of the person it went to
@@ -25,17 +30,18 @@ export function taskWords(t, { who = 'They', clock = ms => new Date(ms).toISOStr
     case 'waiting':
       return 'Not started yet';
     case 'running':
+      if (t.how === 'laptop') return `${laptopOf(who)} is doing it${at}`;
       return t.how === 'command' ? `${who} took it${at}` : `${who} handed it to Claude${at}`;
     case 'done':
       return t.how === 'reply' ? `${who} replied${at}` : `Done${at}`;
     case 'blocked':
       return `Blocked${at}`;
     case 'failed':
-      return `Didn’t finish${at}`;
+      return t.why === 'stopped' ? 'Stopped before it finished' : `Didn’t finish${at}`;
     case 'cancelled':
       return `Cancelled${at}`;
     case 'unknown':
-      return 'Not sure how it ended: nobody said, a day after it was taken';
+      return `Not sure how it ended: ${t.why === 'run-lost' ? `${laptopOf(who).replace(/^Your/, 'your')} went quiet while doing it` : 'nobody said, a day after it was taken'}`;
     case 'expired':
       return `Nobody took it within ${TASK_WAIT_DAYS} days`;
     default:
@@ -48,17 +54,18 @@ export function taskNews(t, toName = 'They') {
   const who = String(toName ?? 'They').trim().split(/\s+/)[0] || 'They';
   switch (t?.state) {
     case 'running':
+      if (t.how === 'laptop') return `${laptopOf(who)} is doing your task`;
       return t.how === 'command' ? `${who} took your task` : `${who} handed your task to Claude`;
     case 'done':
       return t.how === 'reply' ? `${who} replied to your task` : `Your task to ${who}: done`;
     case 'blocked':
       return `Your task to ${who} is blocked: their result says why`;
     case 'failed':
-      return `Your task to ${who} didn’t finish: their result says why`;
+      return t.why === 'stopped' ? `Your task to ${who} was stopped before it finished` : `Your task to ${who} didn’t finish: their result says why`;
     case 'cancelled':
       return `Your task to ${who} was cancelled`;
     case 'unknown':
-      return `Your task to ${who}: not sure how it ended. Nobody said, a day after it was taken`;
+      return `Your task to ${who}: not sure how it ended. ${t.why === 'run-lost' ? `${laptopOf(who)} went quiet while doing it` : 'Nobody said, a day after it was taken'}`;
     case 'expired':
       return `Your task to ${who} ended: nobody took it within ${TASK_WAIT_DAYS} days`;
     case 'waiting':
@@ -83,8 +90,11 @@ export function cancelNews(fromName = 'Its sender') {
   return `${who} called off the task this chat has. You can stop working on it.`;
 }
 
-/** Why one chat couldn't take a task (the board's fixed words), in one plain line. */
-export function takeRefusal(why, state) {
+/** Why one chat couldn't take a task (the board's fixed words), in one plain line. `how`: how whoever has it took it,
+ * where that's known ('laptop': it runs by itself). */
+export function takeRefusal(why, state, how) {
+  if (how === 'laptop' && why === 'other-laptop') return 'Your other laptop is doing this task by itself right now.';
+  if (how === 'laptop' && why === 'another-chat') return 'Your laptop is doing this task by itself right now. To take it yourself, stop it first: telepathy runs stop';
   if (why === 'other-laptop') return 'Your other laptop already has this task.';
   if (why === 'another-chat') return 'Another chat of yours already has this task.';
   if (why === 'ended') return ENDED_WORDS[state] ?? 'This task has ended.';

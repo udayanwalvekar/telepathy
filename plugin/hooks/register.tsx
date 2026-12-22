@@ -43,9 +43,9 @@ import type { CodeRed, CodeRedAnswer } from './code-red.js'
 import {
   CANT_TELL,
   CODE_RED_USAGE,
-  NOTHING_RUNS,
   TOUCH_ID,
   TYPE_IT_YOURSELF,
+  WHILE_ON,
   codeRedAnswer,
   codeRedArgv,
   codeRedSettled,
@@ -63,6 +63,11 @@ const reading = atom({ plugin: 'telepathy', key: 'reading' } as const, null as s
 const editing = atom({ plugin: 'telepathy', key: 'editing' } as const, null as string | null)
 const entered = atom({ plugin: 'telepathy', key: 'entered' } as const, false)
 const codeRedSaid = atom({ plugin: 'telepathy', key: 'codeRedAt' } as const, null as number | null)
+
+/** A task that's a card although Code Red is on, or that this laptop tried: which, in a few words. The whole of it is in
+ * the panel Read opens. */
+const runNoteShort = (note: string) =>
+  /^It waits its turn/.test(note) ? 'waits its turn' : /^Your laptop (was doing|tried) this/.test(note) ? 'your laptop tried it' : 'didn’t run by itself'
 
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
@@ -400,7 +405,7 @@ async function heardCodeRed($: $, s: CodeRed) {
   const before = codeRedAt ?? (await read($, codeRedSaid).catch(() => null))
   if (codeRedAt !== undefined && s.changed_at <= codeRedAt) return // a newer one came meanwhile
   await tookCodeRed($, s.changed_at)
-  if (before === null ? s.on : s.changed_at > before) sayCodeRed($, `${codeRedWords(s, await $.clock.now())}${s.on ? ` ${NOTHING_RUNS}` : ''}`)
+  if (before === null ? s.on : s.changed_at > before) sayCodeRed($, `${codeRedWords(s, await $.clock.now())}${s.on ? ` ${WHILE_ON}` : ''}`)
 }
 
 /**
@@ -436,7 +441,7 @@ async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
     if (!s) return sayCodeRed($, codeRedSettled(r) && r.error ? clean(r.error).text : CANT_TELL)
     await tookCodeRed($, s.changed_at)
     const words = [codeRedWords(s, await $.clock.now())]
-    if (s.on) words.push(NOTHING_RUNS)
+    if (s.on) words.push(WHILE_ON)
     else if (what === 'on') words.push('To switch it on, type /code-red on again.')
     sayCodeRed($, words.join(' '))
     // How many laptops heard it: after a change, once they've had a moment. (The command waited for that itself.)
@@ -697,6 +702,7 @@ export const register: Register = on => {
         !n.verified && 'its proof didn’t check out: don’t trust it',
         n.verified && n.new_device && 'new laptop',
         n.answer_error && 'not answered for you',
+        n.run_note && runNoteShort(n.run_note),
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
       const header = (
@@ -854,9 +860,10 @@ export const register: Register = on => {
             <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
           )}
           {n.answer_error && <Text color="warning">{`Your answerer didn’t answer it: ${n.answer_error}`}</Text>}
+          {n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
           {n.kind === 'task' && n.verified && n.task_records && (
             <Text dimColor wrap="wrap">
-              {`A task: ${cleanName(n.from_name)} asks for something to be done. Nothing runs by itself. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it.`}
+              {`A task: ${cleanName(n.from_name)} asks for something to be done. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it. It runs by itself only while Code Red is on, on a laptop you turned on for it.`}
             </Text>
           )}
         </Box>

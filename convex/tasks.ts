@@ -2,24 +2,28 @@
 // change of state is one write here, in the same transaction as whatever caused it:
 //
 //   waiting     sent; nobody has it yet                         (send)
-//   running     one chat of its person has it                   (take: Ask Claude, or the command)
+//   running     one chat of its person has it, or their laptop  (take: Ask Claude, or the command; runs.start: while
+//               is doing it by itself                            Code Red is on)
 //   done        its person replied, or said it's done           (a reply to it, in send; ends: 'done')
 //   blocked     its person said it can't go on, and why         (ends: 'blocked', the reply says why)
-//   failed      its person said it didn't finish, and why       (ends: 'failed')
+//   failed      its person said it didn't finish, and why       (ends: 'failed'), or their laptop was stopped (runs.ended)
 //   cancelled   its sender called it off                        (cancel)
-//   unknown     taken, then nothing heard for a day             (the sweep; a late end still settles it)
+//   unknown     taken, then nothing heard for a day             (the sweep; a late end still settles it), or nobody knows
+//                                                               how the laptop's run ended (runs.check)
 //   expired     nobody took it within three days                (the sweep)
 //
 // One taker: a task goes to one chat of one laptop. Ask Claude reserves it (take) before the task reaches Claude and
 // gives it back if Claude couldn't take it (release); a reply reserves and ends it in one write. Whoever loses is told
-// why in fixed words ('other-laptop', 'another-chat', 'ended'), which the laptop says in plain words. Nothing here runs a
-// task: a person takes it, in their own chat.
+// why in fixed words ('other-laptop', 'another-chat', 'ended'), which the laptop says in plain words. A laptop doing a
+// task by itself takes it the same way (convex/runs.ts, the only place that can), its run's id standing in for the chat.
+// What it couldn't finish, its person can still take.
 //
 // Each person may say who can give them tasks (tasksFrom), on top of the team's rules. Tasks to yourself always go.
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { callerByPass, getSetting, log, person, refuse, requireLaptop, setSetting } from './lib';
+import { endRun, isRun } from './runs';
 
 export const TASK_WAIT_MS = 3 * 86_400_000; // waiting this long with nobody taking it: expired
 export const TASK_RUN_MS = 86_400_000; // taken, then nothing heard for this long: unknown
@@ -61,7 +65,7 @@ export function tasksFromRefusal(from: Person, to: Person): string | null {
 export const newTask = (now: number) => ({ taskState: 'waiting' as const, taskAt: now });
 
 /** A question or task no longer waits on its person: off their "waiting for you" count. */
-async function closeAsk(ctx: MutationCtx, m: Message) {
+export async function closeAsk(ctx: MutationCtx, m: Message) {
   if (!m.open) return {};
   const t = m.thread ? await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', m.thread!)).unique() : null;
   if (t) {
@@ -76,6 +80,9 @@ async function closeAsk(ctx: MutationCtx, m: Message) {
  * says how ('done', 'blocked', 'failed'); a reply with none is the person answering it themselves (done, by reply).
  * Refused, with why, when another laptop or another chat of theirs has it. A reply to a task that has ended is only words,
  * unless it says how it ended, which is refused; a late end does settle a task nobody heard about (unknown).
+ *
+ * While a laptop does the task by itself, only that run's result ends it, and only while the run may still go on
+ * (endRun): anything else a run sends is refused whole, so nothing of it goes out after an off.
  */
 export async function endByReply(
   ctx: MutationCtx,
@@ -83,16 +90,25 @@ export async function endByReply(
   a: { device: Device; chat?: string; ends?: 'done' | 'blocked' | 'failed'; mid: string; takeOver?: string },
 ) {
   const state = stateOf(task);
+  const fromRun = isRun(a.chat);
+  const onLaptop = state === 'running' && task.taskHow === 'laptop';
   if (SETTLED.includes(state)) {
-    if (a.ends) throw refuse('ended', 'This task has ended already', { state });
+    if (a.ends || fromRun) throw refuse('ended', 'This task has ended already', { state });
     return;
   }
   if (state === 'running' && task.taskBy && task.taskBy !== a.device.did)
     throw refuse('taken', 'Your other laptop already has this task', { why: 'other-laptop' });
+  // A reply that names no chat could be the run's own, sent around the switch: while a laptop has the task, it's refused.
+  // A run is never taken over: its person stops it first.
+  if (onLaptop && task.taskChat !== a.chat) throw refuse('taken', 'Your laptop is doing this task by itself right now', { why: 'another-chat' });
   // Another chat on this same laptop: refused, naming it to this laptop, unless the laptop checked that exactly that
   // chat is gone (takeOver names it). One that took it over since is still there: refused, naming it.
   if (state === 'running' && a.chat && task.taskChat && task.taskChat !== a.chat && a.takeOver !== task.taskChat)
     throw refuse('taken', 'Another chat of yours already has this task', { why: 'another-chat', holder: task.taskChat });
+  if (fromRun) {
+    if (!a.ends) throw refuse('bad-request', 'A run’s result says how the task ended');
+    await endRun(ctx, onLaptop ? a.chat! : null, a.ends);
+  }
   const how = a.ends ? (state === 'running' ? task.taskHow : undefined) ?? ('command' as const) : ('reply' as const);
   await ctx.db.patch('messages', task._id, {
     taskState: a.ends ?? 'done',
@@ -119,7 +135,8 @@ export function checkChat(chat?: string) {
 
 /**
  * One chat takes a task (Ask Claude, or `telepathy task take`), before it reaches Claude: the board's one taker. The
- * same chat asking again keeps it. Another laptop or chat of theirs, or an end, and it's refused with why.
+ * same chat asking again keeps it. Another laptop or chat of theirs, or an end, and it's refused with why. A task their
+ * laptop tried by itself and couldn't finish is still theirs to take, like a waiting one.
  */
 export const take = mutation({
   // takeOver: the chat of this laptop's that this laptop checked is gone (closed, or restarted as a new process). The
@@ -133,14 +150,26 @@ export const take = mutation({
     const state = stateOf(m);
     if (state === 'running') {
       if (m.taskBy === device.did && (m.taskChat ?? null) === (a.chat ?? null)) return { ok: true as const, state };
-      if (m.taskBy !== device.did) return { ok: false as const, why: 'other-laptop', state };
+      if (m.taskBy !== device.did) return { ok: false as const, why: 'other-laptop', state, how: m.taskHow };
+      // Never from a run, whatever the laptop says: its person stops it first.
+      if (m.taskHow === 'laptop') return { ok: false as const, why: 'another-chat', state, how: m.taskHow };
       // The same laptop: which chat has it is said only to this laptop, so it can tell whether that chat is still open.
-      if (!a.takeOver || a.takeOver !== m.taskChat) return { ok: false as const, why: 'another-chat', state, holder: m.taskChat ?? null };
+      if (!a.takeOver || a.takeOver !== m.taskChat) return { ok: false as const, why: 'another-chat', state, how: m.taskHow, holder: m.taskChat ?? null };
       await ctx.db.patch('messages', m._id, { taskHow: a.how, taskAt: Date.now(), taskChat: a.chat });
       return { ok: true as const, state };
     }
-    if (state !== 'waiting') return { ok: false as const, why: 'ended', state };
-    await ctx.db.patch('messages', m._id, { taskState: 'running', taskHow: a.how, taskAt: Date.now(), taskBy: device.did, taskChat: a.chat });
+    const unfinished = m.taskHow === 'laptop' && ['blocked', 'failed', 'unknown'].includes(state);
+    if (state !== 'waiting' && !unfinished) return { ok: false as const, why: 'ended', state };
+    await ctx.db.patch('messages', m._id, {
+      taskState: 'running',
+      taskHow: a.how,
+      taskAt: Date.now(),
+      taskBy: device.did,
+      taskChat: a.chat,
+      // What the laptop's own try left: this one ends with its own.
+      taskWhy: undefined,
+      taskResult: undefined,
+    });
     return { ok: true as const, state: 'running' as const };
   },
 });
@@ -158,7 +187,8 @@ export const release = mutation({
   },
 });
 
-/** Its sender calls a task off, before it has ended. Its person stops seeing it as waiting for them. */
+/** Its sender calls a task off, before it has ended. Its person stops seeing it as waiting for them, and a laptop doing it
+ * by itself is told to stop at its next renewal (runs.renew). */
 export const cancel = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, a) => {
@@ -166,7 +196,7 @@ export const cancel = mutation({
     const m = await myTask(ctx, a.id, me.pid, 'from');
     const state = stateOf(m);
     if (ENDED.includes(state)) return { ok: false, state };
-    await ctx.db.patch('messages', m._id, { taskState: 'cancelled', taskAt: Date.now(), ...(await closeAsk(ctx, m)) });
+    await ctx.db.patch('messages', m._id, { taskState: 'cancelled', taskAt: Date.now(), taskWhy: undefined, ...(await closeAsk(ctx, m)) });
     await log(ctx, me.pid, 'task.cancelled', { mid: m.mid });
     return { ok: true, state: 'cancelled' };
   },

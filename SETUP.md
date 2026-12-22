@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#a2bfe4f34d0583302a32284a75b3959d72bcc530 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -87,8 +87,8 @@ Every run can be repeated safely; it never redoes what's done, and it keeps what
 locks, their answer mode). Given a different answer than before (`--answers`, or a teammate's `--folders`), that
 answer counts: the result's `answers` and `folders` show what holds now, and a teammate's `tell_person` also says
 what changed. After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `invite`, `board`. In Codex there are no cards above the
-prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
+else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `runs`, `invite`, `board`. In Codex there are no cards above
+the prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 
 ## Where things are kept
@@ -118,6 +118,18 @@ their board.
   the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
   `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. A board that hasn't been updated still takes
   "on" without a finger, so update yours: the owner runs `telepathy setup` again.
+- Whether tasks run by themselves on this laptop, and which of your connected tools (MCP servers) they may use:
+  `~/.telepathy/runs`. On a Mac, "on" counts only with your Touch ID, for this laptop and exactly those tools. So
+  `telepathy runs on` asks for it, and writing "on" into the file does nothing. It doesn't stop a program of yours that
+  makes a key and a yes of its own there, and an agent could write one. Linux has no such check: any program of yours
+  there can turn it on. This folder also
+  keeps who gave each task that ran here in the last week, when, and how it ended. A task's own words are there only
+  while it waits its turn or runs.
+- The login job, only on a Mac that was turned on for tasks: one file in `~/Library/LaunchAgents` whose name starts with
+  `co.udayan.telepathy.helper`. When you sign in, and every ten seconds after, it makes sure Telepathy's helper is running.
+  A helper that starts ends any task the last one left running. `telepathy runs off` removes the job. On Linux there's no
+  such job. After a restart, open a chat once. And if the helper and the program that watches a task are both killed, that
+  task goes on until you open a chat, or until it's done.
 - Stop-only keys you make for another tool: `~/.telepathy/stop-keys` (each file is mode 600), only on the owner's laptop.
   The board keeps a fingerprint of each key, never the key.
 - Telepathy itself: `~/.telepathy/app`, with the `telepathy` command linked into a folder of yours on your PATH
@@ -132,7 +144,8 @@ their board.
 
 ## A key that can only stop Code Red
 
-Code Red is the team's one switch for agents doing tasks by themselves (nothing runs on it yet). The owner can give
+Code Red is the team's one switch for agents doing tasks by themselves. While it's on, tasks run on laptops that were
+turned on for it (`telepathy runs on`). The owner can give
 another tool, like an assistant they talk to on their phone, a key that switches it off. The key can look at the switch
 and switch it off. It can't switch it on or do anything else.
 
@@ -236,7 +249,7 @@ whole team when the board goes back too. A board that can't say which version it
 yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 update
+npx -y -- github:udayanwalvekar/telepathy#a2bfe4f34d0583302a32284a75b3959d72bcc530 update
 ```
 
 The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops

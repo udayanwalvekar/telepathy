@@ -70,6 +70,10 @@ export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', di
 /** What the owner's Touch ID signs to switch Code Red on (convex/lib.ts and touch-id.swift build the same text). */
 export const codeRedOnText = ({ board, version, activation, at }) => ['TP-CODE-RED-ON-1', board, String(version), activation ?? '', String(at)].join('\n');
 
+/** What a person's Touch ID signs to let tasks run by themselves on their Mac (touch-id.swift builds the same text): this
+ * laptop, and exactly these connected tools of theirs. */
+export const runsOnText = ({ did, tools, at }) => ['TP-RUNS-ON-1', did, JSON.stringify(tools), String(at)].join('\n');
+
 /** A joining laptop proves it holds the private key for the public key it registers. */
 export const joinText = ({ invite, publicKey, time }) => ['TP-JOIN-1', invite, publicKey, String(time)].join('\n');
 
