@@ -96,8 +96,9 @@ async function within(answer, ms = ANSWER_MS, c = null) {
   try {
     return await Promise.race([answer, late]);
   } catch (e) {
-    // A board from before Code Red. A production board says only "Server Error": the board's version decides.
-    if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && c?.boardHas && (await c.boardHas('codeRed').catch(() => null)) === false))
+    // A board from before Code Red. A production board says only "Server Error": the board's version decides, asked
+    // afresh (the owner may have updated the board since this laptop last asked).
+    if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && c?.boardHas && (await c.boardHas('codeRed', { fresh: true }).catch(() => null)) === false))
       throw new TelepathyError('old-board', 'Your team’s board doesn’t have Code Red yet. It comes when the owner updates the board.');
     // Anything that isn't the board's own refusal: it never said, so this laptop doesn't know.
     if (!e?.code || e.code === 'error') throw new TelepathyError('no-answer', CANT_TELL);

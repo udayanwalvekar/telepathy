@@ -130,3 +130,41 @@ describe('today’s laptop on a production board running 0.1.2', { skip }, () =>
     await assert.rejects(readCodeRed(ravi, 8000), e => e.code === 'old-board');
   });
 });
+
+describe('today’s board in production, updated since this laptop last asked its version', { skip }, () => {
+  let backend, owner, c;
+  before(async () => {
+    backend = await freshBackend({ production: true });
+    owner = person('owner-now');
+    const r = await owner.run([
+      'setup', '--json', '--convex-url', backend.url, '--convex-admin-key', backend.adminKey, '--source', ROOT,
+      '--team-source', '@udayanwalvekar/telepathy@9.9.9', '--name', 'Udayan', '--team', 'Now', '--use', 'solo',
+      '--people', 'none', '--answers', 'send', '--no-board',
+    ]);
+    assert.equal(r.json?.status, 'done', r.stdout.slice(-2000) + r.stderr.slice(-2000));
+    c = new Client(owner.tp);
+    // What the laptop heard before the owner updated the board, still within its ten minutes.
+    c._boardVersion = { at: Date.now(), version: Promise.resolve('0.1.2') };
+  });
+  after(async () => {
+    await c?.close().catch(() => {});
+    owner?.cleanup();
+    await backend?.stop();
+  });
+
+  it('a real "Server Error" on a receipt isn’t taken for an older board: the version is asked again first', async () => {
+    // messages.seen with a `how` the board refuses: a real error, hidden as "Server Error".
+    const e = await c.markSeen('m_' + '0'.repeat(24), 'nonsense').catch(x => x);
+    assert.ok(hiddenError(e), String(e?.message));
+    assert.notEqual(e.code, 'old-board', 'the receipt would be dropped for good');
+  });
+
+  it('nor on Code Red: it says it can’t tell, never that the board has no Code Red', async () => {
+    c._boardVersion = { at: Date.now(), version: Promise.resolve('0.1.2') };
+    // The same laptop, its calls made wrong so the board refuses them (hidden, as in production).
+    const wrong = Object.create(c, { call: { value: (kind, fn, args) => c.call(kind, fn, { ...args, nonsense: 1 }) } });
+    const e = await readCodeRed(wrong, 8000).catch(x => x);
+    assert.notEqual(e?.code, 'old-board', String(e?.message));
+    assert.equal(e?.code, 'no-answer');
+  });
+});

@@ -654,7 +654,8 @@ export class Client {
       return await this.call('mutation', api.messages.seen, { id, how });
     } catch (e) {
       // A board older than 0.1.3 has no receipts. A production board says only "Server Error": its version decides.
-      if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && (await this.boardHas('receipts')) === false))
+      // Asked afresh: the owner may have updated the board since this connection last asked.
+      if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && (await this.boardHas('receipts', { fresh: true })) === false))
         throw new TelepathyError('old-board', 'Your team’s board doesn’t have read receipts yet. They come when its owner updates it with telepathy setup.');
       throw e;
     }

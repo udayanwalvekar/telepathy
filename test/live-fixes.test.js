@@ -239,6 +239,26 @@ describe('the stranger’s install, on a fresh board', { skip }, () => {
     );
   });
 
+  it('a refused answer is asked again, also the second time it’s given: never kept, never "done"', async () => {
+    const locks = () => JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
+    const before = locks();
+    for (let i = 0; i < 2; i++) {
+      const r = await kabir.run(['join', '--json', '--answers', 'yes']);
+      assert.equal(r.json?.status, 'needs-answer', `run ${i + 1}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.json.question.id, 'answers');
+      assert.match(r.json.question.problem, /isn’t one of the choices/);
+    }
+    for (let i = 0; i < 2; i++) {
+      const r = await kabir.run(['join', '--json', '--folders', '~/Projects/nowhere']);
+      assert.equal(r.json?.status, 'needs-answer', `run ${i + 1}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.json.question.id, 'folders');
+    }
+    assert.deepEqual(locks(), before);
+    const st = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'join.json'), 'utf8'));
+    assert.notEqual(st.given.answers, 'yes');
+    assert.notEqual(st.given.folders, '~/Projects/nowhere');
+  });
+
   it('a pasted private key is refused as a secret, in JSON', async () => {
     const r = await kabir.installed(['send', 'Meera', '-----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC -----END PRIVATE KEY-----', '--json']);
     assert.equal(r.json?.code, 'secret', r.stdout + r.stderr);

@@ -114,16 +114,22 @@ async function join(words, flags, ui, home) {
     st = {};
     client = new Client(home);
   }
-  // Answers given as flags are kept from the first run on, even when that run stops to ask something else.
+  // Answers given as flags are kept from the first run on, even when that run stops to ask something else. Only one
+  // that can be taken is kept: a refused one ("--answers yes", a folder that isn't there) is asked again next run, never
+  // taken as given before.
   const earlier = { ...(st.given ?? {}) };
-  st.given = {
-    ...st.given,
+  const now = {
     ...(flags.answers ? { answers: flags.answers } : {}),
     ...(flags.folders !== undefined ? { folders: flags.folders } : {}),
     ...(flags['no-folders'] ? { folders: '' } : {}),
   };
+  st.given = {
+    ...st.given,
+    ...(now.answers !== undefined && ANSWER_OPTIONS.some(o => o.value === now.answers) ? { answers: now.answers } : {}),
+    ...(now.folders !== undefined && foldersTaken(now.folders, readLocks(home).locks) ? { folders: now.folders } : {}),
+  };
   save();
-  const given = st.given;
+  const given = { ...st.given, ...now };
   const changed = [];
   try {
     // ---------- 1, 2. Find the team and join it ----------
@@ -385,6 +391,16 @@ async function join(words, flags, ui, home) {
 }
 
 const modeWords = mode => (mode === 'send' ? 'by itself, and you see each answer after' : 'only after you approve each answer');
+
+/** Whether every folder in a --folders answer would be taken ("" is none). */
+function foldersTaken(text, locks) {
+  try {
+    for (const f of String(text).split(',').map(x => x.trim()).filter(Boolean)) checkFolder(f, locks.never_read);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const ANSWER_OPTIONS = [
   { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
