@@ -107,6 +107,9 @@ type Result = { ok: boolean; error?: string; to?: string; code?: string; code_re
 let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
 let seq = 0
 const waiting = new Map<number, (r: Result) => void>()
+// The person's words that may still go after the chat stopped waiting: whose card and what, to say how it ended.
+type Words = { n: CardNote; what: 'reply' | 'answer' }
+const late = new Map<number, Words>()
 const inFlight = new Set<string>()
 // What's in the owner's work-email field so far, for its Save button.
 let workEmail = ''
@@ -137,14 +140,18 @@ async function wasLocked($: $) {
   }
 }
 
-function helper($: $, cmd: Record<string, unknown>, ms = 20_000): Promise<Result> {
+/** Asks the helper for something. No answer in time isn't a no: the helper goes on with it. When it's the person's `words`,
+ * the chat still says how that ended if the answer comes later. */
+function helper($: $, cmd: Record<string, unknown>, ms = 20_000, words?: Words): Promise<Result> {
   const token = child
   if (!token) return Promise.resolve({ ok: false, error: 'Telepathy isn’t running in this chat' })
   const req = ++seq
   return new Promise(resolve => {
     waiting.set(req, resolve)
     const timer = $.clock.after(ms, () => {
-      if (waiting.delete(req)) resolve({ ok: false, code: 'no-answer', error: 'Telepathy didn’t answer in time' })
+      if (!waiting.delete(req)) return
+      if (words) late.set(req, words)
+      resolve({ ok: false, code: 'no-answer', error: 'Telepathy didn’t answer in time' })
     })
     $.process.send({ token, text: JSON.stringify({ ...cmd, req }) + '\n' }).catch(() => {
       timer.cancel()
@@ -193,7 +200,11 @@ async function handle($: $, raw: string) {
   } else if (ev.type === 'result') {
     const done = waiting.get(ev.req)
     waiting.delete(ev.req)
-    done?.({ ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red })
+    const r = { ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red }
+    done?.(r)
+    const words = late.get(ev.req)
+    late.delete(ev.req)
+    if (words) void sayEnded($, words, r).catch(() => {})
   } else if (ev.type === 'code-red') {
     await heardCodeRed($, ev)
   } else if (ev.type === 'permissions') {
@@ -287,8 +298,9 @@ async function runRelay($: $, argv: string[]): Promise<{ attached: boolean; code
     // Answers that were on their way through this relay won't come: say so now rather than after the wait.
     for (const [req, done] of [...waiting]) {
       waiting.delete(req)
-      done({ ok: false, error: 'Telepathy is reconnecting; try again in a moment' })
+      done({ ok: false, code: 'no-answer', error: 'Telepathy is reconnecting; try again in a moment' })
     }
+    late.clear()
     await update($, line, () => ({ state: 'stopped' })).catch(() => {})
   }
   return { attached, code }
@@ -361,17 +373,31 @@ async function startReply($: $, n: CardNote) {
 }
 
 async function sendReply($: $, n: CardNote, text: string) {
-  if (!text.trim() || inFlight.has(n.id)) return
+  if (text.trim()) await sendWords($, n, { op: 'reply', id: n.id, text }, 'reply')
+}
+
+/** Sends the person's words, and says what came of it. */
+async function sendWords($: $, n: CardNote, cmd: Record<string, unknown>, what: Words['what']) {
+  if (inFlight.has(n.id)) return
   inFlight.add(n.id)
   try {
-    const out = await helper($, { op: 'reply', id: n.id, text })
-    if (!out.ok) return $.ui.toast(`Not sent: ${out.error}`)
-    await update($, replying, () => null)
-    await closeIfOpen($, n.id)
-    $.ui.toast(`Reply sent to ${cleanName(out.to ?? n.from_name)}.`)
+    await sayEnded($, { n, what }, await helper($, cmd, 20_000, { n, what }))
   } finally {
     inFlight.delete(n.id)
   }
+}
+
+/** What's known of the person's words, and no more: sent, not sent, or no word yet. A slow board can still take them after
+ * the wait, or after this chat's relay ended, so neither is ever "Not sent". */
+async function sayEnded($: $, { n, what }: Words, out: Result) {
+  const to = cleanName(out.to ?? n.from_name)
+  if (out.code === 'no-answer') return $.ui.toast(`No word yet on your ${what} to ${to}. It may still go. If it does, its card goes away.`)
+  if (out.code === 'sending') return $.ui.toast(`Your first ${what} to ${to} is still on its way. Its card goes away once it’s sent.`)
+  if (!out.ok) return $.ui.toast(`Not sent: ${out.error}`)
+  await update($, replying, id => (id === n.id ? null : id))
+  await update($, editing, id => (id === n.id ? null : id))
+  await closeIfOpen($, n.id)
+  $.ui.toast(`${what === 'reply' ? 'Reply' : 'Answer'} sent to ${to}.`)
 }
 
 async function later($: $, n: CardNote) {
@@ -391,19 +417,8 @@ async function finish($: $, n: CardNote, how: string) {
 
 // ---- Answers your answerer wrote ----------------------------------------------------------------------------
 
-async function sendDraft($: $, n: CardNote, text?: string) {
-  if (inFlight.has(n.id)) return
-  inFlight.add(n.id)
-  try {
-    const out = await helper($, { op: 'send-draft', id: n.id, ...(text !== undefined ? { text } : {}) })
-    if (!out.ok) return $.ui.toast(`Not sent: ${out.error}`)
-    await update($, editing, () => null)
-    await closeIfOpen($, n.id)
-    $.ui.toast(`Answer sent to ${cleanName(out.to ?? n.from_name)}.`)
-  } finally {
-    inFlight.delete(n.id)
-  }
-}
+const sendDraft = ($: $, n: CardNote, text?: string) =>
+  sendWords($, n, { op: 'send-draft', id: n.id, ...(text !== undefined ? { text } : {}) }, 'answer')
 
 async function dropDraft($: $, n: CardNote) {
   const out = await helper($, { op: 'drop-draft', id: n.id })

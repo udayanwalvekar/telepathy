@@ -36,6 +36,20 @@ import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
 
+const beingSent = () => Object.assign(new Error('That draft is already being sent'), { code: 'sending' });
+/** Whether a draft's `.sending` file is held. One left by a program that stopped in the middle of sending it isn't (its
+ * record still says draft). */
+const held = lock => {
+  let holder = NaN;
+  let age = 0;
+  try {
+    holder = Number(fs.readFileSync(lock, 'utf8').trim());
+    age = Date.now() - fs.statSync(lock).mtimeMs;
+  } catch {}
+  // A holder that's alive is sending it; a file with no holder yet is being made this instant (unless it's old).
+  return Number.isInteger(holder) && holder > 0 ? alive(holder) : age < 5000;
+};
+
 const READER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'reader.js');
 
 /** Switches for the answerer's Claude Code (2.1.353): each one shuts something of the person's out. */
@@ -787,17 +801,9 @@ export class Answerer {
       }
     };
     if (!claim()) {
-      // Left by a program that stopped in the middle of sending it (its record still says draft): it isn't being sent.
-      let holder = NaN;
-      let age = 0;
-      try {
-        holder = Number(fs.readFileSync(lock, 'utf8').trim());
-        age = Date.now() - fs.statSync(lock).mtimeMs;
-      } catch {}
-      // A holder that's alive is sending it; a file with no holder yet is being made this instant (unless it's old).
-      if (Number.isInteger(holder) && holder > 0 ? alive(holder) : age < 5000) throw new Error('That draft is already being sent');
+      if (held(lock)) throw beingSent();
       fs.rmSync(lock, { force: true });
-      if (!claim()) throw new Error('That draft is already being sent');
+      if (!claim()) throw beingSent();
     }
     try {
       const text = edited !== undefined && String(edited).trim() && String(edited).trim() !== rec.answer.trim() ? String(edited) : undefined;
@@ -836,8 +842,10 @@ export class Answerer {
     }
   }
 
-  /** A draft: Don't send. Nothing goes to the asker. */
+  /** A draft: Don't send. Nothing goes to the asker, so not while it's on its way. */
   dropDraft(qid) {
+    const lock = path.join(this.dir, `${qid}.sending`);
+    if (fs.existsSync(lock) && held(lock)) throw beingSent();
     const rec = this.record(qid);
     if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
     Object.assign(rec, { status: 'dropped', dropped_at: Date.now() });

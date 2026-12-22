@@ -605,7 +605,7 @@ describe('the shared helper: its life, its line, its door', () => {
     const q2 = newId('m_');
     draft(q2);
     fs.writeFileSync(path.join(home, 'answers', `${q2}.sending`), String(process.pid), { mode: 0o600 });
-    await assert.rejects(a.sendDraft(q2), /already being sent/);
+    await assert.rejects(a.sendDraft(q2), { code: 'sending', message: /already being sent/ });
     assert.equal(sent.length, 1);
   });
 
@@ -633,6 +633,77 @@ describe('the shared helper: its life, its line, its door', () => {
     await replying;
     assert.equal(hub.busy, false);
     assert.ok(events.some(e => e.type === 'result' && e.req === 1 && e.ok === true));
+    await hub.close();
+  });
+
+  it('a slow board: Send or Reply pressed again while the first is on its way says so, and it goes once', async () => {
+    const home = tmpHome();
+    const sent = [];
+    let release;
+    const gate = new Promise(r => (release = r));
+    const backend = {
+      joined: true,
+      me: 'Meera',
+      connect: () => () => {},
+      people: async () => ({ people: [{ id: 'p_kabir', name: 'Kabir' }], devices: [] }),
+      send: async (to, text) => (sent.push(text), await gate, { id: newId('m_') }),
+    };
+    const answerer = new Answerer({ home, backend });
+    const hub = new LineHub({ home, backend, answerer }).start();
+    const events = [];
+    const c = hub.attach({ session: 'chat-s', pid: process.pid, emit: e => events.push(e) });
+    let req = 0;
+    const press = async cmd => {
+      const mine = ++req;
+      await c.onLine(JSON.stringify({ req: mine, ...cmd }));
+      return events.find(e => e.type === 'result' && e.req === mine);
+    };
+    const note = newId('m_');
+    const qid = newId('m_');
+    const card = { from: 'p_kabir', from_name: 'Kabir', reply_to: null, sent_at: Date.now(), verified: true };
+    hub.inbox.add({ ...card, id: note, kind: 'note', text: 'hi' });
+    answerer.save({ qid, from: 'p_kabir', from_name: 'Kabir', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
+    hub.inbox.add({ ...card, id: `a_${qid}`, kind: 'draft', text: 'Monday.', question_id: qid });
+    const firsts = [];
+    for (const cmd of [{ op: 'reply', id: note, text: 'Hello' }, { op: 'send-draft', id: `a_${qid}` }]) {
+      const before = sent.length;
+      const first = press(cmd);
+      await waitFor(() => sent.length === before + 1);
+      const again = await Promise.race([press(cmd), waitFor(() => sent.length > before + 1, 5000).then(() => assert.fail(`${cmd.op} went twice`))]);
+      assert.deepEqual([again.ok, again.code], [false, 'sending'], cmd.op);
+      assert.equal(sent.length, before + 1, `${cmd.op}: once, not twice`);
+      firsts.push(first);
+    }
+    const drop = await press({ op: 'drop-draft', id: `a_${qid}` });
+    assert.deepEqual([drop.ok, drop.code], [false, 'sending'], 'Don’t send can’t promise that any more');
+    assert.equal((await press({ op: 'later', id: note })).ok, true);
+    release();
+    for (const first of firsts) assert.equal((await first).ok, true);
+    assert.equal(sent.length, 2);
+    assert.ok(hub.inbox.isDone(note) && hub.inbox.isDone(`a_${qid}`), 'both cards are gone, the one put off meanwhile too');
+    await hub.close();
+  });
+
+  it('a reply the board refused can be sent again', async () => {
+    const home = tmpHome();
+    let tries = 0;
+    const backend = {
+      joined: true,
+      me: 'Meera',
+      connect: () => () => {},
+      people: async () => ({ people: [], devices: [] }),
+      send: async () => {
+        if (++tries === 1) throw new Error('Too many messages this hour');
+        return { id: newId('m_') };
+      },
+    };
+    const hub = new LineHub({ home, backend, answerer: new Answerer({ home, backend }) }).start();
+    const events = [];
+    const c = hub.attach({ session: 'chat-r', pid: process.pid, emit: e => events.push(e) });
+    const id = newId('m_');
+    hub.inbox.add({ id, from: 'p_kabir', from_name: 'Kabir', kind: 'note', text: 'hi', reply_to: null, sent_at: Date.now(), verified: true });
+    for (const req of [1, 2]) await c.onLine(JSON.stringify({ req, op: 'reply', id, text: 'Hello' }));
+    assert.deepEqual(events.filter(e => e.type === 'result').map(e => [e.ok, e.error]), [[false, 'Too many messages this hour'], [true, undefined]]);
     await hub.close();
   });
 
