@@ -1,6 +1,18 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
+/** A task's states (since 0.1.4). Plain words for each: plugin/hooks/core.js taskWords. */
+export const taskState = v.union(
+  v.literal('waiting'),
+  v.literal('running'),
+  v.literal('done'),
+  v.literal('blocked'),
+  v.literal('failed'),
+  v.literal('cancelled'),
+  v.literal('unknown'),
+  v.literal('expired'),
+);
+
 // One Convex project = one team's board. Ids are Telepathy's own (p_, d_, m_), because each message's proof
 // covers them and laptops pin keys by them.
 export default defineSchema({
@@ -14,6 +26,9 @@ export default defineSchema({
     removed: v.optional(v.boolean()),
     // Set once their first laptop is approved. Until then they aren't listed and can't be messaged.
     approved: v.optional(v.boolean()),
+    // Who may give them tasks, on top of the team's rules: "*" (anyone the rules allow), people's ids and "group:<name>".
+    // Unset: anyone the rules allow. Tasks to yourself always go.
+    tasksFrom: v.optional(v.array(v.string())),
   })
     .index('by_pid', ['pid'])
     .index('by_agentOf', ['agentOf']),
@@ -119,6 +134,17 @@ export default defineSchema({
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),
     seenHow: v.optional(v.union(v.literal('read'), v.literal('replied'), v.literal('claude'))),
+    // A task's record (since 0.1.4; kind 'task' only). It waits until one of its person's chats takes it (Ask Claude, or
+    // the command) or they reply, runs while one has it, and ends: done, blocked, failed, cancelled by its sender,
+    // unknown (no end heard within a day of being taken) or expired (nobody took it within three days). Every change is
+    // one write, here; its sender hears each one.
+    taskState: v.optional(taskState),
+    taskAt: v.optional(v.number()), // when it last changed
+    taskBy: v.optional(v.string()), // the laptop that has it, or ended it
+    taskChat: v.optional(v.string()), // which chat on that laptop has it (never shown to the sender)
+    taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'))),
+    taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'))), // an end nobody wrote
+    taskResult: v.optional(v.string()), // the message that ended it
   })
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
@@ -126,7 +152,14 @@ export default defineSchema({
     .index('by_to_rseq', ['to', 'rseq'])
     .index('by_pair', ['from', 'to', 'sentAt'])
     // A sender's receipts: their messages by when they were first dealt with.
-    .index('by_from_seenAt', ['from', 'seenAt']),
+    .index('by_from_seenAt', ['from', 'seenAt'])
+    // Tasks: by state (the sweep), by who sent or got them and when they last changed (live updates), and lists.
+    .index('by_taskState', ['taskState', 'taskAt'])
+    .index('by_from_taskAt', ['from', 'taskAt'])
+    .index('by_to_taskAt', ['to', 'taskAt'])
+    .index('by_from_kind', ['from', 'kind', 'sentAt'])
+    .index('by_to_kind', ['to', 'kind', 'sentAt'])
+    .index('by_kind', ['kind', 'sentAt']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),
