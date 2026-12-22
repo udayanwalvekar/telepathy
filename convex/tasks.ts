@@ -22,7 +22,8 @@
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
-import { callerByPass, getSetting, log, person, refuse, requireLaptop, setSetting } from './lib';
+import { reader } from './consent';
+import { callerByPass, getSetting, log, person, refuse, requireLaptop, setSetting, threadKey } from './lib';
 import { endRun, isRun } from './runs';
 
 export const TASK_WAIT_MS = 3 * 86_400_000; // waiting this long with nobody taking it: expired
@@ -225,10 +226,15 @@ export const list = query({
     let rows: Message[];
     if (a.everyone) {
       if (c.person.role !== 'owner') return { status: 'forbidden' as const, tasks: [] };
-      rows = await ctx.db.query('messages').withIndex('by_kind', q => q.eq('kind', 'task')).order('desc').take(n * 2);
-      // PERMISSIONS HOOK (lanes/contracts/permissions.md): the owner sees only conversations they may read. The
-      // permissions lane adds here: keep a row only when await mayRead(ctx, c.person, m.thread ?? threadKey(m.from, m.to)).
-      if (a.with) rows = rows.filter(m => m.from === a.with || m.to === a.with);
+      // The owner sees only conversations they may read (consent.ts). Read on until the page is full, so what's left out
+      // never hides an older task.
+      const mayRead = reader(ctx, c.person);
+      rows = [];
+      let looked = 0;
+      for await (const m of ctx.db.query('messages').withIndex('by_kind', q => q.eq('kind', 'task')).order('desc')) {
+        if ((!a.with || m.from === a.with || m.to === a.with) && (await mayRead(m.thread ?? threadKey(m.from, m.to)))) rows.push(m);
+        if (rows.length >= n || ++looked >= 1000) break;
+      }
     } else {
       const me = c.person.pid;
       const w = a.with;

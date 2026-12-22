@@ -2,6 +2,7 @@
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
 import { INVITE_MS, LEGACY_INVITE_MS, NEW_LAPTOP_MS, SKEW_MS, VOUCH_GRACE_MS, callerByPass, cleanText, device, endPasses, getSetting, isAdmin, log, pairCode, person, refuse, requireLaptop, sameName, setSetting, verifyEd, vouchText } from './lib';
+import { cleanEmail } from './permissions';
 import { DEFAULT_RULES, checkRules, type Rules } from './rules';
 
 const role = v.union(v.literal('admin'), v.literal('member'), v.literal('guest'));
@@ -67,6 +68,7 @@ export const invite = mutation({
     name: v.optional(v.string()),
     role: v.optional(role),
     group: v.optional(v.string()),
+    email: v.optional(v.string()),
     vouch: v.optional(v.object({ key: v.string(), until: v.number(), sig: v.string() })),
     instant: v.optional(v.boolean()),
     // An invite of mine this one replaces (setup, for a line that may still work): it stops working in this same write.
@@ -107,7 +109,9 @@ export const invite = mutation({
       if (!isAdmin(me)) throw refuse('forbidden', 'Only the owner or an admin can invite people');
       if (a.role === 'admin' && me.role !== 'owner') throw refuse('forbidden', 'Only the owner can make admins');
       if (!a.name) throw refuse('bad-request', 'Say who the invite is for');
-      await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, createdBy: me.pid, madeByDevice, instant, expiresAt });
+      const email = a.email === undefined ? undefined : cleanEmail(a.email);
+      if (email === null) throw refuse('bad-request', 'That doesn’t look like an email address');
+      await ctx.db.insert('invites', { hash: a.hash, kind: 'person', name: a.name, role: a.role ?? 'member', group: a.group, email, createdBy: me.pid, madeByDevice, instant, expiresAt });
     }
     if (a.replaces) {
       const old = await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', a.replaces!)).unique();

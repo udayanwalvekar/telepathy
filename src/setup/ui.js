@@ -97,16 +97,7 @@ export class UI {
    * before the first line (a bullet, say) and `indent` before the rest; `style` colours the words. */
   para(text, { lead = '', indent = '', style = t => t } = {}) {
     const width = Math.max(20, (this.interactive ? this.cols : 100) - 1 - strip(lead).length);
-    const rows = [];
-    let cur = '';
-    for (const w of String(text).split(/\s+/).filter(Boolean)) {
-      if (cur && (cur + ' ' + w).length > width) {
-        rows.push(cur);
-        cur = w;
-      } else cur = cur ? `${cur} ${w}` : w;
-    }
-    if (cur) rows.push(cur);
-    rows.forEach((r, i) => this.line(`${i === 0 ? lead : indent}${style(r)}`));
+    wrap(text, width).forEach((r, i) => this.line(`${i === 0 ? lead : indent}${style(r)}`));
   }
   /** Lines that must be seen whole (links, codes, invite lines): never cut. */
   whole(text) {
@@ -214,7 +205,7 @@ export class UI {
     let at = Math.min(Math.max(0, initial), options.length - 1);
     const render = () => {
       const rows = ['', this.bold(question)];
-      if (hint) rows.push(this.dim(hint));
+      if (hint) rows.push(...this._hint(hint));
       rows.push('');
       options.forEach((o, i) => {
         const on = i === at;
@@ -245,8 +236,15 @@ export class UI {
     return value;
   }
 
-  /** Several choices from a list (Space to tick). `extra` adds a row where the person types their own. */
-  async pickMany({ id, question, short, hint, options, given, flag, initial = [], typeOwn, validateOwn }) {
+  /** The line under a question, whole: wrapped to the window. */
+  _hint(text) {
+    return wrap(text, Math.max(20, this.cols - 2)).map(this.dim);
+  }
+
+  /** Several choices from a list (Space to tick). `typeOwn` adds a row where the person types their own. An option's
+   * `detail` is what it means, wrapped under it: under every row when the window is tall enough, else only under the
+   * row the person is on. `said(values)` words the answered line; `none` is Done's when nothing is ticked. */
+  async pickMany({ id, question, short, hint, options, given, flag, initial = [], typeOwn, validateOwn, said, none = 'none for now' }) {
     if (given !== undefined && given !== null) {
       this.answered(short ?? question, given.length ? given.map(tilde).join(', ') : 'none');
       return given;
@@ -267,14 +265,21 @@ export class UI {
     const total = () => rows.length + (typeOwn ? 1 : 0) + 1; // the last row is Done
     const render = () => {
       const out = ['', this.bold(question)];
-      if (hint) out.push(this.dim(hint));
+      if (hint) out.push(...this._hint(hint));
       out.push('');
+      const details = rows.map(o => (o.detail ? wrap(o.detail, Math.max(20, this.cols - 9)) : []));
+      // What's drawn besides the rows: the question, the hint, Done, the keys and the blank lines between.
+      const all = out.length + rows.length + details.flat().length + 5;
+      const tall = all < (this.out.rows || 24);
+      const airy = tall && details.some(d => d.length) && all + rows.length < (this.out.rows || 24);
       rows.forEach((o, i) => {
         const cur = i === at;
         const box = o.on ? this.teal('[✓]') : this.dim('[ ]');
         out.push(
           ` ${cur ? this.teal('❯') : ' '} ${box} ${cur ? this.teal(o.label) : o.label}${o.note ? this.dim(` · ${o.note}`) : ''}`,
         );
+        if (tall || cur) out.push(...details[i].map(l => `       ${this.dim(l)}`));
+        if (airy) out.push('');
       });
       if (typeOwn) {
         const cur = at === rows.length;
@@ -283,9 +288,8 @@ export class UI {
       }
       const doneRow = at === total() - 1;
       const n = rows.filter(r => r.on).length;
-      out.push(
-        ` ${doneRow ? this.teal('❯') : ' '}     ${doneRow ? this.teal(this.bold(n ? `Done (${n})` : 'Done, none for now')) : this.bold(n ? `Done (${n})` : 'Done, none for now')}`,
-      );
+      const done = n ? `Done (${n})` : `Done, ${none}`;
+      out.push(` ${doneRow ? this.teal('❯') : ' '}     ${doneRow ? this.teal(this.bold(done)) : this.bold(done)}`);
       if (error) out.push(this.amber(error));
       out.push('');
       out.push(
@@ -338,12 +342,13 @@ export class UI {
       { id, question, flag, many: true },
       { allowEsc: () => typing !== null },
     );
-    this.answered(short ?? question, value.length ? value.map(tilde).join(', ') : 'none for now');
+    this.answered(short ?? question, said ? said(value) : value.length ? value.map(tilde).join(', ') : none);
     return value;
   }
 
-  /** A line of text. `validate(v)` returns why it's wrong, or null. */
-  async text({ id, question, short, hint, initial = '', given, flag, validate = () => null, placeholder = '' }) {
+  /** A line of text, starting from `initial`. `validate(v)` returns why it's wrong, or null; `tidy(v)` is what's kept
+   * of it. A long one goes on under itself, so what's being typed always shows. */
+  async text({ id, question, short, hint, initial = '', given, flag, validate = () => null, tidy = v => v, placeholder = '' }) {
     if (given !== undefined && given !== null) {
       const why = validate(String(given));
       if (why) throw new Need({ id, question, flag, error: why });
@@ -355,12 +360,14 @@ export class UI {
     let error = '';
     const render = () => {
       const rows = ['', this.bold(question)];
-      if (hint) rows.push(this.dim(hint));
+      if (hint) rows.push(...this._hint(hint));
       rows.push('');
-      rows.push(` ${this.teal('❯')} ${v ? v : this.dim(placeholder)}${this.teal('▌')}`);
+      const width = Math.max(20, this.cols - 5);
+      const parts = v.match(new RegExp(`.{1,${width}}`, 'gu')) ?? [this.dim(placeholder)];
+      parts.forEach((p, i) => rows.push(` ${i ? ' ' : this.teal('❯')} ${p}${i === parts.length - 1 ? this.teal('▌') : ''}`));
       if (error) rows.push(this.amber(error));
       rows.push('');
-      rows.push(this.dim('Enter to confirm · Esc to stop'));
+      rows.push(this.dim(`Enter to confirm · ${initial ? 'Ctrl-U to clear · ' : ''}Esc to stop`));
       return rows;
     };
     const value = await this._ask(
@@ -373,9 +380,10 @@ export class UI {
             error = why;
             return null;
           }
-          return { done: v.trim() };
+          return { done: tidy(v.trim()) };
         }
         if (key === 'backspace') v = v.slice(0, -1);
+        else if (key === 'ctrl-u') v = '';
         else if (key === 'space') v += ' ';
         else if (key.startsWith('text:')) v += key.slice(5);
         else if (key.length === 1) v += key;
@@ -456,6 +464,20 @@ function openTtyCheck() {
   return true;
 }
 
+/** Text in rows of at most `width` characters, broken between words. */
+export function wrap(text, width) {
+  const rows = [];
+  let cur = '';
+  for (const w of String(text).split(/\s+/).filter(Boolean)) {
+    if (cur && (cur + ' ' + w).length > width) {
+      rows.push(cur);
+      cur = w;
+    } else cur = cur ? `${cur} ${w}` : w;
+  }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
 /** Raw terminal input as key names. */
 export function keys(s) {
   const out = [];
@@ -481,6 +503,9 @@ export function keys(s) {
     } else if (c === '\x7f' || c === '\b') {
       flush();
       out.push('backspace');
+    } else if (c === '\x15') {
+      flush();
+      out.push('ctrl-u');
     } else if (c === '\x03') {
       flush();
       out.push('ctrl-c');

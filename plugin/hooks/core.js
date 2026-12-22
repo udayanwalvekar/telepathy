@@ -283,7 +283,8 @@ export function relayRetry(prev = { wait: 0, quick: 0, failures: 0 }, lastedMs =
 // ---------------------------------------------------------------------------------------------------------------
 // Receipts and Later.
 
-const firstWord = name => cleanName(name).split(' ')[0];
+/** A name's first word, for the short lines a chat says. */
+export const firstWord = name => cleanName(name).split(' ')[0];
 const kindName = kind => ({ question: 'question', task: 'task', result: 'result' })[kind] ?? 'note';
 
 /** What the chat that sent a message hears when its person deals with it in Claude: "Kabir read your note". */

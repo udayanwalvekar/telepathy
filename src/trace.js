@@ -25,7 +25,7 @@ import { derivedTrace } from './crypto.js';
 import { ancestors } from './grants.js';
 
 export const TRACE_NOTICE =
-  'Telepathy now keeps a trace of the work it does for you: each step, how long it took, how it ended, which Claude it used and how many tokens. Never any words. The teammate in that conversation and your team’s owner can see it. Turn it off with: telepathy trace off';
+  'Telepathy now keeps a trace of the work it does for you: each step, how long it took, how it ended, which Claude it used and how many tokens. Never any words. The teammate in that conversation can see it, and so can your team’s owner, unless you said no to that. Turn it off with: telepathy trace off';
 
 const KEEP_FILES = 500;
 const KEEP_MS = 7 * 86_400_000;

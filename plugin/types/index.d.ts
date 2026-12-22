@@ -24,11 +24,15 @@ export type CardNote = {
   refused?: { tool: string; path: string; why: string; pattern?: string }[]
   /** A question the answerer tried and couldn't answer: why. */
   answer_error?: string
-  /** A task that could have run by itself: why it's a card although Code Red is on, or that this laptop tried it. */
+  /** A task that could have run by itself: why it's a card although Code Red is on, or that this laptop tried it. A question
+   * or a draft: why it waits for the person. */
   run_note?: string
-  /** A line the board wrote itself ('joined': someone joined with an invite you made), not a message from anyone; or
-   * 'trace' and 'trace-day': Telepathy's own words on this laptop about the traces it keeps, and the owner's day of them. */
+  /** A line the board wrote itself ('joined': someone joined with an invite you made; 'permissions': someone changed what
+   * they let the team do), not a message from anyone; or 'trace' and 'trace-day': Telepathy's own words on this laptop
+   * about the traces it keeps, and the owner's day of them. */
   board_line?: string
+  /** An answer that went by itself because the person said yes to that for this teammate: the rule's id. */
+  auto?: string
   /** A task on a board that keeps task records (a reply ends it there; Ask Claude takes it for this chat). */
   task_records?: boolean
 }
@@ -48,6 +52,35 @@ export type Lock = {
   turn: 'person' | 'note' | 'other' | null
 }
 
+/** What the person still has to be asked about what they let the team do (hooks/permissions.js permissionsAsk). */
+export type PermissionsAsk = {
+  /** 'summary': the team's own email, one OK. 'checklist': anyone else, a yes or no to each. 'news': only what the team
+   * asks for since. 'domain': the owner, for the team's email ending. */
+  needed: 'summary' | 'checklist' | 'news' | 'domain'
+  team: string | null
+  owner: string
+  email: string | null
+  /** Which version of the team's ticks this is; the answer names it. */
+  terms: number
+  items: { id: string; label: string; detail: string; ticked: boolean }[]
+}
+
+/** Where the person is in answering it, in this chat. */
+export type Choosing = {
+  /** They started on it: it stays open when a teammate's note comes. */
+  open: boolean
+  /** The summary's Change, or Not my email: the whole list. */
+  list: boolean
+  notMine: boolean
+  /** What they ticked or unticked, by id. Kept here until Save. */
+  ticks: Record<string, boolean>
+  /** The line in focus: its meaning is shown. */
+  row: string | null
+}
+
+/** "For future questions from Kabir, answer automatically?", waiting for the person's yes or no. */
+export type AutoAsk = { id: string; kind: 'answer' | 'task'; from_name: string; words: string; folders: string[] }
+
 declare module 'claude-code' {
   interface PluginState {
     telepathy: {
@@ -61,6 +94,11 @@ declare module 'claude-code' {
       entered: boolean
       /** When Code Red last changed, as far as this chat has said or taken in: each change is said once, reloads included. */
       codeRedAt: number | null
+      permissions: Shaped<PermissionsAsk | null>
+      choosing: Shaped<Choosing>
+      autoAsks: Shaped<AutoAsk[]>
+      /** Rules switched off with Stop doing this in this chat: their cards stop offering it. */
+      autoOff: string[]
     }
   }
 }

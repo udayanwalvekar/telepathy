@@ -12,6 +12,8 @@
 //                                laptop off, why 'clock' or 'bad-key' when it stopped for that. Returns stop().
 //                                onReceipt({ id, to, kind, how, at }) when someone first dealt with a message this
 //                                person sent (how: read, replied, claude).
+//                                onPermissions(p) with what this person lets the team do, each time it changes;
+//                                never on a board that doesn't ask people.
 //   send(to, text, { kind, replyTo, chat, trace })   send a message to a person, by id (chat: the chat it came from;
 //                                trace: the one it belongs to)
 //   seen(id, how)                this person dealt with a message in Claude (read, replied, claude): its sender hears
@@ -25,7 +27,13 @@
 //                                with a code ('no-answer' when it can't tell).
 //   runs                         a task this laptop runs by itself (src/runner.js): start(task, run), renew(run),
 //                                ended(run, { gone, why }), giveBack(run). Each is the board's own yes or no.
-//   claimAnswer(id)              true for exactly one of this person's laptops: that one answers the question
+//   claimAnswer(id, { draft })   true for exactly one of this person's laptops: that one answers the question. `draft`:
+//                                it will wait for the person's Send. Throws `not-agreed` when they don't let their agent
+//                                answer by itself and it isn't one
+//   permissions()                what this person lets the team do (convex/consent.ts `mine`), once: null on a board that
+//                                doesn't ask people
+//   setPermissions({ how, terms, yes, no, emailOk })   keeps what they said
+//   setTeamPermissions({ domains }), setEmail(id, email)   the owner's: the team's email endings, someone's email
 //   connected()                  whether the connection to the board is up right now
 //   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //   traceDay(from, to)           what the team's laptops did between two times, added up, for the owner
@@ -47,11 +55,12 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     joined: c.joined,
     me: c.identity?.name ?? null,
     pid: c.identity?.pid ?? null,
-    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces } = {}) =>
+    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces, onPermissions } = {}) =>
       c.connect(onMessage, {
         onReady,
         onReceipt,
         onTask,
+        onPermissions,
         also: () => {
           const stops = [onCodeRed && followCodeRed(c, onCodeRed), onTraces && c.followTraces(onTraces)].filter(Boolean);
           return () => stops.forEach(stop => stop());
@@ -78,7 +87,11 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     verify: m => c.verify(m),
     codeRed: { read: () => readCodeRed(c, CHAT_MS), off: () => switchOffCodeRed(c, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
     settings: () => c.settings(),
-    claimAnswer: id => c.claimAnswer(id),
+    claimAnswer: (id, opts) => c.claimAnswer(id, opts),
+    permissions: () => c.permissions(),
+    setPermissions: x => c.setPermissions(x),
+    setTeamPermissions: x => c.setTeamPermissions(x),
+    setEmail: (id, email) => c.setEmail(id, email),
     connected: () => c.connected(),
     recordTrace: (mid, record) => c.recordTrace(mid, record),
     traceDay: (from, to) => c.traceDay(from, to),

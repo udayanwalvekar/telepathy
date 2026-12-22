@@ -9,10 +9,12 @@ import { codeRedWords } from '../plugin/hooks/code-red.js';
 import { clean, cleanName, receiptWords } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
+import { cleanEmail } from '../convex/permissions.js';
 import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
+import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
@@ -31,6 +33,7 @@ const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] ==
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
 const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
+for (const w of ['agree', 'email-ok', 'not-my-email']) BOOL.add(w); // telepathy permissions, and join's question about it
 for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
 BOOL.add('allow-older'); // telepathy setup | join
 function parse(words) {
@@ -91,11 +94,14 @@ const seenWords = (how, name) => {
   const who = String(name ?? 'They').split(' ')[0];
   return how === 'replied' ? `${who} replied` : how === 'claude' ? `${who} handed it to Claude` : `${who} read it`;
 };
-/** Reading someone else's conversations is the team owner's: the board refuses anyone else, and this says so plainly. */
-async function ownerOnly(read) {
+/** Reading someone else's conversations is the team owner's, where the people in them allow it: the board refuses anyone
+ * else, and this says so plainly. */
+async function ownerOnly(read, c = null) {
   try {
     return await read();
   } catch (e) {
+    if (e?.code === 'forbidden' && c && (await c.me()).person.role === 'owner')
+      fail('One of them doesn’t let you read their conversations, so the board doesn’t show it. Who allows what: telepathy permissions everyone', 'forbidden');
     if (e?.code === 'forbidden')
       fail('Only the team’s owner can read conversations they aren’t in. You can read your own: telepathy read <who>.', 'forbidden');
     throw e;
@@ -153,14 +159,15 @@ Talk:
   Someone has read your note once they deal with it in Claude (Read, Reply or Ask Claude on its card); the chat you
   sent it from hears "Kabir read your note". Looking at the board marks nothing as read.
 
-The owner (they read every conversation on the team):
+The owner (they can read every conversation on the team, except those of anyone who says no to that):
   telepathy inbox --everyone                             every conversation on the team, newest first
   telepathy read <who> --with <who> [--text]             the messages between two teammates
 
 The team:
   telepathy people | whoami | devices                    who's on it; laptops and browsers
-  telepathy invite <name> [--role member|admin] [--group Product]   an invite line for someone (owner or admin):
-                                                         it works once, for a day, and they're in when they use it
+  telepathy invite <name> [--email <email>] [--role member|admin] [--group Product]   an invite line for someone (owner
+                                                         or admin): it works once, for a day, and they're in when they
+                                                         use it. With the team's own email, one OK is all they're asked
   telepathy invite --laptop | --agent <name>             another laptop of yours, or an agent of yours
   telepathy trust <pairing code | who>                   trust a teammate's new laptop that no laptop of theirs vouched for
                                                          (after checking its code with them)
@@ -175,6 +182,8 @@ The team:
   telepathy board [--open]                               a one-time link that opens your board in a browser
   telepathy settings                                     the team's rules, guidelines and goals
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
+
+${PERMISSIONS_HELP}
 
 ${TASKS_HELP}
 
@@ -197,7 +206,8 @@ Answering for you (your locks live only on this laptop):
                                                          themselves
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
-  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
+  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: also
+                                                         that of everyone who lets them see it)
   telepathy trace today | yesterday                      the owner's day: what didn't finish, the slowest steps, what's new
   telepathy trace team on | off | status                 whether the whole team keeps traces (the owner changes it)
 
@@ -219,8 +229,11 @@ function refuseInRun() {
   if (cmd === 'code-red' && ['off-list', 'keys'].includes(pos[0]) && pos[1]) no('Who can switch Code Red off can’t be changed from here.');
   if (cmd === 'tasks' && pos[0] === 'from' && pos[1]) no('Who may give tasks can’t be changed from here.');
   if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
+  // Looking only: the list, everyone's (the owner), what goes by itself. Any answer, in words or as a flag, is a change.
+  const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
+  if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
   if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && pos.length) no('The team’s rules and words can’t be changed from here.');
-  if (['runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
+  if (['line', 'runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
 }
 
 async function main() {
@@ -358,6 +371,10 @@ async function main() {
       case 'invite': {
         const opts = flags.laptop ? { kind: 'laptop' } : flag('agent') ? { kind: 'agent', name: flag('agent') } : { name: pos.join(' ').trim(), role: flag('role'), group: flag('group') };
         if (!opts.kind && !opts.name) fail('Say who the invite is for: telepathy invite <name>');
+        if (flag('email') !== undefined) {
+          if (opts.kind) fail('An email goes on a teammate’s invite: another laptop or agent of yours follows what you allow.', 'bad-request');
+          opts.email = cleanEmail(flag('email')) ?? fail(`“${cleanName(flag('email'))}” isn’t an email address. No invite made.`, 'bad-request');
+        }
         // A guest would need a board they open in a browser only, with the conversations they're added to: not built.
         if (opts.role === 'guest') fail('Guests aren’t ready yet: invite them as a member, or not yet.', 'not-built');
         const made = await c.makeInvite(opts);
@@ -370,7 +387,7 @@ async function main() {
             `Send this line to ${who} (your team's board is older than 0.1.2: it works once, for seven days, and only after you approve their code):\n\n  ${line}\n\nThey paste it into their Claude. Their laptop then shows a six-digit code: once it matches, approve it with  telepathy approve <code>`,
           );
         return out(
-          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 1, needs_approval: false },
+          { line, for: who, kind: opts.kind ?? 'person', ...(opts.email ? { email: opts.email } : {}), expires_in_days: 1, needs_approval: false },
           opts.kind === 'laptop'
             ? `Paste this whole line into Claude on your other laptop. It works once, for a day:\n\n  ${line}\n\nThat laptop is in as soon as it's used. Teammates on Telepathy 0.1.2 or newer trust it by themselves, because this laptop vouched for it (for as long as this laptop stays on the team).`
             : `Send this line to ${who} only, any way you like. It works once, for a day:\n\n  ${line}\n\nThey paste it into their Claude and they're in. Your board shows you when they join. If someone else uses it first, they're on the team as ${who} until you remove them (telepathy remove-person ${who}), and ${who} sees "already used".`,
@@ -460,6 +477,8 @@ async function main() {
       case 'team-name':
         await c.setSettings({ team: pos.join(' ') });
         return out({ ok: true }, 'Team name saved.');
+      case 'permissions':
+        return await permissionsCommand(c, pos, { flags, out, fail, json: JSON_OUT, nameOf, home: homeDir() });
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
@@ -569,7 +588,7 @@ async function main() {
         const others = x !== me && y !== me;
         const name = await nameOf();
         const text = wantText();
-        const { messages } = await ownerOnly(() => c.history([x, y].sort().join('|')));
+        const { messages } = await ownerOnly(() => c.history([x, y].sort().join('|')), c);
         const who = { id: p.id, name: name(p.id) };
         const between = q ? { between: [who, { id: q.id, name: name(q.id) }] } : { with: who };
         const label = q ? `${name(x)} and ${name(y)}` : `you and ${who.name}`;
@@ -717,7 +736,9 @@ async function main() {
           const rec = await a.sendDraft(pos[1], flag('edit'));
           // Its record is on its way: a moment for it (if it can't go now, the helper or the next listen sends it).
           for (let i = 0; i < 60 && a.tracer.flushing; i++) await new Promise(r => setTimeout(r, 50));
-          return out({ ok: true, to: rec.from_name }, `Sent to ${rec.from_name}.`);
+          // The second yes in a row to the same teammate: once, whether the next ones may go by themselves (src/auto.js).
+          const next = rec.ask ? askAfterSend(rec.ask, cleanName(rec.from_name)) : null;
+          return out({ ok: true, to: rec.from_name, ...(next ? { ask: next.ask } : {}) }, `Sent to ${rec.from_name}.${next ? `\n\n${next.words}` : ''}`);
         }
         if (pos[0] === 'drop') {
           const rec = a.dropDraft(pos[1]);
@@ -779,11 +800,24 @@ async function locksCommand(words) {
   if (problem) say(`Your locks file had a problem (${problem}); starting from the safe defaults.`);
   const l = { ...DEFAULT_LOCKS, ...current, ask: { ...current.ask } };
   const [what, verb, ...rest] = words;
-  const save = () => {
-    writeLocks(home, l);
-    say(`Saved.\n${describeLocks(l)}`);
+  // People are kept by id: their names are the board's. Out of reach, the ids show, and the change is saved all the same.
+  const inWords = async () => {
+    const c = new Client(home);
+    try {
+      const ids = [...(l.ask.people ?? []), ...(l.auto ?? []).map(r => r.from)];
+      const names = c.joined && ids.length ? displayNames((await c.people()).people) : {};
+      return describeLocks(l, Object.fromEntries(Object.entries(names).map(([id, n]) => [id, cleanName(n)])));
+    } catch {
+      return describeLocks(l);
+    } finally {
+      await c.close();
+    }
   };
-  if (!what) return say(describeLocks(l));
+  const save = async () => {
+    writeLocks(home, l);
+    say(`Saved.\n${await inWords()}`);
+  };
+  if (!what) return say(await inWords());
   if (what === 'folders' && verb === 'add') {
     for (const f of rest) {
       const real = checkFolder(f, l.never_read);

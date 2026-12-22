@@ -26,7 +26,7 @@ import { boardVersion, savedTarget } from '../src/setup/convex.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
 import { waitFor } from './convex-helpers.js';
 import { OFFICIAL, releaseSource } from './release-source.js';
-import { NPM_CACHE, ROOT, allFiles, person } from './sandbox.js';
+import { NPM_CACHE, ROOT, allFiles, joinAllowing, person } from './sandbox.js';
 
 const N = '0.1.3';
 const NEXT = '0.1.4';
@@ -199,7 +199,7 @@ describe('the team’s board moves with the owner’s laptop', { skip }, () => {
     // The owner's laptop is still itself, and an invite from before the update lets its person in.
     assert.equal((await owner.installed(['whoami', '--json'])).json.person.role, 'owner');
     const kabir = laptop(src, 'kabir');
-    const j = await kabir.installed(['join', saved, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
+    const j = await joinAllowing(kabir.installed.bind(kabir), ['join', saved, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
     assert.equal(j.json?.status, 'done', j.stdout + j.stderr);
     assert.equal((await owner.installed(['send', 'Kabir', 'Welcome.', '--json'])).json.ok, true);
     assert.deepEqual((await kabir.installed(['inbox', '--json'])).json.conversations.map(c => c.with_name), ['Udayan']);
@@ -225,7 +225,7 @@ describe('the team’s board moves with the owner’s laptop', { skip }, () => {
     const owner = await ownerOn(src, b, { people: 'Kabir' });
     const kabir = laptop(src, 'kabir');
     const line = readJson(path.join(owner.tp, 'owner', 'invites.json')).Kabir.line;
-    const j = await kabir.installed(['join', line, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
+    const j = await joinAllowing(kabir.installed.bind(kabir), ['join', line, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
     assert.equal(j.json?.status, 'done', j.stdout + j.stderr);
     // Any run of the Convex command from this laptop would be written down here instead.
     const ran = path.join(kabir.root, 'convex-ran');
@@ -247,7 +247,7 @@ describe('the team’s board moves with the owner’s laptop', { skip }, () => {
     const owner = await ownerOn(src, b, { people: 'Kabir' });
     const kabir = laptop(src, 'kabir');
     const line = readJson(path.join(owner.tp, 'owner', 'invites.json')).Kabir.line;
-    const j = await kabir.installed(['join', line, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
+    const j = await joinAllowing(kabir.installed.bind(kabir), ['join', line, '--json', '--no-folders', '--answers', 'send', '--source', SPEC_N]);
     assert.equal(j.json?.status, 'done', j.stdout + j.stderr);
     assert.equal(readJson(path.join(kabir.tp, 'join.json')).source, SPEC_N);
     const key = fs.readFileSync(path.join(kabir.tp, 'identity.json'), 'utf8');

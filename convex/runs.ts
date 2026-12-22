@@ -21,6 +21,7 @@ import { internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { current } from './codeRed';
+import { mayRun } from './consent';
 import { SKEW_MS, callerByPass, device as deviceById, getSetting, person, refuse, requireLaptop } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { closeAsk, stateOf, tasksFromRefusal } from './tasks';
@@ -42,7 +43,7 @@ const leased = (ms: number) => Math.round((ms * testMs('TELEPATHY_LEASE_MS', LEA
 type Run = Doc<'runs'>;
 type Task = Doc<'messages'>;
 type Why = NonNullable<Run['why']>;
-const WHYS: readonly Why[] = ['code-red-off', 'cancelled', 'person', 'lease', 'time', 'helper-stopped', 'not-agreed', 'run-lost', 'other'];
+const WHYS: readonly Why[] = ['code-red-off', 'cancelled', 'person', 'lease', 'time', 'helper-stopped', 'not-agreed', 'team-off', 'run-lost', 'other'];
 
 /** A run's id, as laptops make them. A task's `chat` that looks like one is a run, never a chat a person has open. */
 export const isRun = (s: string | undefined) => !!s && /^r_[0-9a-f]{24}$/.test(s);
@@ -54,9 +55,6 @@ const taskById = (ctx: QueryCtx, mid: string) => ctx.db.query('messages').withIn
 /** The task is still this run's: nobody cancelled it, ended it or took it since. */
 const hasTask = (r: Run, m: Task | null): m is Task => m?.taskHow === 'laptop' && m.taskBy === r.did && m.taskChat === r.rid;
 
-// Whether this person agreed to their laptop doing this sender's tasks by itself. consent.mayRun (the permissions lane) replaces this line.
-const mayRun = async (_ctx: QueryCtx, _who: { from: string; to: string }): Promise<null | { why: 'not-agreed' | 'not-asked' }> => null;
-
 /** Why a run can't go on, or null while it can. A renewal asks, and so does a start sent twice. */
 async function whyNot(ctx: QueryCtx, run: Run, now: number): Promise<Why | null> {
   if (run.state !== 'running') return run.why ?? 'other';
@@ -67,7 +65,9 @@ async function whyNot(ctx: QueryCtx, run: Run, now: number): Promise<Why | null>
   if (!hasTask(run, m) || m.taskState !== 'running') return 'other';
   if (now >= run.leaseUntil) return 'lease';
   if (now >= run.startedAt + RUN_MS) return 'time';
-  if (await mayRun(ctx, { from: m.from, to: m.to })) return 'not-agreed';
+  const no = await mayRun(ctx, { from: m.from, to: m.to });
+  // The team's switch or their own: they're told which.
+  if (no) return no.why === 'team-off' ? 'team-off' : 'not-agreed';
   return null;
 }
 
@@ -230,15 +230,17 @@ export const giveBack = mutation({
 
 /**
  * A run's result is about to go to the sender (messages.send, through tasks.endByReply): the run ends with it, in that
- * same write. Refused unless the run is still going under the Code Red that's on, and then nothing is sent at all. `rid`
- * is null for a run that no longer has the task.
+ * same write. Refused unless the run is still going under the Code Red that's on and its person still lets tasks run, and
+ * then nothing is sent at all. `rid` is null for a run that no longer has the task.
  */
 export async function endRun(ctx: MutationCtx, rid: string | null, state: 'done' | 'blocked' | 'failed') {
   const run = rid ? await byRid(ctx, rid) : null;
   const red = await current(ctx);
   const now = Date.now();
-  if (run?.state !== 'running' || !red?.on || red.activation !== run.activation || now > run.leaseUntil + leased(GRACE_MS))
-    throw refuse('stopped', 'Not sent: this run was stopped, and nothing it says goes out after that.');
+  const m = run && (await taskById(ctx, run.mid));
+  if (run?.state !== 'running' || !red?.on || red.activation !== run.activation || now > run.leaseUntil + leased(GRACE_MS) || !m || (await mayRun(ctx, m)))
+    // Why goes with it, so the card on that laptop says who stopped it.
+    throw refuse('stopped', 'Not sent: this run was stopped, and nothing it says goes out after that.', { why: (run && (await whyNot(ctx, run, now))) ?? 'other' });
   await ctx.db.patch('runs', run._id, { state, endedAt: now });
 }
 

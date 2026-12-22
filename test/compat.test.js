@@ -7,6 +7,8 @@
 //     terms its screen promises (seven days, a code to approve)
 //   - traces: what 0.1.1, 0.1.2 and 0.1.3 laptops send still lands in a trace, both ways, with every proof checked; a laptop of
 //     today on a 0.1.2 board sends, asks and answers as before, and the records that board can't take don't pile up
+//   - what each person allows: 0.1.1, 0.1.2 and 0.1.3 laptops can't ask their person, so what applied before goes on, and
+//     nothing they do breaks; where their person has said no, the question they may not answer is shown, never lost
 // The 0.1.1 code comes from this repo's own history; the test is skipped where that or Convex's backend isn't here.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,6 +21,7 @@ import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import { Client, parseToken } from '../src/client.js';
 import { anyApi } from 'convex/server';
 import { derivedTrace } from '../src/crypto.js';
+import { TODAY } from '../convex/permissions.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { markTold } from '../src/trace.js';
@@ -492,6 +495,105 @@ describe('traces with 0.1.1, 0.1.2 and 0.1.3 laptops on today’s board', { skip
       assert.deepEqual(shown.json.items.map(i => [i.kind ?? i.work, i.laptop, i.recorded]), [['question', 'Udayan’s laptop', undefined], ['answer', `${name}’s laptop`, false], ['result', `${name}’s laptop`, undefined]]);
       await theirs.stop();
       await mine.stop();
+    });
+});
+
+describe('0.1.1, 0.1.2 and 0.1.3 laptops on a board that asks people what they allow', { skip }, () => {
+  let team, owner, claude;
+  const clients = [];
+  const lines = [];
+  const say = async (c, x) => c.setPermissions({ how: 'change', terms: (await c.permissions()).terms, ...x });
+  before(async () => {
+    team = await freshTeam();
+    owner = team.owner;
+    clients.push(owner);
+    claude = playedClaude();
+    await owner.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { messages_per_hour: 300, retention_days: 90 } } });
+    await owner.setTeamPermissions({ domains: ['acme.com'] });
+  });
+  after(async () => {
+    for (const l of lines) await l.stop();
+    for (const c of clients) await c.close().catch(() => {});
+    await team.cleanup([]);
+  });
+
+  for (const version of ['0.1.1', '0.1.2', '0.1.3'])
+    it(`a ${version} laptop joins and works as before; once its person says no to answers, it shows them the question`, async () => {
+      const name = { '0.1.1': 'Tara', '0.1.2': 'Ravi', '0.1.3': 'Isha' }[version];
+      const old = new older[version](tmpHome());
+      clients.push(old);
+      // The invite carries an email the laptop knows nothing of.
+      assert.equal((await old.join(team.url, await owner.invite({ name, email: `${name.toLowerCase()}@elsewhere.io` }), { label: `${name}’s laptop` })).status, 'active');
+      await takeBoardLines(owner);
+      await Promise.all([owner.people(), old.people()]);
+      // What applied before goes on, for someone nobody could ask.
+      const today = new Client(old.dir); // the same laptop once it's updated: what the board has for its person
+      clients.push(today);
+      const p = await today.permissions();
+      assert.deepEqual([p.state, p.needed, p.items.filter(i => i.on).map(i => i.id)], ['before', 'checklist', TODAY]);
+      const about = (await owner.everyonesPermissions()).people.find(x => x.id === old.identity.pid);
+      assert.deepEqual([about.answered, about.no, about.not_yet], [false, [], []]);
+
+      // It sends, takes a task, asks, and its answerer answers.
+      const note = await old.send('Udayan', `Hello from ${version}`);
+      assert.ok(note.id);
+      assert.ok((await owner.send(old.identity.pid, 'Fix the coupon test', { kind: 'task' })).id);
+      assert.ok((await old.send('Udayan', 'When is launch?', { kind: 'question' })).id);
+      mayAnswer(old.dir);
+      const theirs = oldListen(version, old.dir, claude);
+      lines.push(theirs);
+      const first = await owner.send(old.identity.pid, 'And the price?', { kind: 'question' });
+      await waitFor(() => theirs.got.some(m => m.type === 'answer'), 60_000).catch(() => {});
+      assert.equal(theirs.got.find(m => m.type === 'answer')?.status, 'sent', JSON.stringify(theirs.got) + theirs.errors());
+      assert.ok((await owner.between(old.identity.pid)).messages.some(m => m.reply_to === first.id && m.kind === 'result'));
+
+      // Its person says no to it (from a laptop that can ask). The older one tries, is refused, and keeps the question
+      // for them, with why: its inbox is what every open chat shows cards from.
+      await say(today, { no: ['answers'] });
+      const second = await owner.send(old.identity.pid, 'And the venue?', { kind: 'question' });
+      await waitFor(() => theirs.got.filter(m => m.type === 'answer').length === 2, 60_000).catch(() => {});
+      assert.equal(theirs.got.filter(m => m.type === 'answer')[1]?.status, 'failed', JSON.stringify(theirs.got) + theirs.errors());
+      const card = JSON.parse(fs.readFileSync(path.join(old.dir, 'inbox', `${second.id}.json`), 'utf8'));
+      assert.deepEqual([card.kind, card.text, card.from], ['question', 'And the venue?', owner.identity.pid]);
+      assert.match(card.answer_error, /You don’t let your agent answer by itself, so this one waits for you/);
+      const { messages } = await owner.between(old.identity.pid);
+      assert.equal(messages.some(m => m.reply_to === second.id), false, 'nothing went out');
+      // Its person answers it themselves, from that laptop.
+      assert.ok((await old.send('Udayan', 'The big hall', { kind: 'result', replyTo: second.id })).id);
+      await theirs.stop();
+      assert.equal(theirs.errors(), '');
+    });
+
+  for (const version of ['0.1.1', '0.1.2', '0.1.3'])
+    it(`the owner on a ${version} laptop: the line about someone’s no, and a refused task, break nothing`, async () => {
+      const kim = await team.add(`Kim ${version}`, { unasked: true });
+      clients.push(kim);
+      // Everything from before is off the owner's line, so what comes is only this.
+      for (let waiting; (waiting = (await owner.call('query', anyApi.messages.pending)).messages).length; )
+        for (const m of waiting) await owner.call('mutation', anyApi.messages.ack, { id: m.id });
+      const p = await kim.permissions();
+      await kim.setPermissions({ how: 'checklist', terms: p.terms, yes: p.items.map(i => i.id).filter(id => id !== 'tasks'), no: ['tasks'] });
+      await kim.people();
+      const note = await kim.send('Udayan', 'a note after it');
+      const line = oldListen(version, owner.dir);
+      try {
+        await waitFor(() => line.got.some(m => m.id === note.id), 60_000).catch(() => {});
+      } finally {
+        await line.stop();
+      }
+      const got = line.got.filter(m => m.id === note.id || m.from === kim.identity.pid || m.from_name === 'Board' || m.board_line);
+      assert.equal(got.at(-1)?.id, note.id, JSON.stringify(line.got) + line.errors());
+      assert.equal(got.at(-1).verified, true);
+      // An older laptop doesn't know this line of the board's. 0.1.1 takes it for a note whose proof doesn't check out,
+      // as it does the board's "joined" line; the others say the board wrote a line. None passes it off as Kim's word.
+      assert.equal(got.length, 2, JSON.stringify(got));
+      if (version === '0.1.1') assert.equal(got[0].verified, false);
+      else assert.deepEqual([got[0].board_line, got[0].from_name, got[0].text], ['permissions', 'Board', 'The board wrote a line']);
+      assert.equal(line.errors(), '');
+      // A task to someone who takes none is refused in words that laptop prints.
+      const asOwner = new older[version](owner.dir);
+      clients.push(asOwner);
+      await assert.rejects(asOwner.send(kim.identity.pid, 'Fix the coupon test', { kind: 'task' }), e => e.code === 'not-agreed' && e.message === `Kim ${version} doesn’t take tasks from teammates. Send it as a note instead.`);
     });
 });
 
