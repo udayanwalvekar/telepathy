@@ -103,7 +103,7 @@ export const look = query({
       if (p.mutes.some(x => x === '*' || x === me.pid || x === me.agentOf)) muted_by.push(p.pid);
       if (!p.areas.length) continue;
       const who = await person(ctx, p.pid);
-      if (who && !who.removed && who.approved) areas.push({ person: p.pid, areas: p.areas });
+      if (who && !who.removed && who.approved) areas.push({ person: p.pid, areas: p.areas, by_admin: p.byAdmin ?? [] });
     }
     const recent = [];
     for (const kind of ['note', 'question', 'result'] as const) {
@@ -131,7 +131,7 @@ export const look = query({
   },
 });
 
-async function save(ctx: MutationCtx, pid: string, change: { off?: boolean; mutes?: string[]; areas?: string[] }) {
+async function save(ctx: MutationCtx, pid: string, change: { off?: boolean; mutes?: string[]; areas?: string[]; byAdmin?: string[] }) {
   const row = await prefs(ctx, pid);
   if (row) await ctx.db.patch('speakUp', row._id, change);
   else await ctx.db.insert('speakUp', { pid, mutes: [], areas: [], ...change });
@@ -165,8 +165,6 @@ export const mute = mutation({
 });
 
 const AREA = /^[A-Za-z0-9._@/-]{1,80}$/;
-// Folders nearly every project has: as an area, one would match almost every change.
-const EVERYWHERE = new Set(['src', 'lib', 'app', 'apps', 'packages', 'test', 'tests', 'docs', 'public', 'dist', 'node_modules']);
 
 /** Someone's areas: folders or files they look after. Your own, or anyone's for the owner and admins. The whole list at once. */
 export const setAreas = mutation({
@@ -179,11 +177,14 @@ export const setAreas = mutation({
     const areas = [...new Set(a.areas.map(x => x.replace(/^\.?\/+|\/+$/g, '')))];
     if (areas.length > 20) throw refuse('bad-request', 'Up to 20 areas each');
     for (const x of areas) {
-      if (!AREA.test(x) || x.split('/').some(s => !s || s === '.' || s === '..'))
-        throw refuse('bad-request', 'An area is a folder or file, like checkout or web/src/checkout: letters, numbers, dots, dashes and slashes, no spaces');
-      if (EVERYWHERE.has(x.toLowerCase())) throw refuse('bad-request', `Nearly every project has a ${x} folder. Name the part they look after, like src/checkout`);
+      if (!AREA.test(x) || x.split('/').length < 2 || x.split('/').some(s => !s || s === '.' || s === '..'))
+        throw refuse('bad-request', 'An area starts with its project’s full name: acme/web, or acme/web/src/checkout for a folder or file in it. Letters, numbers, dots, dashes and slashes, no spaces');
     }
-    await save(ctx, p.pid, { areas });
+    // Which of them the owner or an admin put there: those may say that a project is the team's, on every laptop. One its
+    // person had already added stays theirs alone, so an admin who adds another doesn't approve it unseen.
+    const was = await prefs(ctx, p.pid);
+    const byAdmin = areas.filter(x => was?.byAdmin?.includes(x) || (isAdmin(me) && (p.pid === me.pid || !was?.areas.includes(x))));
+    await save(ctx, p.pid, { areas, byAdmin });
     await log(ctx, me.pid, 'areas.changed', { person: p.pid, count: areas.length });
     return { ok: true, person: p.pid, areas };
   },

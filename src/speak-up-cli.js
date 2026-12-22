@@ -1,11 +1,12 @@
 // `telepathy heads-up ...` and `telepathy speak-up ...`: a heads-up nobody asked for, switching that off, muting
 // someone's, whose area is what, and who a change touches (for agents without the add-on). The board keeps the limits.
+import fs from 'node:fs';
 import path from 'node:path';
 import { SPEAK_UP_NOTICE, saidWords } from '../plugin/hooks/speak-up.js';
 import { cleanName } from '../plugin/hooks/core.js';
 import { chatAbove } from './grants.js';
 import { homeDir } from './client.js';
-import { AT_ONCE, Lookout, giveHeadsUp, look, markToldSpeakUp, setAreas, setMute, setSpeakUp, toldSpeakUp } from './speak-up.js';
+import { AT_ONCE, Lookout, giveHeadsUp, look, markToldSpeakUp, projectOf, setAreas, setMute, setSpeakUp, toldSpeakUp } from './speak-up.js';
 import { traceForSend } from './trace.js';
 
 export const SPEAK_UP_HELP = `Speaking up first (your agent gives a teammate a short heads-up when its work touches theirs, and tells you):
@@ -14,10 +15,15 @@ export const SPEAK_UP_HELP = `Speaking up first (your agent gives a teammate a s
   telepathy speak-up off | on                            stop your agents doing it, on every laptop of yours, or start again
   telepathy speak-up mute <who | everyone> | unmute <who | everyone>   heads-ups from their agent (notes they ask for still come)
   telepathy speak-up areas add <who | me> <folder or file>... | areas remove <who | me> <folder or file>...
-                                                         what someone looks after: checkout, web/src/checkout
+                                                         what someone looks after: acme/web/src/checkout, or src/checkout from
+                                                         inside that project
   telepathy speak-up check <file>...                     who a change there touches, and why
+  telepathy speak-up told                                for agents: your person has now been told about this
   The team's own limit: telepathy rules, limits.heads_ups_per_day (0 switches it off for everyone).`;
 
+// In a terminal a person reads it. An agent's own command never is one.
+const TERMINAL = !!process.stdout.isTTY;
+const folders = n => `${n} ${n === 1 ? 'folder or file' : 'folders or files'}`;
 const clock = ms => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
 export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
@@ -27,11 +33,14 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
     const [who, ...words] = pos;
     const text = words.join(' ').trim();
     if (!who || !text) fail('Usage: telepathy heads-up <who> "<what you’re changing, and where>"');
-    // Nobody's first heads-up goes before they've been told, on a laptop where no card could tell them either (Codex, a
-    // terminal): the first try says it and sends nothing.
+    // Nobody's first heads-up goes before they've been told. A card tells them in Claude Code. Where none can (Codex), the
+    // agent does and then says so (`told`); trying again isn't that. In a terminal, the person is reading it now.
     if (!toldSpeakUp(home)) {
-      markToldSpeakUp(home);
-      fail(`Not sent yet. First tell your person this, once: “${SPEAK_UP_NOTICE}” Then run the same command again.`, 'tell-first');
+      if (TERMINAL) {
+        markToldSpeakUp(home);
+        fail(`Not sent yet. ${SPEAK_UP_NOTICE} Run the same command again to send it.`, 'tell-first');
+      }
+      fail(`Not sent. Your person hasn’t been told about this yet. Say this to them first: “${SPEAK_UP_NOTICE}” Once you have, run: telepathy speak-up told. Then run the same command again.`, 'tell-first');
     }
     try {
       const m = await giveHeadsUp(c, who, text, { chat: chatAbove(), trace: traceForSend(home) });
@@ -45,6 +54,10 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
 
   const [what, ...rest] = pos;
   const me = c.identity.pid;
+  if (what === 'told') {
+    markToldSpeakUp(home);
+    return out({ ok: true, told: true }, 'Noted: your person knows. Heads-ups can go now.');
+  }
   if (what === 'on' || what === 'off') {
     const r = await setSpeakUp(c, what === 'on');
     markToldSpeakUp(home);
@@ -64,16 +77,20 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
   if (what === 'check') {
     if (!rest.length) fail('Usage: telepathy speak-up check <file>...');
     const first = !toldSpeakUp(home);
-    if (first) markToldSpeakUp(home);
-    const lookout = new Lookout({ home, look: since => look(c, since), people: () => c.people(), me });
-    await look(c); // a board without heads-ups says so here
+    if (first && TERMINAL) markToldSpeakUp(home);
+    const lookout = new Lookout({ home, look: since => look(c, since), people: () => c.people(), me, told: () => true }); // sending one waits until they're told; this only looks
+    const can = await look(c); // a board without heads-ups says so here
+    if (!can.on || !can.left) {
+      const why = !can.max ? 'the team’s rules allow no heads-ups' : !can.on ? 'they’re switched off' : `today’s ${can.max} have gone`;
+      return out({ ok: true, touches: [], what_to_do: null, not_looked: why }, `Not looked: ${why}.`);
+    }
     await lookout.refresh();
     const found = new Map();
     for (const f of rest) for (const t of await lookout.touches(path.resolve(f))) if (!found.has(t.id)) found.set(t.id, t);
     const touches = [...found.values()].slice(0, AT_ONCE).map(({ key, ...t }) => t);
     const { nudgeWords } = await import('../plugin/hooks/speak-up.js');
     const todo = nudgeWords(touches);
-    return out({ ok: true, touches, what_to_do: todo, ...(first ? { tell_person_once: SPEAK_UP_NOTICE } : {}) }, [...(first ? [SPEAK_UP_NOTICE, ''] : []), todo ?? 'Nobody on the team, as far as the board, this branch and your own notes show. Only projects a teammate has commits in, or the team’s list names, are looked at.'].join('\n'));
+    return out({ ok: true, touches, what_to_do: todo, ...(first ? { tell_person_once: SPEAK_UP_NOTICE, then_run: 'telepathy speak-up told' } : {}) }, [...(first ? [SPEAK_UP_NOTICE, ''] : []), todo ?? 'Nobody on the team, as far as the board, this branch and your own notes show. A teammate counts only for a project they have commits in, or one on the team’s list by its full name (acme/web).'].join('\n'));
   }
 
   const now = await look(c);
@@ -83,18 +100,29 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
     if (!['add', 'remove'].includes(verb) || !who || !list.length) fail('Usage: telepathy speak-up areas add|remove <who | me> <folder or file>...');
     const p = /^(me|myself)$/i.test(who) ? { id: me } : await c.findPerson(who);
     const had = now.areas.find(a => a.person === p.id)?.areas ?? [];
-    const tidy = list.flatMap(x => x.split(',')).map(x => x.trim().replace(/^\.?\/+|\/+$/g, '')).filter(Boolean);
+    // An area starts with its project's full name. Run inside the project, that's put in front of a folder or file there.
+    const here = await projectOf(process.cwd());
+    const full = here && `${here.owner}/${here.name}`;
+    const tidy = list.flatMap(x => x.split(',')).map(x => x.trim().replace(/^\.?\/+|\/+$/g, '')).filter(Boolean).map(x => {
+      if (!here || `${x}/`.toLowerCase().startsWith(`${full}/`.toLowerCase())) return x;
+      if (fs.existsSync(path.join(here.root, x))) return `${full}/${x}`;
+      if (verb === 'remove' || x.split('/')[0].toLowerCase() === here.owner.toLowerCase()) return x;
+      return fail(`There’s no ${cleanName(x)} in ${full}. For another project, start with its full name and run this outside this one, like ${full}/src/checkout`);
+    });
     const next = verb === 'add' ? [...new Set([...had, ...tidy])] : had.filter(x => !tidy.some(y => y.toLowerCase() === x.toLowerCase()));
     const r = await setAreas(c, p.id, next);
     const whose = p.id === me ? 'You look' : `${name(p.id)} looks`;
-    return out({ ok: true, person: p.id, areas: r.areas }, r.areas.length ? `${whose} after: ${r.areas.join(', ')}.` : `${p.id === me ? 'You have' : `${name(p.id)} has`} no areas now.`);
+    const n = r.areas.length;
+    if (p.id !== me && !TERMINAL) return out({ ok: true, person: p.id, count: n }, `${whose} after ${folders(n)} now.`);
+    return out({ ok: true, person: p.id, count: n, areas: r.areas }, n ? `${whose} after: ${r.areas.join(', ')}.` : `${p.id === me ? 'You have' : `${name(p.id)} has`} no areas now.`);
   }
   if (what && what !== 'status' && what !== 'areas') fail(`Not a speak-up command: ${cleanName(what)}. See telepathy help.`);
-  const areas = now.areas.map(a => ({ person: a.person, name: name(a.person), areas: a.areas }));
+  // Teammates typed their own areas: an agent hears how many each has, and a person in a terminal reads them.
+  const areas = now.areas.map(a => ({ person: a.person, name: name(a.person), count: a.areas.length, ...(a.person === me || TERMINAL ? { areas: a.areas } : {}) }));
   const muted = now.mutes.map(x => (x === '*' ? 'everyone' : name(x)));
   const state = !now.max ? 'Off for the whole team: its rules allow no heads-ups.' : now.on ? `On: your agent gives a teammate a heads-up when its work touches theirs. ${now.sent} of ${now.max} went in the last day.` : 'Off: your agents send no heads-ups by themselves.';
   return out(
     { on: now.on && now.max > 0, sent: now.sent, max: now.max, left: now.left, next_at: now.next_at, muted, areas },
-    [state, ...(muted.length ? [`Muted: ${muted.join(', ')}.`] : []), ...(areas.length ? ['Who looks after what:', ...areas.map(a => `  ${a.name}: ${a.areas.join(', ')}`)] : ['Nobody has an area yet: telepathy speak-up areas add <who | me> <folder>'])].join('\n'),
+    [state, ...(muted.length ? [`Muted: ${muted.join(', ')}.`] : []), ...(areas.length ? ['Who looks after what:', ...areas.map(a => `  ${a.name}: ${a.areas ? a.areas.join(', ') : folders(a.count)}`), ...(areas.some(a => !a.areas) ? ['Which ones: run this in a terminal yourself.'] : [])] : ['Nobody has an area yet: telepathy speak-up areas add <who | me> <project’s full name/folder>'])].join('\n'),
   );
 }

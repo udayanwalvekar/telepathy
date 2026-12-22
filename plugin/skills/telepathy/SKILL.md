@@ -51,7 +51,7 @@ Every command takes `--json`.
 | who can switch Code Red off? | `telepathy code-red --json` (`can_switch_off`) |
 | stop giving heads-ups by yourself / start again | `telepathy speak-up off --json` / `on` |
 | no more heads-ups from Kabir('s agent) | `telepathy speak-up mute Kabir --json` (`unmute` to undo; `everyone` for all) |
-| Meera looks after checkout / who looks after what? | `telepathy speak-up areas add Meera web/src/checkout --json` (start with the project's name, so it matches only there; `remove` to undo; `me` for the person) / `telepathy speak-up --json` |
+| Meera looks after checkout / who looks after what? | `telepathy speak-up areas add Meera acme/web/src/checkout --json` (an area starts with its project's full name on its remote; inside that project, `src/checkout` is enough; `remove` to undo; `me` for the person) / `telepathy speak-up --json` says how many each has. Which ones is for the person to read: `telepathy speak-up` in a terminal of their own. |
 | let another tool, like Alfred, stop Code Red (the owner) | `telepathy code-red keys add Alfred --json` (see Code Red) |
 | take that key back (the owner) | `telepathy code-red keys remove Alfred --json` |
 | update Telepathy | `telepathy update --json`: `updated` or `up-to-date` (say the `version`), `waiting` (it's ready, and takes effect when nothing is running), or `refused` (nothing changed: say the `message`). On the owner's laptop `board` says whether the team's board moved too. |
@@ -90,9 +90,9 @@ hear it from you and not from a broken page. Then tell the person in one line th
   teammate and why (their area on the team's list, commits of theirs on this branch, something they asked or wrote
   about, a task they have). In Codex there's no add-on: when you start changing files in a project the team shares, run
   `telepathy speak-up check <file> --json` once for the files you're about to change. If the answer has
-  `tell_person_once`, tell the person that sentence before you send anything.
+  `tell_person_once`, tell the person that sentence, then run `telepathy speak-up told`, before you send anything.
 - `tell-first` from `heads-up` means nothing went, because the person hasn't been told about this yet: say the sentence
-  it gives you to them, then run it again.
+  it gives you to them, run `telepathy speak-up told`, then the same command again. Never run `told` without telling them.
 - You decide whether it matters to them. A change they'd have to work around, review or know before a release: yes. A
   typo, a comment, a test run, something you'll undo: no, and don't mention it.
 - Only about a project your person works on with this team. Nothing about their own projects, or another company's, ever.

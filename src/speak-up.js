@@ -1,11 +1,12 @@
 // Speaking up first, from the laptop's side (convex/speakUp.ts keeps the limits). When Claude changes a file, this finds
 // the teammates it touches:
-//   - someone's area on the team's list (`checkout`, `web/src/checkout`)
+//   - someone's area on the team's list (`acme/web/src/checkout`: the project's full name on its remote, then the folder)
 //   - what a teammate asked, told or answered THIS person about in the last week, and tasks this person gave them, when
 //     they name the file, its folder or the branch
 //   - a teammate with commits on this branch that aren't on the main branch
-// Only in a project the team works on together: in git, with a remote, and either a teammate has commits in it or the
-// team's list names it. The person's own projects, or another company's, are nobody else's business.
+// A teammate is named only for a project they've worked in themselves (commits under their full name), or one this person,
+// the owner or an admin put on the team's list by its full name (whoMayHear). The person's own projects, or another
+// company's, are nobody else's business, and a teammate can't list one of those to hear about it.
 // It happens here, not on the board: the board never hears which files a person works on. And it answers with names, why,
 // and the matching part of Claude's own path: a word a teammate wrote never leaves this file, so nothing they write can
 // reach a chat with tools on.
@@ -24,6 +25,7 @@ const OLD_BOARD_MS = 600_000; // a board without heads-ups is asked again this o
 export const AT_ONCE = 3; // teammates named to Claude after one change
 const FILES = 200; // looked at after one command
 const FIRST_WAIT_MS = 1000; // for the board, once: a board that can't be reached never holds up someone's work
+const SLOW_MS = 600_000; // a project whose changes take git too long to list isn't asked about again for this long
 const THIS_BRANCH = 'this branch'; // said instead of its name, which anyone could have chosen
 
 export const NO_SPEAK_UP = 'Your team’s board can’t take heads-ups yet. Its owner updates it with: telepathy setup. Nothing was sent.';
@@ -86,9 +88,9 @@ function folderOf(file) {
 
 const MAIN = new Set(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'staging', 'production', 'release', 'head']);
 
-/** The project a folder is in, from git: its root, its name (as its remote calls it), the branch, and who else has
+/** The project a folder is in, from git: its root, its owner and name (as its remote calls it: acme, web), the branch, and who else has
  * commits on that branch that aren't on the main one (two weeks back). Null outside git, and for one with no remote. */
-async function projectOf(dir) {
+export async function projectOf(dir) {
   const root = await git(dir, 'rev-parse', '--show-toplevel');
   if (!root) return null;
   const [branch, remote, head] = await Promise.all([
@@ -97,7 +99,8 @@ async function projectOf(dir) {
     git(root, 'symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'),
   ]);
   if (!remote) return null;
-  const name = remote.split(/[/:]/).filter(Boolean).at(-1)?.replace(/\.git$/, '') || path.basename(root);
+  const at = remote.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).filter(Boolean);
+  const name = at.at(-1) || path.basename(root);
   const names = async (...a) => [...new Set(((await git(root, '-c', 'log.showSignature=false', 'log', '--format=%an', ...a)) ?? '').split('\n').filter(Boolean))];
   let authors = [];
   if (branch && !MAIN.has(branch.toLowerCase())) {
@@ -109,18 +112,19 @@ async function projectOf(dir) {
       }
     if (main) authors = await names('--no-merges', '--since=14.days', '-n', '50', 'HEAD', '--not', main);
   }
-  return { root, name, branch: branch || null, authors, worked: await names('-n', '1000') };
+  return { root, owner: at.at(-2) ?? '', name, branch: branch || null, authors, worked: await names('-n', '1000') };
 }
 
 /**
  * The files in the project at `root` that changed since `since` and aren't committed: what a command just did, whichever way
  * it did it (sed, a script, a move). A file it took away counts when its folder changed since. Not seen: a change the
- * same command also committed, and one outside git.
+ * same command also committed, one outside git, and one deeper inside a folder that git doesn't know yet (looking there
+ * is what makes this slow). Null when git took too long or wouldn't say.
  */
 export async function changedSince(root, since) {
   // Two paths for a file that moved: its new one, then its old one, both of them places it touched.
-  const out = await gitOut(root, 1500, 'status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules');
-  if (!out) return [];
+  const out = await gitOut(root, 1000, 'status', '--porcelain=v1', '-z', '-unormal', '--ignore-submodules');
+  if (out === null) return null;
   const files = [];
   const pieces = out.split('\0').filter(Boolean);
   for (let i = 0; i < pieces.length; i++) {
@@ -146,7 +150,8 @@ export function placeIn(file, project) {
     // git answers with real paths (/private/tmp for /tmp).
     real = path.join(fs.realpathSync(dir), path.relative(dir, real));
   } catch {}
-  return { parts: [project.name, ...path.relative(project.root, real).split(path.sep)], branch: project.branch, authors: project.authors, worked: project.worked };
+  const { owner, name, branch, authors, worked } = project;
+  return { owner, name, parts: [name, ...path.relative(project.root, real).split(path.sep)], branch, authors, worked };
 }
 
 // ---------- Does it touch? ----------
@@ -160,7 +165,16 @@ function piece(parts, segs) {
     if (segs.every((s, j) => same(parts[i + j], s) || (i + j === parts.length - 1 && same(stem(parts[i + j]), s)))) return parts.slice(i, i + segs.length).join('/');
   return null;
 }
-export const inArea = (area, place) => piece(place.parts, area.split('/').filter(Boolean));
+/** The part of this place an area names, or null. An area starts with its project's full name (acme/web), so the same
+ * folder in another project is never meant. */
+export function inArea(area, place) {
+  const segs = area.split('/').filter(Boolean);
+  const all = [place.owner, ...place.parts];
+  // The file itself may be named with or without its ending.
+  const hit = segs.length >= 2 && segs.length <= all.length && segs.every((s, k) => same(s, all[k]) || (k > 1 && k === all.length - 1 && same(s, stem(all[k]))));
+  if (!hit) return null;
+  return segs.length === 2 ? all.slice(0, 2).join('/') : all.slice(2, segs.length).join('/');
+}
 
 // Names nearly every project has: naming one says nothing about which work is meant.
 const COMMON = new Set(
@@ -198,15 +212,30 @@ export function namedIn(text, place) {
   return null;
 }
 
-/** The one teammate a commit's author is: the same name, or a team name that's only a first name. Two could be meant: nobody. */
+/** The one teammate a commit's author is: exactly the same name. Two could be meant: nobody. */
 function authorOf(author, people) {
-  const words = s => cleanName(s).toLowerCase().split(' ');
-  const a = words(author);
-  const hits = people.filter(p => {
-    const n = words(p.name);
-    return n.join(' ') === a.join(' ') || (n.length === 1 && n[0] === a[0]);
-  });
+  const hits = people.filter(p => same(cleanName(p.name), cleanName(author)));
   return hits.length === 1 ? hits[0] : null;
+}
+
+const teammates = (people, me) => people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest');
+
+/** Whether a project's full name (acme/web) is on the team's list, put there by this person, the owner or an admin. Not
+ * by anyone else: they could list this person's private project to hear about it. */
+const isListed = ({ owner, name }, { me, board }) =>
+  (board.areas ?? []).some(a => (a.person === me ? a.areas : (a.by_admin ?? [])).some(x => same(x.split('/').slice(0, 2).join('/'), `${owner}/${name}`)));
+
+/**
+ * The teammates who may hear about this project: everyone when it's on the team's list, else only those with commits of
+ * their own in it (under a full name: there are many Kabirs). So nobody ever learns of a project they haven't worked in.
+ * This is decided here because Claude can't be the one to: told that a teammate looks after a folder, it wrote to them
+ * about a client's project whose own notes said whose it was.
+ */
+export function whoMayHear(project, { me, people, board }) {
+  const mates = teammates(people, me);
+  if (isListed(project, { me, board })) return mates;
+  const worked = new Set(project.worked.filter(author => cleanName(author).includes(' ')).map(author => authorOf(author, people)));
+  return mates.filter(p => worked.has(p));
 }
 
 const RANK = { area: 0, branch: 1, task: 2, question: 3, note: 4 };
@@ -215,18 +244,16 @@ const RANK = { area: 0, branch: 1, task: 2, question: 3, note: 4 };
  * Who a change at `place` touches: [{ id, name, why, match, project, key }], the strongest reason for each, strongest first
  * (`key`: the same thing again, for whoever keeps track). `board`:
  * what speakUp.look said, with every recent message this laptop has read. Left out: this person, agents and guests,
- * anyone who muted them, and anyone they already wrote to about it in the last day. Nobody at all in a project the team
- * doesn't work on together. Whoever shows them names AT_ONCE.
+ * anyone who muted them, and anyone they already wrote to about it in the last day. Nobody who may not
+ * hear about this project (whoMayHear). Whoever shows them names AT_ONCE.
  */
 export function touching(place, { me, people, board, now = Date.now() }) {
-  const mates = people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest');
-  const listed = (board.areas ?? []).some(a => a.areas.some(x => same(x.split('/')[0], place.parts[0])));
-  if (!listed && !place.worked.some(author => mates.includes(authorOf(author, people)))) return [];
-  const team = Object.fromEntries(mates.filter(p => !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
+  const project = `${place.owner}/${place.name}`;
+  const team = Object.fromEntries(whoMayHear(place, { me, people, board }).filter(p => !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
   const found = new Map();
   const add = (id, why, match) => {
     if (!match || !team[id]) return;
-    if (!found.has(id) || RANK[why] < RANK[found.get(id).why]) found.set(id, { id, name: cleanName(team[id].name), why, match, project: place.parts[0], key: [id, place.parts[0], match === THIS_BRANCH ? place.branch : match].join(' ') });
+    if (!found.has(id) || RANK[why] < RANK[found.get(id).why]) found.set(id, { id, name: cleanName(team[id].name), why, match, project, key: [id, project, match === THIS_BRANCH ? place.branch : match].join(' ') });
   };
   for (const a of board.areas ?? []) for (const x of a.areas) add(a.person, 'area', inArea(x, place));
   for (const author of place.authors) add(authorOf(author, people)?.id, 'branch', THIS_BRANCH);
@@ -250,8 +277,8 @@ function strongest(list) {
 /** Keeps what the board said for a minute, and what git said for half of one, so asking after every change costs next to
  * nothing. Shared by every chat on the laptop (src/line.js). */
 export class Lookout {
-  constructor({ home, look: ask, people, me, now = Date.now }) {
-    Object.assign(this, { home, ask, people, me, now, board: null, at: 0, projects: new Map() });
+  constructor({ home, look: ask, people, me, told = () => toldSpeakUp(home), now = Date.now }) {
+    Object.assign(this, { told, ask, people, me, now, board: null, at: 0, projects: new Map(), slow: new Map() });
   }
 
   /** Reads the board again when what we have is a minute old: only messages since the last one. */
@@ -300,17 +327,26 @@ export class Lookout {
       await Promise.race([read, new Promise(r => setTimeout(r, FIRST_WAIT_MS).unref())]);
       this.waited = true;
     }
-    return this.ready && this.board.left > 0 && toldSpeakUp(this.home);
+    return this.ready && this.board.left > 0 && this.told();
   }
 
   /** Who a command run in one of `dirs` since `since` touches, from the files it changed there. */
   async touchesSince(dirs, since) {
     const there = [...new Set(dirs)].map(d => String(d ?? '').replace(/^~(?=\/|$)/, os.homedir())).filter(d => path.isAbsolute(d)).slice(0, 3);
     if (!there.length || !Number.isFinite(since) || !(await this.open())) return [];
-    // One look at each project, however many of its folders the command touched.
-    const projects = new Map((await Promise.all(there.map(d => this.project(d)))).filter(Boolean).map(p => [p.root, p]));
-    const found = await Promise.all([...projects.values()].map(async p => (await changedSince(p.root, since)).flatMap(f => this.touched(f, p))));
+    // One look at each project, however many of its folders the command touched. Who may hear about it comes first, from
+    // what's already known: in a project nobody may, git isn't asked what changed at all.
+    const about = { me: this.me, people: this.team, board: this.board };
+    const projects = new Map((await Promise.all(there.map(d => this.project(d)))).filter(p => p && whoMayHear(p, about).length).map(p => [p.root, p]));
+    const found = await Promise.all([...projects.values()].map(async p => ((await this.changed(p.root, since)) ?? []).flatMap(f => this.touched(f, p))));
     return strongest(found.flat());
+  }
+  /** What changed there, unless git was too slow about it a moment ago: then commands there aren't held up again. */
+  async changed(root, since) {
+    if (this.slow.get(root) > this.now()) return null;
+    const files = await changedSince(root, since);
+    if (!files) this.slow.set(root, this.now() + SLOW_MS);
+    return files;
   }
 
   /** Who a change to `file` touches (see touching). */

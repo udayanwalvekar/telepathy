@@ -11,7 +11,7 @@ import { frameNote, receiptWords } from '../hooks/core.js'
 import { SPEAK_UP_NOTICE, foldersOf, saidWords } from '../hooks/speak-up.js'
 
 const NOW = Date.UTC(2026, 11, 22, 9, 30)
-const MEERA = { id: 'p_meera', name: 'Meera Rao', why: 'area', match: 'src/checkout', project: 'web' }
+const MEERA = { id: 'p_meera', name: 'Meera Rao', why: 'area', match: 'src/checkout', project: 'acme/web' }
 const UP = {
   id: 'm_0123456789abcdef01234567',
   from: 'p_kabir',
@@ -85,8 +85,8 @@ test('a change that touches a teammate: Claude reads who and why right after it,
   const r = await call($, s, EDIT)
   expect(r.result).toBe('ran')
   expect(r.context?.length).toBe(1)
-  expect(r.context![0]).toContain('Meera Rao: in web, src/checkout is their area')
-  expect(r.context![0]).toContain('isn\'t a project your person works on with this team')
+  expect(r.context![0]).toContain('"Meera Rao": in acme/web, src/checkout is their area')
+  expect(r.context![0]).toContain('First, whose project is it?')
   expect(r.context![0]).toContain('telepathy heads-up p_meera "<your words>" --json')
   expect(r.context![0]).toContain('not from a teammate')
   expect(s.ops.filter(o => o.op === 'touching').map(o => o.path)).toEqual(['/work/src/checkout/pay.ts'])
@@ -102,7 +102,7 @@ test('a change made by a command counts too: the helper hears where it ran and s
   on('session.cwd', () => ({ value: '/work' }) as never)
   await start($, s)
   const r = await call($, s, { tool: 'Bash', command: "cd /else && sed -i '' 's/floor/ceil/' src/checkout/pay.ts" })
-  expect(r.context?.[0]).toContain('Meera Rao: in web, src/checkout is their area')
+  expect(r.context?.[0]).toContain('"Meera Rao": in acme/web, src/checkout is their area')
   expect(r.context?.[0]).toContain('a file that changed while your command ran')
   const asked = s.ops.filter(o => o.op === 'touching') as unknown as { dirs: string[]; since: number }[]
   expect(asked.map(o => [o.dirs, o.since])).toEqual([[['/else', '/work'], NOW + 40]])
