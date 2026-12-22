@@ -11,10 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { anyApi } from 'convex/server';
 import { Client, newInviteCode } from '../src/client.js';
+import { switchOnCodeRed } from '../src/code-red.js';
 import { sha256 } from '../src/crypto.js';
+import { giveHeadsUp, setProject } from '../src/speak-up.js';
 import { takeTask } from '../src/tasks.js';
+import { touchKey } from '../src/touch-id.js';
 import { admin, allowAll, testDeployment } from '../test/convex-helpers.js';
-import { finger } from '../test/touch-id-standin.mjs';
+import { standInTouch } from '../test/touch-id-standin.mjs';
 
 const dir = process.argv[2];
 if (!dir) throw new Error('Say where to keep the demo laptops: node scripts/board-demo.js <folder>');
@@ -33,6 +36,9 @@ const laptop = name => {
 };
 const meera = laptop('Meera');
 await meera.join(url, code, { name: 'Meera Iyer', label: 'Meera’s MacBook' });
+// Meera is the owner. What takes their Touch ID is answered by the tests' stand-in, so no window ever shows.
+standInTouch(homes.Meera);
+await admin().mutation(anyApi.codeRed.setOnKey, { public_key: await touchKey(homes.Meera), label: 'Meera’s MacBook' });
 // The invite is the key: each laptop is in as soon as it joins.
 const add = async (name, opts) => {
   const first = name.split(' ')[0];
@@ -59,6 +65,11 @@ const at = (daysAgo, h, m = 0) => {
   t.setHours(h, m, 0, 0);
   return Date.now() - t.getTime();
 };
+// The one project agents speak up about. It was listed, and everyone joined, longer ago than messages are kept: the
+// board's own lines about that are gone.
+const WEB = 'github.com/northwind/web';
+await setProject(meera, WEB, true);
+await admin().mutation(anyApi.crons.sweep, { now: Date.now() + 91 * D });
 // Messages, oldest first. ago: how long ago it was sent; seen: it reached the other person's laptop; the last number
 // is the message it answers; 'heads-up': their agent sent it by itself.
 const script = [
@@ -86,8 +97,7 @@ if (process.argv.includes('--tasks'))
   );
 const sent = [];
 for (const [from, to, kind, text, , , replyTo, headsUp] of script) {
-  const m = await from.send(to, text, { kind, replyTo: replyTo !== undefined ? sent[replyTo].id : null, headsUp: !!headsUp });
-  sent.push(m);
+  sent.push(headsUp ? await giveHeadsUp(from, to, text, { project: WEB }) : await from.send(to, text, { kind, replyTo: replyTo !== undefined ? sent[replyTo].id : null }));
 }
 // Taken by the receiving laptop (or not), then moved back to when it was sent, a task's state with it.
 const byId = Object.fromEntries([meera, arjun, kabir, sara, studio].map(c => [c.identity.pid, c]));
@@ -101,12 +111,7 @@ for (let i = 0; i < script.length; i++) {
 }
 if (process.argv.includes('--code-red')) {
   const red = anyApi.codeRed;
-  const { state } = await finger({
-    board: url,
-    status: () => meera.call('query', red.status, { fresh: Math.random() }),
-    on: what => meera.call('mutation', red.on, what),
-    setKey: key => admin().mutation(red.setOnKey, key),
-  })();
+  const { state } = await switchOnCodeRed(meera);
   for (const c of [meera, arjun, kabir, studio]) await c.call('mutation', red.heard, { version: state.version }); // Sara's laptop is shut
   const task = await meera.send('Kabir Shah', 'Run the checkout tests on the release branch, and tell me what fails.', { kind: 'task' });
   await kabir.call('mutation', anyApi.messages.ack, { id: task.id });
