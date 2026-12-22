@@ -19,6 +19,7 @@ import { Guard, READER_TOOLS, makeTools } from '../src/reader.js';
 import { Answerer, answerText, checkStart, questionPrompt, runArgs, runEnv } from '../src/answerer.js';
 import { answerCard, runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
+import { markTold } from '../src/trace.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { freshTeam } from './convex-helpers.js';
 
@@ -619,6 +620,7 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
   before(async () => {
     team = await freshTeam();
     owner = team.owner; // Udayan: his answerer answers
+    markTold(owner.dir);
     kabir = await team.add('Kabir', { group: 'Product' });
     dev = await team.add('Dev', { group: 'Design' });
     standin = await startStandin(body => steps[Math.min(toolResults(body).length, steps.length - 1)] ?? { text: 'ok' });

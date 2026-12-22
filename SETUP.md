@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#4063a92cc5f00f99681cc6c969a384c1eac7ad17 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#65a66a84cb45cb92ba6334965d830b93e187b8f1 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -99,6 +99,9 @@ their board.
   taken back from Convex and deleted. It's never mixed with any other Convex login you have (`~/.convex` is not
   touched).
 - Each laptop's key: `~/.telepathy/identity.json` (mode 600). It never leaves the laptop.
+- Traces of the work Telepathy does for you (each step, how long it took and how it ended, never any words): on your
+  team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
+  is kept before you've been told, and `telepathy trace off` stops it on that laptop.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.

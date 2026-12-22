@@ -3,6 +3,7 @@
 // can't be sent twice. Every message also carries its sender's own proof, so the receiving laptop checks
 // who sent it without taking the server's word for it.
 import { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, randomBytes, sign, verify } from 'node:crypto';
+import { isTrace, readTraceparent } from '../convex/spans.js';
 
 export const sha256 = data => createHash('sha256').update(data ?? '').digest('hex');
 export const newId = (prefix = '') => prefix + randomBytes(12).toString('hex');
@@ -46,6 +47,22 @@ export function signRequest(identity, { method, path, body = '' }) {
  * and when. Field order is fixed, so sender and receiver build the same text (convex/lib.ts builds it too). */
 export const messageText = m =>
   JSON.stringify(['TP-MSG-2', m.id, m.from, m.from_device, m.to, m.kind, m.text, m.reply_to ?? null, m.sent_at]);
+
+/**
+ * Trace ids. Every message belongs to a trace: one id that follows a piece of work from the ask to the answer. It isn't a
+ * field of the proof above, so laptops older than traces check messages as before: the message's own id is made from it
+ * (traceMid), and the proof covers that id. The board works these out the same way (convex/lib.ts).
+ */
+export const newTraceparent = trace => `00-${isTrace(trace) ? trace : randomBytes(16).toString('hex')}-${randomBytes(8).toString('hex')}-01`;
+export const traceMid = traceparent => 'm_' + sha256('TP-TRACE-1\n' + traceparent).slice(0, 24);
+/** The trace of a message that was sent without one (an older laptop) and answers nothing. */
+export const derivedTrace = mid => sha256('TP-TRACE-0\n' + mid).slice(0, 32);
+/** The trace a message belongs to. A traceparent its id wasn't made from isn't its sender's: it's ignored. */
+export function traceOf(m) {
+  const signed = readTraceparent(m?.trace);
+  if (signed && traceMid(m.trace) === m.id) return signed.trace;
+  return isTrace(m?.trace) ? m.trace : derivedTrace(m?.id);
+}
 
 /** Signing in: the laptop makes a random pass, sends only its hash, and signs that. */
 export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', did, passHash, String(time), nonce].join('\n');

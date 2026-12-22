@@ -169,6 +169,7 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
 .chead .who .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chead .who .s { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .back { display: none; }
+.back.always { display: inline-flex; align-items: center; gap: 2px; margin-left: -10px; color: var(--accent-text); font-weight: 600; flex: none; }
 .msgs { flex: 1; overflow-y: auto; min-height: 0; padding: 16px 24px 20px; display: flex; flex-direction: column; }
 .msgs > .older { margin-bottom: 8px; }
 .day { align-self: center; font-size: 12px; color: var(--muted); margin: 18px 0 6px; }
@@ -201,6 +202,58 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
   padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--pane);
 }
 .jump { position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+
+/* ---------- A trace: one line per step, a bar for where it falls in the time ---------- */
+.t-rows { list-style: none; margin: 0; padding: 0; }
+.t-row, .t-scale, .t-sk { display: grid; grid-template-columns: 88px minmax(0, 1fr) minmax(120px, 42%) 84px; column-gap: 16px; align-items: center; }
+.t-row { min-height: 28px; padding: 3px 0; }
+.t-row.t-message, .t-row.t-work { padding-top: 12px; }
+.t-scale { font-size: 12px; color: var(--muted); }
+.t-scale span:first-child { grid-column: 3; grid-row: 1; justify-self: start; }
+.t-scale span:last-child { grid-column: 3; grid-row: 1; justify-self: end; }
+.t-when { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.t-what { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding-left: calc(var(--d) * 16px); }
+.t-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-message .t-title, .t-work .t-title { font-weight: 600; }
+.t-step .t-what { padding-left: calc(16px + var(--d) * 16px); }
+/* A message and a piece of work say more on a line of their own, so none of it is ever cut. */
+.t-message .t-what, .t-work .t-what { flex-wrap: wrap; row-gap: 1px; }
+.t-work .t-warn, .t-message .t-about, .t-work .t-about { flex: 1 1 100%; }
+.t-message, .t-work { align-items: start; }
+.t-message .t-when, .t-work .t-when, .t-work .t-took { padding-top: 2px; }
+.t-message .t-bar, .t-work .t-bar { margin-top: 2px; }
+.t-warn { flex: none; font-size: 12px; font-weight: 600; color: var(--warn); }
+.t-quiet .t-warn { color: var(--muted); font-weight: 400; }
+/* What's said about a row, with a dot between: the dot belongs to the part after it and is cut off at the start of a line. */
+.t-about { min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; }
+.t-about > span { display: flex; flex-wrap: wrap; margin-left: -12px; }
+.t-about > span > span { position: relative; padding-left: 12px; }
+.t-about > span > span::before { content: '·' / ''; position: absolute; left: 4px; }
+/* The message a row is about: its first line in the quote a reply has, or a plain link when this page doesn't hold it. */
+.t-see { position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.t-see.quote { width: auto; overflow: visible; margin: 3px 0 2px; }
+.t-see.quote > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.t-see.t-link { background: none; border: 0; padding: 0; font-size: 12px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.t-message .t-title { flex: 1 1 100%; }
+.t-took { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.t-work .t-took { color: var(--ink); font-weight: 600; }
+/* The bar sits on a hairline that carries the eye across. It never leaves the line, and never gets too thin to see. */
+.t-bar { position: relative; height: 16px; }
+.t-bar::before { content: ''; position: absolute; left: 0; right: 0; top: 8px; height: 1px; background: var(--line); }
+.t-bar > span { position: absolute; top: 6px; height: 5px; border-radius: 3px; background: var(--accent); width: max(4px, var(--w)); left: min(var(--x), calc(100% - 4px)); }
+.t-work .t-bar > span { top: 4px; height: 9px; border-radius: 4px; }
+.t-message .t-bar > span { top: 4px; width: 9px; height: 9px; border-radius: 50%; background: var(--ink); left: min(var(--x), calc(100% - 9px)); }
+.t-reached .t-bar > span { background: var(--muted); }
+.t-row.bad .t-bar > span { background: var(--warn); }
+.t-row.t-quiet .t-bar > span { background: var(--muted); }
+.t-row.t-unmarked .t-bar > span { display: none; }
+@media (prefers-reduced-motion: no-preference) { .t-work.going .t-bar > span { animation: pulse 1.4s ease-in-out infinite; } }
+.t-row.t-more .more { grid-column: 2 / -1; justify-self: start; margin-left: 16px; padding: 2px 0; min-height: 28px; }
+/* Both start where the words do: after the clock’s column and its gap. */
+.t-note, .t-later { font-size: 12px; color: var(--muted); padding-left: 104px; }
+.t-note { margin: 16px 0 0; }
+.t-later { margin: 20px 0 6px; }
+.t-sk { min-height: 32px; }
 
 /* ---------- Empty, loading, failed ---------- */
 .empty { margin: auto; padding: 32px 24px; max-width: 380px; text-align: center; color: var(--muted); }
@@ -246,7 +299,29 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
   .row { padding: 12px; min-height: 64px; }
   .chead { padding: 0 12px 0 4px; gap: 8px; padding-top: env(safe-area-inset-top); height: calc(56px + env(safe-area-inset-top)); }
   .back { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; min-width: 44px; padding: 0 10px 0 8px; color: var(--accent-text); font-weight: 600; }
+  .back.always { margin-left: 0; }
   .msgs { padding: 12px 12px 16px; }
+  /* A trace: the words over the bar, how long on the right of both. */
+  .t-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; padding: 5px 0; }
+  .t-row.t-message, .t-row.t-work { padding-top: 14px; }
+  .t-when { display: none; }
+  .t-message .t-when, .t-moment .t-when { display: block; grid-column: 2; grid-row: 1; }
+  .t-moment .t-took { display: none; }
+  .t-what { grid-column: 1; grid-row: 1; flex-wrap: wrap; row-gap: 0; }
+  .t-title { max-width: 100%; }
+  .t-message .t-title, .t-work .t-title { white-space: normal; }
+  .t-note, .t-later { padding-left: 0; }
+  .t-bar { grid-column: 1 / -1; grid-row: 2; }
+  .t-took { grid-column: 2; grid-row: 1; }
+  .t-scale { grid-template-columns: 1fr 1fr; }
+  .t-scale span:first-child { grid-column: 1; }
+  .t-scale span:last-child { grid-column: 2; }
+  .t-row.t-more .more { grid-column: 1 / -1; min-height: 44px; margin-left: 0; }
+  /* Room for a finger around the small links, without moving anything. */
+  .meta button.link { position: relative; }
+  .meta button.link::after, .t-see::after { content: ''; position: absolute; inset: -14px -6px; }
+  .t-sk { grid-template-columns: 1fr; }
+  .t-sk .sk:first-child { display: none; }
   .m { max-width: 88%; }
   .gate main { align-items: flex-start; padding: 40px 20px; }
   .sheet {

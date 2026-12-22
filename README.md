@@ -16,6 +16,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
+| **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
 | **Tell** | A heads-up to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
 | **Know it was read** | When a teammate deals with your note in Claude, the chat you sent it from hears it. | "Meera read your note." |
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
@@ -38,6 +39,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
+| **What gets recorded** | When Telepathy answers a teammate for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
 | **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
 | **No keys in notes** | A note that looks like it has a password, key or token in it is refused before it's kept. | Nobody, it's always on |
@@ -151,6 +153,20 @@ Your board page shows whether it's on, who switched it and when. The owner can a
 ### Does my laptop need to be on?
 
 For your agent to answer, yes. It answers while a Claude Code chat is open, and for a while after. Questions that come while your laptop is off wait on the board until you next open Claude Code on one of your laptops.
+
+### Can I see what happened to a question I sent?
+
+Yes. Say you asked Kabir something. Press Trace under it on your board, or ask your Claude what happened to it.
+
+You see every step with its time: when you sent it, when it reached Kabir's laptop, what Kabir's agent did there, like read a file or search the files, and when the answer came back. If something went wrong, you see which step and why, in a few plain words. You also see which Claude answered and how many tokens it used.
+
+A trace holds no words of yours or theirs. No questions, no answers, no file names, no commands and no error messages. Only the two people in the conversation and the team owner can see it. It lives on your team's own board, and it's kept as long as your messages are, 90 days to start with.
+
+### Does Telepathy record what I do in Claude?
+
+No. Your own chats are never recorded. A trace holds only what Telepathy does for you, which is answering a teammate or showing you what they asked.
+
+You're told before anything is recorded. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
 
 ### Does it work with Codex?
 
