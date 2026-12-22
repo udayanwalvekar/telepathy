@@ -28,6 +28,8 @@ Every command takes `--json`.
 | what happened to my question? why is there no answer? | `telepathy trace <message id> --json` (every step it went through; see Traces) |
 | turn traces off (or on) on this laptop | `telepathy trace off --json` (or `on`; `status` says which) |
 | delete the trace of that question | `telepathy trace forget <message id> --json` |
+| what went wrong today? what was slow yesterday? (the owner) | `telepathy trace today --json` (or `yesterday`; see Traces) |
+| turn traces off (or on) for the whole team (the owner) | `telepathy trace team off --json` (or `on`; `status` says which) |
 | who's on the team? | `telepathy people --json` |
 | what did Kabir send Meera? (the team's owner) | `telepathy read Kabir --with Meera --json` (who sent what, when; their words with `--text`, below). Only the owner can read conversations they aren't in; anyone else is refused (`code: "forbidden"`): say so. Reading marks nothing as read. |
 | what's going on in the team? (the owner) | `telepathy inbox --everyone --json`: every conversation, who with whom, no words |
@@ -144,6 +146,12 @@ happened, and say only that:
 A laptop keeps traces only once its person has been told, and never of their own chats. Turn them on or off, or delete
 one, only when the person asks. `forget` deletes what this person's laptops recorded in that trace (everyone's, for the
 owner); the messages stay.
+
+`telepathy trace today` is the owner's: the whole team's day added up, next to yesterday by the same time. (`yesterday`
+is that whole day next to the one before; the owner also gets it as a card in the morning.) Say what didn't finish first:
+`failures` has each way it went wrong once, with whose laptop, how many times and the `last_trace` to look at. Then
+`slowest_steps`, and what's new or gone in `since_the_day_before` (`null`: no work then to compare with). With
+`recording: false`, traces are off for the whole team.
 
 ## Inviting
 

@@ -65,8 +65,9 @@ test('a helper that can’t be reached never fails a turn', async ($, on) => {
   expect(tried).toBe(1)
 })
 
-test('the card about traces: its whole text, Done, and no Read, Reply, Ask Claude, Later or Dismiss', async ($, on) => {
-  const note = { id: 't_trace', from: 'p_me', from_name: 'Telepathy', kind: 'trace', text: NOTICE, reply_to: null, sent_at: NOW, verified: false, mine: false, board_line: 'trace' }
+for (const [id, board_line, what] of [['t_trace', 'trace', 'the card about traces'], ['t_day_2026-12-21', 'trace-day', 'the owner’s card about yesterday']] as const)
+test(`${what}: its whole text, Done, and no Read, Reply, Ask Claude, Later or Dismiss`, async ($, on) => {
+  const note = { id, from: 'p_me', from_name: 'Telepathy', kind: 'trace', text: NOTICE, reply_to: null, sent_at: NOW, verified: false, mine: false, board_line }
   on('clock.now', () => ({ value: NOW + 60_000 }))
   on('state.get', ($, e, next) =>
     e.plugin === 'telepathy' && e.key === 'notes' ? { value: { value: { shape: 'notes-2', value: [note] }, version: 1 } } : next(e),
@@ -81,8 +82,8 @@ test('the card about traces: its whole text, Done, and no Read, Reply, Ask Claud
     const text = (await ui.find({ type: 'Text', text: /First words of a long line/ })) as { text?: string; props?: { wrap?: string } }
     expect(text?.text).toBe(NOTICE)
     expect(text?.props?.wrap ?? 'wrap').toBe('wrap')
-    expect((await ui.find({ key: 'done-t_trace' }))?.key).toBe('done-t_trace')
-    for (const key of ['read', 'reply', 'ask', 'later', 'dismiss']) expect(await ui.find({ key: `${key}-t_trace` })).toBe(undefined)
+    expect((await ui.find({ key: `done-${id}` }))?.key).toBe(`done-${id}`)
+    for (const key of ['read', 'reply', 'ask', 'later', 'dismiss']) expect(await ui.find({ key: `${key}-${id}` })).toBe(undefined)
     expect(await ui.find({ type: 'Text', text: /proof didn’t check out/ })).toBe(undefined)
     await ui.unmount()
   }
@@ -111,6 +112,10 @@ test('the helper hears that the card about traces is on screen when it is, not w
   await $.session.start({ cwd: '/x', isInteractive: true, source: 'startup' } as never)
   await settle(() => sent.some(s => s.includes('"hello"')))
   drawing = true
+  // The owner's day is the same kind of card, and says nothing about whether anyone was told.
+  notes = [{ ...trace, id: 't_day_2026-12-21', board_line: 'trace-day' }]
+  await draw()
+  expect(shown().length).toBe(0)
   notes = [...older, trace]
   await draw()
   expect(shown().length).toBe(0)

@@ -625,10 +625,11 @@ export const register: Register = on => {
       )
     }
 
-    // Telepathy's own words about traces (src/trace.js), whole. Nothing is recorded until they were on screen, and this
-    // is where that's known, so the helper is told (again at the next drawing, if it couldn't be).
+    // Telepathy's own words about traces, whole: that they're kept (src/trace.js), or the owner's day (src/trace-day.js).
+    // Nothing is recorded until the first was on screen, and this is where that's known, so the helper is told (again at
+    // the next drawing, if it couldn't be).
     const traceCard = (n: CardNote) => {
-      if (!noticeShown) {
+      if (n.board_line === 'trace' && !noticeShown) {
         noticeShown = true
         void helper($, { op: 'shown', id: n.id }).then(r => {
           if (!r.ok) noticeShown = false
@@ -653,7 +654,7 @@ export const register: Register = on => {
 
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
-      if (n.board_line === 'trace') return traceCard(n)
+      if (n.board_line === 'trace' || n.board_line === 'trace-day') return traceCard(n)
       if (n.board_line) {
         // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
         // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing

@@ -9,7 +9,8 @@
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type QueryCtx } from './_generated/server';
-import { callerByPass, canRead, device, isAdmin, log, refuse, requireLaptop, threadKey, threadPeople, traceOf } from './lib';
+import { addUp } from './digest';
+import { callerByPass, canRead, device, getSetting, isAdmin, log, refuse, requireLaptop, setSetting, threadKey, threadPeople, traceOf } from './lib';
 import { checkRecord, isTrace, joinParts } from './spans';
 
 const MAX_RECORD = 20_000; // characters, as it's sent
@@ -23,6 +24,61 @@ const MID = /^m_[0-9a-f]{24}$/;
 const byMid = (ctx: QueryCtx, mid: string) =>
   ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', mid)).unique();
 const threadOf = (m: Doc<'messages'>) => m.thread ?? threadKey(m.from, m.to);
+
+type Me = { pid: string; role: string };
+// PERMISSIONS HOOK: the only two checks of who may read what in this file. When convex/consent.ts is here, delete both
+// and import { mayRead, ownerSeesRuns } from './consent' in their place; every call below already passes what they take.
+// (Recording has no check: the person and whoever they talk with see a run either way. What changes is the owner's view.)
+const mayRead = async (_ctx: QueryCtx, me: Me, thread: string): Promise<boolean> => canRead(me, thread);
+const ownerSeesRuns = async (_ctx: QueryCtx, _me: Me, _run: { by: string; thread: string }): Promise<boolean> => true;
+
+/** Whether the caller may see what a laptop did (`by`: whose) in a conversation. Asked once per person and conversation. */
+function runReader(ctx: QueryCtx, me: Me) {
+  const known = new Map<string, Promise<boolean>>();
+  return (r: { by: string; thread: string }) => {
+    const key = `${r.by} ${r.thread}`;
+    if (!known.has(key)) known.set(key, (async () => (await mayRead(ctx, me, r.thread)) && (await ownerSeesRuns(ctx, me, r)))());
+    return known.get(key)!;
+  };
+}
+async function only<T>(rows: T[], ok: (r: T) => Promise<boolean>): Promise<T[]> {
+  const out: T[] = [];
+  for (const r of rows) if (await ok(r)) out.push(r);
+  return out;
+}
+
+// ---------- The team's switch ----------
+
+type Switch = { on: boolean; at: number; by: string };
+/** On until the owner turns it off. */
+const teamSwitch = (ctx: QueryCtx) => getSetting<Switch | null>(ctx, 'traces', null);
+
+/** Whether this team keeps traces, for every laptop to follow, and when the owner last changed it. */
+export const team = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error ?? 'no-pass', on: true, changed_at: null, by: null };
+    const s = await teamSwitch(ctx);
+    return { status: 'ok' as const, on: s?.on ?? true, changed_at: s?.at ?? null, by: s?.by ?? null };
+  },
+});
+
+/** Turns traces off (or on again) for the whole team: the owner only. What was kept before goes when its messages do. */
+export const setTeam = mutation({
+  args: { pass: v.string(), on: v.boolean() },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireLaptop(ctx, a.pass);
+    if (me.role !== 'owner' || me.agentOf) throw refuse('forbidden', 'Only the team’s owner can turn traces on or off for everyone');
+    const was = await teamSwitch(ctx);
+    if ((was?.on ?? true) !== a.on) {
+      await setSetting(ctx, 'traces', { on: a.on, at: Date.now(), by: me.pid } satisfies Switch);
+      await log(ctx, me.pid, 'traces.switched', { on: a.on });
+    }
+    const s = await teamSwitch(ctx);
+    return { on: s?.on ?? true, changed_at: s?.at ?? null, by: s?.by ?? null };
+  },
+});
 
 /** A laptop's record of what it did about a message in a conversation of its person's. Sent again (a retry, or a piece
  * of work that has ended since), it takes the place of the one before. */
@@ -40,6 +96,8 @@ export const record = mutation({
       } catch {}
     const r = checkRecord(sent);
     if (!r) throw refuse('bad-request', 'That isn’t a record of work');
+    // Off for the team: nothing is kept, whatever a laptop that hasn't heard sends. Not an error, or it would try again.
+    if ((await teamSwitch(ctx))?.on === false) return { ok: true, kept: false };
     const now = Date.now();
     const trace = await traceOf(m);
     const others = await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', trace).eq('run', r.run)).first();
@@ -80,15 +138,15 @@ export const record = mutation({
     };
     if (was) await ctx.db.replace('traceRuns', was._id, row);
     else await ctx.db.insert('traceRuns', row);
-    return { ok: true };
+    return { ok: true, kept: true };
   },
 });
 
 /** The trace an id names: a trace's own id, or the one a message is in, when the caller may read that message. */
-async function find(ctx: QueryCtx, me: { pid: string; role: string }, id: string) {
+async function find(ctx: QueryCtx, me: Me, id: string) {
   if (isTrace(id)) return { trace: id, asked: null };
   const m = MID.test(id) ? await byMid(ctx, id) : null;
-  if (!m || m.system || !canRead(me, threadOf(m))) return null;
+  if (!m || m.system || !(await mayRead(ctx, me, threadOf(m)))) return null;
   return { trace: await traceOf(m), asked: m };
 }
 
@@ -103,7 +161,7 @@ async function find(ctx: QueryCtx, me: { pid: string; role: string }, id: string
 export const one = query({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, a) => {
-    const none = <S extends string>(status: S) => ({ status, trace: null, messages: [], runs: [], laptops: {}, more: false });
+    const none = <S extends string>(status: S) => ({ status, trace: null, messages: [], runs: [], laptops: {}, more: false, recording: true });
     const c = await callerByPass(ctx, a.pass);
     if ('error' in c) return none(c.error ?? 'no-pass');
     const me = c.person;
@@ -122,7 +180,7 @@ export const one = query({
     const mids = new Set([...first, ...filed.slice(0, MAX_MESSAGES)]);
     const readable = async (mid: string) => {
       const m = await byMid(ctx, mid);
-      return m && !m.system && canRead(me, threadOf(m)) ? m : null;
+      return m && !m.system && (await mayRead(ctx, me, threadOf(m))) ? m : null;
     };
     const messages: Doc<'messages'>[] = [];
     for (const mid of mids) {
@@ -134,7 +192,11 @@ export const one = query({
     if (!messages.length) return none('not-found');
     // That a laptop took a question to answer is its person's to know (and the owner's) until there is an answer: they may
     // have it wait for their OK, and decide against it.
-    const took = (m: Doc<'messages'>) => (m.claimedBy && (m.answeredBy || m.to === me.pid || me.role === 'owner') ? { by: m.claimedBy, at: m.claimedAt ?? m._creationTime } : null);
+    const seesRun = runReader(ctx, me);
+    const toldTook = new Set<string>();
+    for (const m of messages)
+      if (m.claimedBy && (m.to === me.pid || (await seesRun({ by: m.to, thread: threadOf(m) }))) && (m.answeredBy || m.to === me.pid || me.role === 'owner')) toldTook.add(m.mid);
+    const took = (m: Doc<'messages'>) => (toldTook.has(m.mid) ? { by: m.claimedBy!, at: m.claimedAt ?? m._creationTime } : null);
     messages.sort((x, y) => x._creationTime - y._creationTime);
     // Who did work, and in which conversation. A card says its person's agent didn't take the question: like `took`, that's
     // theirs to know, and the owner's.
@@ -142,6 +204,7 @@ export const one = query({
     const share = Math.max(1, Math.floor(MAX_ROWS / lanes.length));
     const rows: Doc<'traceRuns'>[] = [];
     for (const { thread, by } of lanes) {
+      if (!(await seesRun({ by, thread }))) continue;
       const theirs = ctx.db.query('traceRuns');
       const got =
         by === me.pid || me.role === 'owner'
@@ -207,6 +270,7 @@ export const one = query({
       })),
       laptops,
       more,
+      recording: (await teamSwitch(ctx))?.on ?? true,
     };
   },
 });
@@ -219,13 +283,68 @@ export const forget = mutation({
     const { person: me } = await requireLaptop(ctx, a.pass);
     const found = await find(ctx, me, a.id);
     if (!found) throw refuse('not-found', 'No trace of yours with that id');
+    const seesRun = runReader(ctx, me);
     const rows =
       me.role === 'owner'
-        ? await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', found.trace)).take(FORGET)
+        ? await only(await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', found.trace)).take(FORGET), async r => r.by === me.pid || (await seesRun(r)))
         : await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', found.trace).eq('by', me.pid)).take(FORGET);
     for (const r of rows) await ctx.db.delete('traceRuns', r._id);
     const deleted = rows.length;
     if (deleted) await log(ctx, me.pid, 'trace.forgotten', { trace: found.trace, deleted });
     return { ok: true, deleted, more: deleted === FORGET };
+  },
+});
+
+// ---------- The owner's day ----------
+
+const MAX_DAY = 26 * HOUR; // the day the clocks go back is 25 hours long
+const MAX_DAY_ROWS = 2000; // about 12 MB at the very most, inside what one query may read
+
+/**
+ * What the team's laptops did between two moments, added up (digest.js), for the owner. A record counts on the day the
+ * board got it: one from a laptop that was offline isn't missed. `laptops` says whose each is and which of theirs, in
+ * the order they joined; the name someone typed for a laptop isn't here.
+ */
+export const day = query({
+  // `fresh`: anything that changes, so the board answers and not the asking client's memory.
+  args: { pass: v.string(), from: v.number(), to: v.number(), fresh: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const c = await callerByPass(ctx, a.pass);
+    if ('error' in c) return { status: c.error ?? ('no-pass' as const) };
+    const me = c.person;
+    if (me.role !== 'owner' || me.agentOf) return { status: 'forbidden' as const };
+    if (!(a.from < a.to && a.to - a.from <= MAX_DAY)) return { status: 'bad-request' as const };
+    const rows = await ctx.db
+      .query('traceRuns')
+      .withIndex('by_creation_time', q => q.gte('_creationTime', a.from).lt('_creationTime', a.to))
+      .order('desc')
+      .take(MAX_DAY_ROWS + 1);
+    const mine = await only(rows.slice(0, MAX_DAY_ROWS), runReader(ctx, me));
+    // A run's id is its laptop's own to choose: two laptops' never count as one.
+    const sum = addUp(joinParts(mine.map(r => ({ ...r, run: `${r.device} ${r.run}` }))));
+    const laptops: Record<string, { person: string; n: number; of: number }> = {};
+    const named = [...sum.failures, ...sum.slowest];
+    for (const pid of new Set(named.map(x => x.by))) {
+      const theirs = await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', pid)).take(100);
+      theirs.filter(d => d.kind === 'laptop').forEach((d, i, all) => {
+        if (named.some(x => x.device === d.did)) laptops[d.did] = { person: pid, n: i + 1, of: all.length };
+      });
+    }
+    return { status: 'ok' as const, from: a.from, to: a.to, ...sum, laptops, more: rows.length > MAX_DAY_ROWS };
+  },
+});
+
+/** One card a day for the owner, on whichever of their laptops asks first: true for that one. `day` is the date it's about. */
+export const takeDay = mutation({
+  args: { pass: v.string(), day: v.string() },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireLaptop(ctx, a.pass);
+    if (me.role !== 'owner' || me.agentOf) throw refuse('forbidden', 'Only the team’s owner gets this');
+    const at = /^\d{4}-\d{2}-\d{2}$/.test(a.day) ? Date.parse(`${a.day}T00:00:00Z`) : NaN;
+    // A laptop whose clock is far ahead can't use up the days to come.
+    if (!(at < Date.now() + 14 * HOUR)) throw refuse('bad-request', 'Not a day that has been');
+    if ((await getSetting<string>(ctx, 'trace_day', '')) >= a.day) return { mine: false };
+    await setSetting(ctx, 'trace_day', a.day);
+    return { mine: true };
   },
 });

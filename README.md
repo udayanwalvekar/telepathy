@@ -17,6 +17,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
 | **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
+| **See the team's day** | Every morning, the owner gets one card about yesterday: what didn't finish and on whose laptop, what was slow, and what's new since the day before. | The owner, or ask "What went wrong today?" |
 | **Tell** | A heads-up to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
 | **Know it was read** | When a teammate deals with your note in Claude, the chat you sent it from hears it. | "Meera read your note." |
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
@@ -166,7 +167,7 @@ A trace holds no words of yours or theirs. No questions, no answers, no file nam
 
 No. Your own chats are never recorded. A trace holds only what Telepathy does for you, which is answering a teammate or showing you what they asked.
 
-You're told before anything is recorded. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
+You're told before anything is recorded. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". The team owner can also turn them off for everyone. You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
 
 ### Does it work with Codex?
 

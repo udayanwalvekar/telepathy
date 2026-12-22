@@ -59,7 +59,7 @@ import { nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
-import { traceNotice } from '../trace-cli.js';
+import { askTeam, traceNotice } from '../trace-cli.js';
 
 const STATE = 'setup.json';
 const people = s =>
@@ -327,6 +327,7 @@ async function setup(flags, ui, home) {
 
     st.done.at ??= Date.now();
     save();
+    if (ui.interactive) await askTeam(client, home);
     return handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
   } finally {
     await client.close();

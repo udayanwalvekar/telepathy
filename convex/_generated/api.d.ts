@@ -14,6 +14,7 @@ import type * as boardPage from "../boardPage.js";
 import type * as codeRed from "../codeRed.js";
 import type * as crons from "../crons.js";
 import type * as devtools from "../devtools.js";
+import type * as digest from "../digest.js";
 import type * as http from "../http.js";
 import type * as joinPage from "../joinPage.js";
 import type * as lib from "../lib.js";
@@ -41,6 +42,7 @@ declare const fullApi: ApiFromModules<{
   codeRed: typeof codeRed;
   crons: typeof crons;
   devtools: typeof devtools;
+  digest: typeof digest;
   http: typeof http;
   joinPage: typeof joinPage;
   lib: typeof lib;

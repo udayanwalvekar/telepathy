@@ -325,7 +325,7 @@ describe('a record of work', () => {
       work({ steps: nested, why: nested, model: [W], work: { toString: W } }),
       work({ steps: [[2, 1, 'tool', nested, 0, 5, 'ok'], [3, 1, nested, 0, 0, 5, 'ok']] }),
     ];
-    for (const r of tries) assert.deepEqual(await record(riya, q.id, r), { ok: true });
+    for (const r of tries) assert.deepEqual(await record(riya, q.id, r), { ok: true, kept: true });
     // Not a record at all: refused, and nothing kept.
     for (const r of [W, JSON.stringify(W), 'null', '[]', '{', work({ run: W }), work({ run: hex(16) }), work({ part: W }), work({ part: -1 }), work({ part: 100 }), work({ age: W }), work({ end: W }), work({ end: nested }), JSON.stringify(work({ pad: 'x'.repeat(20_000) }))])
       await assert.rejects(record(riya, q.id, r), code('bad-request'));

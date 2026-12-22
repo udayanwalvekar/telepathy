@@ -101,7 +101,8 @@ their board.
 - Each laptop's key: `~/.telepathy/identity.json` (mode 600). It never leaves the laptop.
 - Traces of the work Telepathy does for you (each step, how long it took and how it ended, never any words): on your
   team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
-  is kept before you've been told, and `telepathy trace off` stops it on that laptop.
+  is kept before you've been told, and `telepathy trace off` stops it on that laptop. The owner can stop it for the
+  whole team with `telepathy trace team off`.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.
