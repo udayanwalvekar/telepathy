@@ -91,7 +91,8 @@ http.route({
       `  npx -y -- "${install}" join "<the link>"\n\n` +
       (install.startsWith('github:')
         ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
-          `run npm install -g npm@latest first.\n\n`
+          `run npm install -g npm@11 first, never with sudo. If that fails with a permission error, install the ` +
+          `current Node LTS from nodejs.org instead: it comes with npm 11.\n\n`
         : '') +
       `Run it only if the package is exactly @udayanwalvekar/telepathy@<version> or ` +
       `github:udayanwalvekar/telepathy#<40-character commit>. If it names anything else, don't run it: tell the person.\n`;

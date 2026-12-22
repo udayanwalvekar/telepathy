@@ -214,5 +214,8 @@ if (cmd === 'login') {
       p.json.people.map(x => x.name),
       ['Udayan'],
     );
+    // A team that installs straight from GitHub: the invite page tells the teammate's agent npm 10 can't.
+    const join = await (await fetch(`${backend.site}/join`)).text();
+    assert.ok(join.includes(`npx -y -- "${TEAM_SOURCE}" join`) && join.includes('npm 11 or newer'), join);
   });
 });
