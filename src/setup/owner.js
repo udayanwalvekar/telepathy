@@ -21,7 +21,7 @@ import { newer } from '../releases.js';
 import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
-import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
+import { DEFAULT_LOCKS, loginFirst, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import {
   ConvexStepError,
@@ -359,7 +359,7 @@ async function setup(flags, ui, home) {
     const { folders, mode } = readLocks(home).locks;
     if (back) showOlder(home);
     if (ui.interactive) await askTeam(client, home);
-    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null });
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null, login: installed.claude_addon ? loginFirst(home) : null }); // no Claude Code: no agent to sign in
     return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();
@@ -739,7 +739,7 @@ async function openBoard(ui, client, flags, st, save) {
   return { approved: false, link: link.url };
 }
 
-function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces }) {
+function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces, login }) {
   const lines = A.people.map(n => ({
     name: n,
     line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
@@ -762,6 +762,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
       : 'Once it has folders to read, your agent’s answers wait for your approval.';
   ui.para(answering, { lead: `  ${ui.dim('·')} `, indent: '    ' });
   if (!folders.length) ui.para(READS_NOTHING, { lead: `  ${ui.dim('·')} `, indent: '    ' });
+  if (login) ui.para(login, { lead: `  ${ui.dim('·')} `, indent: '    ' });
   ui.para('Change any of it by asking your agent, like “let Design give tasks to Product”.', {
     lead: '  ',
     indent: '  ',
@@ -826,6 +827,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
     installed,
     teammates_install: st.teamSource,
     tell_person: [
+      `You’re on the board as ${A.name}.`,
       ...(where ? [where] : []),
       OWNER_READS,
       ...(toSend.length
@@ -834,6 +836,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
       ...(board?.tell_person ?? []),
       ...next,
       ...(folders.length ? [] : [READS_NOTHING]),
+      ...(login ? [login] : []),
     ],
     ...(board?.then ? { then: board.then } : {}),
   };

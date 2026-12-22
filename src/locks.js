@@ -154,6 +154,20 @@ export function mayAsk(locks, person) {
   return (a.people ?? []).includes(person.id) || (!!person.group && (a.groups ?? []).includes(person.group));
 }
 
+/** The Claude login this laptop keeps for work it does by itself (`telepathy locks login`), or null. */
+export function savedLogin(home) {
+  try {
+    return fs.readFileSync(path.join(home, 'answerer-login'), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+/** Said wherever a person hears that their agent answers for them, until it can: it runs with empty settings of its own, so
+ * the login their chats use isn't there. */
+export const LOGIN_FIRST = 'Your agent can’t answer teammates until it has a Claude login of its own. In a terminal, run this once: telepathy locks login';
+/** LOGIN_FIRST, or null when it has one, or is started some other way (`telepathy locks claude ...`). */
+export const loginFirst = (home, l = readLocks(home).locks) => (l.claude || process.env.TELEPATHY_CLAUDE || savedLogin(home) ? null : LOGIN_FIRST);
+
 /** Your locks in plain words, for `telepathy locks` and the add-on. */
 export function describeLocks(l, names = {}) {
   const who = l.ask.everyone

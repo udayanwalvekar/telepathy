@@ -2,6 +2,8 @@
 // "Answered Kabir for you" with Read / Reply / Done, and in approve mode a draft with Send / Edit / Don't send.
 import { expect, test } from 'claude-code/testing'
 
+import * as core from '../hooks/core.js'
+
 const NOW = Date.UTC(2026, 11, 22, 8, 30)
 const answered = {
   id: 'a_m_000000000000000000000001',
@@ -103,5 +105,52 @@ test('a line the board wrote itself ("… joined from …") shows as the board�
   expect((await ui.find({ key: `done-${line.id}` }))?.key).toBe(`done-${line.id}`)
   for (const key of [`read-${line.id}`, `reply-${line.id}`, `ask-${line.id}`, `dismiss-${line.id}`]) expect(await ui.find({ key })).toBe(undefined)
   expect(await ui.find({ type: 'Text', text: /proof didn’t check out/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+const RESULT = {
+  id: 'm_00000000000000000000000a',
+  from: 'p_kabir',
+  from_name: 'Kabir Shah',
+  kind: 'result',
+  text: "Answered for Kabir Shah by Telepathy's answerer, not by Kabir Shah in person. Kabir Shah sees every answer after it's sent.\n\nYes. All 212 tests passed on main.\n\nFiles used: checkout/ci.md",
+  reply_to: 'm_00000000000000000000000b',
+  sent_at: NOW,
+  verified: true,
+  mine: false,
+}
+test('an agent’s answer: the card’s one line is the answer, after a few words on who wrote it, never only our own line', async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'notes' ? { value: { value: { shape: 'notes-2', value: [RESULT] }, version: 1 } } : next(e),
+  )
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /212 tests passed/ }))?.text).toBe('  By the agent: Yes. All 212 tests passed on main.')
+  await ui.unmount()
+
+  const line = (text: string, more = {}) => core.cardLine({ ...RESULT, text, ...more }, 200)
+  for (const [what, short] of [['approve', 'By the agent, read first'], ['edited', 'By the agent, edited'], ['done', 'Done by the laptop'], ['blocked', 'Not finished'], ['failed', 'Didn’t work']] as const)
+    expect(line(`${core.ownLine(what, 'Kabir Shah')}\n\nThe rest.`)).toBe(`${short}: The rest.`)
+  // Anything else shows as it was written: someone else's name in the line, a proof that didn't check out, or nothing under it.
+  const forVikram = core.ownLine('send', 'Vikram')
+  expect(line(`${forVikram}\n\nYes.`)).toBe(forVikram)
+  expect(line(RESULT.text, { verified: false })).toBe(core.ownLine('send', 'Kabir Shah'))
+  expect(line(core.ownLine('done', 'Kabir Shah'))).toBe(core.ownLine('done', 'Kabir Shah'))
+  expect(line('Hello.\nMore.')).toBe('Hello.')
+})
+
+test('a question that came back because the agent has no Claude login says so on the card, not only behind Read', async ($, on) => {
+  const q = { ...RESULT, id: 'm_00000000000000000000000c', kind: 'question', text: 'Is the coupon fix in?', reply_to: null }
+  const notes = [
+    { ...q, answer_error: 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login' },
+    { ...q, id: 'm_00000000000000000000000d', answer_error: 'out of time' },
+  ]
+  on('clock.now', () => ({ value: NOW }))
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'notes' ? { value: { value: { shape: 'notes-2', value: notes }, version: 1 } } : next(e),
+  )
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /needs a Claude login/ }))?.text).toMatch(/not answered: your agent needs a Claude login/)
+  expect((await ui.find({ type: 'Text', text: /not answered for you/ }))?.text).toMatch(/not answered for you/)
   await ui.unmount()
 })

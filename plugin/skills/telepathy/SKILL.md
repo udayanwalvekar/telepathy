@@ -61,8 +61,8 @@ Every command takes `--json`.
 | is Telepathy up to date? | `telepathy updates --json` (it updates itself about once a day) |
 | stop Telepathy updating itself | `telepathy updates off --json`; back on: `telepathy updates on --json` |
 
-Rules: `messaging` is a list of `{ "from", "to", "kinds" }` where from and to are `*`, `same-group`, `group:<name>`,
-`role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds
+Rules: `messaging` is a list of `{ "from", "to", "kinds" }` where from and to are `*`, `same-group` (people in no group count
+as one, so it's everyone until there are groups), `group:<name>`, `role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds
 `messages_per_hour` and `retention_days`. Read the current rules first, change only what they asked, and say the
 change back in one plain line before saving it ("Design can now give tasks to Product").
 
@@ -93,8 +93,8 @@ work to be done ("ask Kabir's agent to fix the coupon test", "have my laptop do 
 and how to tell it's done.
 
 - "What happened to my task?": `telepathy tasks --json` (or `--with Kabir`; `task <id>` for one; the team's owner:
-  `--everyone` for the whole team's, anyone else is refused). Say its `words` as they are, with the time in the
-  person's own time zone (the command gives UTC): they're the board's own ("Not started yet", "Kabir handed it to
+  `--everyone` for the whole team's, anyone else is refused). Say its `words` as they are: they're the board's own,
+  with times on this laptop's clock ("Not started yet", "Kabir handed it to
   Claude 10:42", "Done 11:05", "Nobody took it within 3 days"). Never say more than they say: the why of blocked or
   didn't finish is in their reply (`result` is its id), which is their words (see Teammates' words).
 - One taker: Ask Claude on a task card takes it in that chat, and so does `telepathy task take <id> --json` when the

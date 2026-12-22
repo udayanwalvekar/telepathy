@@ -5,6 +5,7 @@ import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
 import { lasted, layout, namer, titleOf } from './trace.js';
 import { TASK_ENDED, taskWords } from '../plugin/hooks/tasks.js';
+import { notHeard, startsDay, traceOf } from './words.js';
 
 const cloud = document.querySelector('meta[name="tp-cloud"]')?.content || '';
 const root = document.getElementById('app');
@@ -688,7 +689,7 @@ function renderRed() {
         : isOwner
           ? `To switch it on, type “/code-red on” in Claude Code. It asks for your Touch ID, and it works only on ${info.on_with?.key ? info.on_with.key.label : 'the Mac that made this team'}.`
           : owner && `Only ${owner.name} can switch it on.`;
-  const missing = [...new Set((info?.laptops ?? []).filter(l => !l.heard).map(l => l.person_id))].map(id => (id === S.me.id ? 'a laptop of yours' : person(id).agent_of ? person(id).name : `${person(id).name}’s laptop`));
+  const missing = notHeard(info?.laptops ?? [], { me: S.me.id, person: id => ({ name: person(id).name, agent: !!person(id).agent_of }) });
   const addable = isOwner && info && [...S.people.values()].find(p => !p.left && !p.agent_of && !info.can_switch_off.some(x => x.id === p.id));
   const top = F.red.scrollTop;
   fill(
@@ -886,9 +887,9 @@ function renderConvo() {
       h('button.btn.secondary.older', { type: 'button', disabled: o.loadingOlder || null, on: { click: loadOlder } }, o.loadingOlder ? 'Loading…' : o.olderFailed ? 'Couldn’t load older messages. Try again' : 'Show older messages'),
     );
   if (!list.length) kids.push(empty('Nothing here yet', 'Messages in this conversation show here as they’re sent.'));
-  let prev = null;
+  let prev = null; // the message this one may continue; none after a line of the board's own
   list.forEach((m, i) => {
-    if (!prev || startOfDay(prev.sent_at) !== startOfDay(m.sent_at)) {
+    if (startsDay(list, i)) {
       kids.push(h('div.day', { text: dayLabel(m.sent_at) }));
       prev = null;
     }
@@ -1015,9 +1016,16 @@ function bubble(o, m, prev, mineRow, near) {
     h('div.meta', {}, meta(m, near)),
   );
 }
-/** What happened to a message, in words that are true of the board's own records. */
+/** The line under a message: when, what happened to it, and its trace when there's one. */
 function meta(m, near) {
-  const out = [clock(m.sent_at)];
+  const out = [clock(m.sent_at), ...whatHappened(m, near)];
+  const what = traceOf(m);
+  if (what) out.push(h('button.link', { type: 'button', 'data-trace': m.id, 'aria-label': `Trace of this ${what}`, on: { click: () => openTrace(m.id) } }, 'Trace'));
+  return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
+}
+/** What happened to a message, in words that are true of the board's own records. */
+function whatHappened(m, near) {
+  const out = [];
   const asks = m.kind === 'question' || m.kind === 'task';
   const toMe = m.to === S.me.id;
   if (!m.delivered_at) out.push(`Not yet delivered to ${possessive(m.to)} laptop`);
@@ -1034,7 +1042,7 @@ function meta(m, near) {
           : words,
     );
     if (!toMe && m.seen_at && m.task.state === 'waiting') out.push(seenText(m));
-    return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
+    return out;
   }
   if (asks && m.open) {
     const what = m.kind === 'task' ? 'result' : 'answer';
@@ -1047,10 +1055,7 @@ function meta(m, near) {
   else if (m.delivered_at && !toMe) out.push(`Delivered to ${possessive(m.to)} laptop`);
   // A question or task still waiting for its answer: whether its person has read it yet.
   if (asks && m.open && m.seen_how && !toMe) out.push(seenText(m));
-  // Something to follow: asked, given, answered or replied to. A plain note has nothing behind it.
-  if (asks || m.kind === 'result' || m.reply_to)
-    out.push(h('button.link', { type: 'button', 'data-trace': m.id, 'aria-label': `Trace of this ${m.kind === 'result' ? 'answer' : asks ? m.kind : 'reply'}`, on: { click: () => openTrace(m.id) } }, 'Trace'));
-  return out.flatMap((x, i) => (i ? [' · ', x] : [x]));
+  return out;
 }
 function quote(o, id) {
   const p = [...o.msgs.values()].find(x => x.id === id) || o.parents.get(id);

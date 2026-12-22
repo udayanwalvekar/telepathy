@@ -569,7 +569,7 @@ describe('Code Red: a laptop follows it', () => {
           asked.push('off');
           return lost ? { changed: false, state: state(true, 4000, 4) } : { changed: true, state: state(false, 3000, 3, { changed_by: { id: 'p_me', name: 'Udayan' } }) };
         },
-        heard: async () => ({ ...board, state: state(false, 3000, 3), laptops_heard: 1, laptops_total: 2, laptops: [{ id: 'd_1', person_id: 'p_me', heard: true }, { id: 'd_2', person_id: 'p_k', heard: false }] }),
+        heard: async () => ({ ...board, state: state(false, 3000, 3), laptops_heard: 2, laptops_total: 3, laptops: [{ id: 'd_1', person_id: 'p_me', heard: true }, { id: 'd_2', person_id: 'p_k', heard: false }, { id: 'd_3', person_id: 'p_k', heard: true }] }),
       },
     };
     const answerer = { list: () => [], pump: async () => {}, working: false, close: async () => {} };
@@ -605,7 +605,10 @@ describe('Code Red: a laptop follows it', () => {
       await a.onLine(JSON.stringify({ req: 4, op: 'code-red', do: 'anything else' }));
       assert.ok(a.result(4));
       await a.onLine(JSON.stringify({ req: 5, op: 'code-red', do: 'heard' }));
-      assert.deepEqual([a.result(5).code_red.laptops_heard, a.result(5).code_red.laptops_total, a.result(5).code_red.not_yet], [1, 2, ['Kabir']]);
+      assert.deepEqual([a.result(5).code_red.laptops_heard, a.result(5).code_red.laptops_total, a.result(5).code_red.not_yet], [2, 3, ['Kabir (1 of 2 laptops)']], 'the one of Kabir’s that runs things may be the one that heard');
+      const { asCodeRed } = await codeRed();
+      const mine = heard => asCodeRed({ state: state(true, 1, 1), laptops: heard.map(h => ({ person_id: 'p_me', heard: h })) }, { me: 'p_me', name: () => 'Udayan' }).not_yet;
+      assert.deepEqual([mine([false]), mine([true, false]), mine([false, false])], [['your laptop'], ['1 of your 2 laptops'], ['your 2 laptops']], 'your own isn’t called by your name');
       assert.deepEqual(asked, ['off'], 'only a plain off switches it: any program on the laptop can write here');
       lost = true;
       await a.onLine(JSON.stringify({ req: 6, op: 'code-red', do: 'off' }));

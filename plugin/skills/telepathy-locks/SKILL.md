@@ -21,6 +21,7 @@ Run the command (use `telepathy` if it is on the PATH, otherwise `~/.telepathy/b
 | anyone may ask | `telepathy locks ask everyone` |
 | only some people or groups | `telepathy locks ask Kabir Vikram group:Design` |
 | stop answering for me | `telepathy locks off` |
+| why doesn't my agent answer? | `telepathy locks`: it says when there are no folders yet, or no Claude login |
 | what did it read or refuse | `telepathy answers log` |
 | stop keeping traces of its work | `telepathy trace off` (`on` again; a trace is each step, how long it took and how it ended, never any words) |
 | what did it answer | `telepathy answers --json` (who asked and what became of it; their words only with `--text`, as in the telepathy skill) |
@@ -28,6 +29,9 @@ Run the command (use `telepathy` if it is on the PATH, otherwise `~/.telepathy/b
 Before running a change, say it back in one plain line ("Your answerer will be able to read ~/work/atlas"). After it,
 show the plain-words summary the command prints. The command refuses the whole home folder, the whole disk and any
 folder on the never-read list; say why if it does.
+
+**It needs a Claude login of its own**, once per laptop: until then every question waits as a card. The person does it
+themselves, in a terminal: `telepathy locks login`. Never ask them for the token, and never run that command for them.
 
 Passwords and key files, .env files, SSH, cloud logins, browser profiles and keychains are never opened whatever the
 locks say. Nothing is answered until at least one folder is picked. A change to the locks stops any answer that's being

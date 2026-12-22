@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { codeRedWords } from '../plugin/hooks/code-red.js';
-import { clean, cleanName, receiptWords } from '../plugin/hooks/core.js';
+import { clean, cleanName, localTime, receiptWords } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
 import { anyApi as api } from 'convex/server';
@@ -18,7 +18,7 @@ import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
-import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
+import { DEFAULT_LOCKS, checkFolder, describeLocks, loginFirst, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
 import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
 import { traceOf } from './crypto.js';
@@ -85,7 +85,7 @@ const PROBLEM = {
   'bad-proof': 'its proof doesn’t match: it was changed on the way',
   'cut-off-laptop': 'signed by a laptop of theirs that was cut off',
 };
-const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const when = localTime;
 /** How someone dealt with your message in Claude, in a few words. */
 const seenWords = (how, name) => {
   const who = String(name ?? 'They').split(' ')[0];
@@ -730,7 +730,7 @@ async function main() {
           return out({ reads }, () =>
             reads.length
               ? reads
-                  .map(r => `${new Date(r.at).toISOString().slice(0, 19)}  ${r.ok ? 'read   ' : 'REFUSED'}  ${r.tool} ${r.path ?? r.query ?? ''}${r.ok ? '' : `  (${r.why}${r.pattern ? `: ${r.pattern}` : ''})`}`)
+                  .map(r => `${localTime(r.at)}  ${r.ok ? 'read   ' : 'REFUSED'}  ${r.tool} ${r.path ?? r.query ?? ''}${r.ok ? '' : `  (${r.why}${r.pattern ? `: ${r.pattern}` : ''})`}`)
                   .join('\n')
               : 'Your answerer hasn’t read anything yet.',
           );
@@ -779,11 +779,12 @@ async function locksCommand(words) {
   if (problem) say(`Your locks file had a problem (${problem}); starting from the safe defaults.`);
   const l = { ...DEFAULT_LOCKS, ...current, ask: { ...current.ask } };
   const [what, verb, ...rest] = words;
+  const all = () => [describeLocks(l), loginFirst(home, l)].filter(Boolean).join('\n');
   const save = () => {
     writeLocks(home, l);
-    say(`Saved.\n${describeLocks(l)}`);
+    say(`Saved.\n${all()}`);
   };
-  if (!what) return say(describeLocks(l));
+  if (!what) return say(all());
   if (what === 'folders' && verb === 'add') {
     for (const f of rest) {
       const real = checkFolder(f, l.never_read);

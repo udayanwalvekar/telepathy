@@ -13,6 +13,7 @@ import { addUp } from './digest';
 import { runReader as readerFor } from './runReader';
 import { callerByPass, canRead, device, getSetting, isAdmin, log, refuse, requireLaptop, setSetting, threadKey, threadPeople, traceOf } from './lib';
 import { checkRecord, isTrace, joinParts } from './spans';
+import { taskView } from './tasks';
 
 const MAX_RECORD = 20_000; // characters, as it's sent
 const HOUR = 3600_000;
@@ -243,6 +244,7 @@ export const one = query({
         claimed_by: took(m)?.by ?? null,
         claimed_at: took(m)?.at ?? null,
         answered_by: m.answeredBy ?? null,
+        ...(m.kind === 'task' ? { task: taskView(m) } : {}),
       })),
       runs: runs.map(r => ({
         mid: r.mid,

@@ -13,14 +13,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanName } from '../plugin/hooks/core.js';
+import { cleanName, localTime } from '../plugin/hooks/core.js';
 import { TelepathyError } from './client.js';
 import { lastHeard } from './code-red.js';
 import { installJob, jobState, removeJob, steadyNode } from './login-job.js';
 import { holderAlive } from './proc.js';
 import { CLI, ask, ensureDaemon } from './relay.js';
 import { ownServers } from './run-claude.js';
-import { AN_HOUR, WHY_NOT, hourOf, readConfig, runRecords, savedLogin, writeConfig } from './runner.js';
+import { savedLogin } from './locks.js';
+import { AN_HOUR, WHY_NOT, hourOf, readConfig, runRecords, writeConfig } from './runner.js';
 import { touchRuns } from './touch-id.js';
 
 const RID = /^r_[0-9a-f]{24}$/;
@@ -60,7 +61,7 @@ const TOUCH = 'Touch ID: a window on this Mac asks for your finger now. It says 
 
 // ---------- In words ----------
 
-const at = ms => new Date(ms).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+const at = localTime;
 const clock = ms => new Date(ms).toLocaleTimeString('en-GB', { timeStyle: 'short' });
 function lasted(ms) {
   const m = Math.floor(ms / 60_000);

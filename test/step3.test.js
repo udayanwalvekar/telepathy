@@ -504,6 +504,29 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.match(checkStart({ tools: READER_TOOLS, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk', apiKeySource: 'ANTHROPIC_API_KEY' }).join(), /API key/);
   });
 
+  it('a Claude that isn’t signed in: the question comes back with the one command that fixes it', async () => {
+    const w = world();
+    const home = tmp();
+    writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], model: 'haiku' });
+    const stub = path.join(tmp(), 'claude');
+    const says = [
+      { type: 'system', subtype: 'init', tools: READER_TOOLS, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk', apiKeySource: 'none' },
+      { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' },
+    ];
+    fs.writeFileSync(stub, `#!/bin/sh\ncat <<'X'\n${says.map(l => JSON.stringify(l)).join('\n')}\nX\n`, { mode: 0o755 });
+    const error = async claude => {
+      const a = new Answerer({ home, backend: fakeBoard().backend, claude, allowApiKey: true, runBase: tmp() });
+      return (await a.handle(question('When is launch?'))).record.error;
+    };
+    assert.equal(await error([stub]), 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login');
+    fs.writeFileSync(path.join(home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
+    assert.equal(await error([stub]), 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login');
+    // Started some other way (`telepathy locks claude ...`), that login isn't used, so it isn't what to fix.
+    const other = path.join(path.dirname(stub), 'my-claude');
+    fs.copyFileSync(stub, other);
+    assert.equal(await error([other]), 'the Claude it starts (my-claude) isn’t signed in');
+  });
+
   it('when Claude reaches for locked files, the reader refuses each one and the log shows it; the answer names only what it read', async () => {
     const w = world();
     const home = tmp();

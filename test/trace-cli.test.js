@@ -71,6 +71,14 @@ describe('a trace, printed', () => {
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
   });
 
+  it('a task says how it stands, in the board’s words: a stopped one isn’t left looking unfinished', () => {
+    const v = answered();
+    const of = task => traceText({ ...v, runs: [], messages: [message(1, { kind: 'task', delivered_at: T0 + 340, ...(task ? { task } : {}) })] }, { name, when });
+    assert.match(of({ state: 'failed', why: 'stopped', at: T0 + 9000 }), /reached Kabir’s laptop after 340 ms\n +Stopped before it finished\n/);
+    assert.match(of({ state: 'cancelled', at: T0 + 9000 }), /\n +Cancelled\n/);
+    assert.doesNotMatch(of(null), /Stopped|Cancelled|Not started/, 'a board that keeps no task records');
+  });
+
   it('fits 80 columns, and says everything without colour that it says with it', () => {
     const v = answered();
     const long = p => (p === 'p_k' ? 'Bartholomew Venkatasubramanian-Thistle' : 'Maximiliana Featherstonehaugh-Okonkwo');

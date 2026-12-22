@@ -25,8 +25,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clean, cleanName } from '../plugin/hooks/core.js';
-import { mayAsk, readLocks } from './locks.js';
+import { clean, cleanName, ownLine } from '../plugin/hooks/core.js';
+import { mayAsk, readLocks, savedLogin } from './locks.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
@@ -275,12 +275,7 @@ function traceEnd(out, signal) {
 
 /** The text that goes back to the asker: marked as answered for the owner, scrubbed, with the files used. */
 export function answerText({ owner, body, files, how = 'send' }) {
-  const mark =
-    how === 'send'
-      ? `Answered for ${owner} by Telepathy's answerer, not by ${owner} in person. ${owner} sees every answer after it's sent.`
-      : how === 'edited'
-        ? `Answered for ${owner} by Telepathy's answerer; ${owner} edited it before it was sent.`
-        : `Answered for ${owner} by Telepathy's answerer; ${owner} read it before it was sent.`;
+  const mark = ownLine(how === 'send' || how === 'edited' ? how : 'approve', cleanName(owner));
   const text = [mark, '', String(body ?? '').trim() || '(no answer)', '', `Files used: ${files.length ? files.join(', ') : 'none'}`].join('\n');
   return scrub(text);
 }
@@ -561,14 +556,17 @@ export class Answerer {
     return ['claude'];
   }
 
+  /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
+  signedOut(locks) {
+    const command = this.command(locks);
+    if (path.basename(command[0]) !== 'claude') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
+    return `${savedLogin(this.home) ? 'its Claude login has stopped working' : 'it has no Claude login of its own yet'}. In a terminal, run this once: telepathy locks login`;
+  }
+
   /** The login `telepathy locks login` saved, for runs started with plain `claude`. */
   token(command) {
     if (command.length !== 1 || path.basename(command[0]) !== 'claude') return null;
-    try {
-      return fs.readFileSync(path.join(this.home, 'answerer-login'), 'utf8').trim() || null;
-    } catch {
-      return null;
-    }
+    return savedLogin(this.home);
   }
 
   /** While answers run, the locks are read every watchMs: a run whose locks changed is stopped at once. */
@@ -653,7 +651,7 @@ export class Answerer {
           : out.killed
             ? `the answerer was stopped: ${out.killed}`
             : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
-              ? 'the answerer has no Claude login of its own yet: run `telepathy locks login` (or `telepathy locks claude ccd`)'
+              ? this.signedOut(locks)
               : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
       Object.assign(rec, { status: 'failed', error: why });
       this.save(rec);

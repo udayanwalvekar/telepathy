@@ -41,7 +41,7 @@ export const STARTING_POINTS = {
     ].join('\n'),
     plain: [
       'Everyone can send notes, questions and results to anyone.',
-      'Tasks go only to people in the same group. Each waits as a card until its person takes it in Claude. It runs by itself only while Code Red is on, on a laptop that was turned on for it.',
+      'Tasks go only to people in the same group. Until your team has groups, that’s everyone. Each waits as a card until its person takes it in Claude. It runs by itself only while Code Red is on, on a laptop that was turned on for it.',
       'Each person picks which project folders their agent may answer from.',
       'Guidelines: short answers that name the file and branch; a heads-up before touching someone else’s work.',
     ],
@@ -90,7 +90,7 @@ export function customPoint({ tasks, guideline }) {
       tasks === 'anyone'
         ? 'Anyone can give anyone a task. Each waits as a card until its person takes it in Claude. It runs by itself only while Code Red is on, on a laptop that was turned on for it.'
         : tasks === 'group'
-          ? 'Tasks go only to people in the same group. Each waits as a card until its person takes it in Claude. It runs by itself only while Code Red is on, on a laptop that was turned on for it.'
+          ? 'Tasks go only to people in the same group. Until your team has groups, that’s everyone. Each waits as a card until its person takes it in Claude. It runs by itself only while Code Red is on, on a laptop that was turned on for it.'
           : 'No tasks between people (a task to yourself still goes).',
       ...(g ? [`Guideline for every agent: ${g}`] : []),
     ],

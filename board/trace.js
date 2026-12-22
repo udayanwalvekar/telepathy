@@ -4,6 +4,7 @@
 // Rows go in the order things happened: a message, the moment it reached the laptop, what the laptop did about it with
 // its steps, the reply. When nothing happens for five minutes or more, the time after it starts a scale of its own, so
 // a laptop that was asleep for a night doesn't squeeze eight seconds of work into a dot.
+import { TASK_ENDED, taskStands } from '../plugin/hooks/tasks.js';
 import { endWords, span, stepWords, timeline, whyWords } from '../convex/spans.js';
 
 export const QUIET_MS = 5 * 60_000; // nothing for this long starts a new stretch of time
@@ -46,7 +47,7 @@ export const titleOf = (view, say) => {
 };
 
 /** What came of what was asked, for the line under the title; a trace of anything else says how long it all took. */
-function outcomeOf(view, works, total, live) {
+function outcomeOf(view, works, total, live, say) {
   const ask = view.messages[0];
   const task = ask.kind === 'task';
   if (!task && ask.kind !== 'question') return total ? `${lasted(total)} ${live ? 'so far' : 'from start to end'}` : null;
@@ -56,6 +57,9 @@ function outcomeOf(view, works, total, live) {
   }
   const last = works.filter(w => w.mid === ask.id && w.work !== 'card').at(-1);
   if (last?.state === 'going') return task ? 'Still going' : 'Still answering';
+  // The board's own word for how a task stands, as the conversation says it: "Stopped before it finished", "Cancelled".
+  const stands = task && taskStands(ask.task, say.who(ask.to));
+  if (stands) return stands;
   if (last?.bad) return task ? 'Didn’t finish' : 'Didn’t answer';
   return task ? 'No result yet' : 'No answer yet';
 }
@@ -63,7 +67,7 @@ function outcomeOf(view, works, total, live) {
 /** Why there are no steps to show, when no laptop has worked on it (a card left for its person isn't work). */
 function nothingWords(view, say) {
   const m = view.messages[0];
-  if (m.answered_by || view.messages.some(x => x.reply_to === m.id)) return 'No steps recorded for this one.';
+  if (m.answered_by || TASK_ENDED.includes(m.task?.state) || view.messages.some(x => x.reply_to === m.id)) return 'No steps recorded for this one.';
   if (view.recording === false) return 'Traces are off for the whole team, so there are no steps to show.';
   const laptop = `${say.whose(m.to)} laptop`;
   return m.delivered_at ? `It reached ${laptop}. No steps there yet.` : `It hasn’t reached ${laptop} yet. The steps show here once it does.`;
@@ -215,7 +219,7 @@ export function layout(view, { now = Date.now(), unfolded = new Set(), say }) {
     start: first,
     total,
     live,
-    outcome: outcomeOf(view, works, total, live),
+    outcome: outcomeOf(view, works, total, live, say),
     nothing: works.some(w => w.work !== 'card') ? null : nothingWords(view, say),
     more: !!view.more,
   };

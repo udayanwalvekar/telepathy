@@ -207,6 +207,34 @@ export function firstLine(text, max = 120) {
   return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : line;
 }
 
+/**
+ * The first line of what a laptop sends by itself, in Telepathy's words, and in short for a card, where there's one line
+ * for the answer itself. `owner`: whose laptop. src/answerer.js and src/run-claude.js send `line`.
+ */
+const answered = owner => `Answered for ${owner} by Telepathy's answerer`;
+const ran = owner => `${owner}'s laptop, by itself, while Code Red was on. ${owner} didn't write this.`;
+const OWN_LINES = {
+  send: { short: 'By the agent', line: owner => `${answered(owner)}, not by ${owner} in person. ${owner} sees every answer after it's sent.` },
+  approve: { short: 'By the agent, read first', line: owner => `${answered(owner)}; ${owner} read it before it was sent.` },
+  edited: { short: 'By the agent, edited', line: owner => `${answered(owner)}; ${owner} edited it before it was sent.` },
+  done: { short: 'Done by the laptop', line: owner => `Done by ${ran(owner)}` },
+  blocked: { short: 'Not finished', line: owner => `Not finished: something is missing. Tried by ${ran(owner)}` },
+  failed: { short: 'Didn’t work', line: owner => `This didn't work. Tried by ${ran(owner)}` },
+};
+export const ownLine = (what, owner) => (OWN_LINES[what] ?? OWN_LINES.failed).line(owner);
+
+/** What a card shows of a note: its first line. Under one of our own lines, word for word, for whoever sent it, and with
+ * its proof checked, that's the line below, with ours in short: "By the agent: Yes, all 212 passed." */
+export function cardLine(n, max = 120) {
+  const [first, ...rest] = clean(n.text).text.split('\n');
+  const own = n.verified && Object.values(OWN_LINES).find(o => o.line(cleanName(n.from_name)) === first.trim());
+  const below = own ? firstLine(rest.join('\n'), max) : '';
+  return below ? oneLine(`${own.short}: ${below}`, max) : firstLine(n.text, max);
+}
+
+/** A moment on this laptop's own clock: "22 Dec 2026, 15:31". */
+export const localTime = ms => new Date(ms).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+
 /** How long ago, in a few letters: now, 4m, 2h, 3d. */
 export function ago(then, now) {
   const s = Math.max(0, Math.round((now - then) / 1000));

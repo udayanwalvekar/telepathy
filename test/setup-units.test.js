@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkRules, refusal } from '../convex/rules.ts';
+import { DEFAULT_RULES, checkRules, refusal } from '../convex/rules.ts';
 import { TELEPATHY_VERSION, okInstall } from '../convex/version.ts';
 import { expiresMs, parseLogin, siteOf } from '../src/setup/convex.js';
 import { parseInvite } from '../src/setup/join.js';
@@ -92,6 +92,12 @@ describe('setup and join, part by part', () => {
     assert.match(refusal(settingsFor('content').rules, P('a', 'X'), P('b', 'X'), 'task'), /don't let/);
     assert.equal(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'X'), 'task'), null);
     assert.match(refusal(settingsFor('software').rules, P('a', 'X'), P('b', 'Y'), 'task'), /don't let/);
+    // Nobody has a group until the owner makes one (setup asks for none, and the owner can't be in one): then a task may go
+    // to anyone, and the words say so. Someone in a group and someone in none aren't in the same one.
+    assert.equal(refusal(settingsFor('software').rules, P('a'), P('b'), 'task'), null);
+    assert.equal(refusal(DEFAULT_RULES, P('a'), P('b'), 'task'), null);
+    assert.match(refusal(settingsFor('software').rules, P('a'), P('b', 'X'), 'task'), /^The team's rules don't let a send a task to b\. The team's owner or an admin can change that$/);
+    assert.match(settingsFor('software').plain.join(' '), /Until your team has groups, that’s everyone\./);
     assert.equal(refusal(settingsFor('solo').rules, P('a'), P('b'), 'task'), null);
     assert.match(refusal(settingsFor('other', { tasks: 'none' }).rules, P('a'), P('b'), 'task'), /don't let/);
     assert.equal(STARTING_POINTS.software.label, 'A team that builds software');

@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { anyApi } from 'convex/server';
-import { cleanName } from '../plugin/hooks/core.js';
+import { cleanName, localTime } from '../plugin/hooks/core.js';
 import { CANT_TELL, WHILE_ON, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
 import { TelepathyError, hiddenError } from './client.js';
 import { sha256 } from './crypto.js';
@@ -193,9 +193,15 @@ export async function heardBy(c, version, ms = HEARD_MS, askMs) {
 export function asCodeRed(r, { me = null, name = () => null } = {}) {
   const s = r.state;
   const called = p => (p ? cleanName(name(p.id) ?? p.name) : null);
-  // Whose laptops haven't answered, each named once.
-  const missing = new Map();
-  for (const l of r.laptops ?? []) if (!l.heard) missing.set(l.person_id, (missing.get(l.person_id) ?? 0) + 1);
+  // Whose laptops haven't answered, each named once, and how many of theirs when the rest did: the one that's running
+  // something may be the one that heard.
+  const theirs = new Map();
+  for (const l of r.laptops ?? []) {
+    const n = theirs.get(l.person_id) ?? { all: 0, missing: 0 };
+    theirs.set(l.person_id, { all: n.all + 1, missing: n.missing + (l.heard ? 0 : 1) });
+  }
+  const missing = [...theirs].filter(([, n]) => n.missing);
+  const howMany = n => (n.missing < n.all ? ` (${n.missing} of ${n.all} laptops)` : n.all > 1 ? ` (${n.all} laptops)` : '');
   return {
     on: s.on,
     version: s.version,
@@ -208,7 +214,7 @@ export function asCodeRed(r, { me = null, name = () => null } = {}) {
     ...(r.can_switch_off ? { can_switch_off: r.can_switch_off.map(called) } : {}),
     ...(r.laptops_total !== undefined ? { laptops_heard: r.laptops_heard, laptops_total: r.laptops_total } : {}),
     ...(r.laptops
-      ? { not_yet: [...missing].map(([id, n]) => `${cleanName(name(id) ?? 'someone')}${n > 1 ? ` (${n} laptops)` : ''}`) }
+      ? { not_yet: missing.map(([id, n]) => (id === me ? (n.all > 1 ? `${n.missing < n.all ? `${n.missing} of ` : ''}your ${n.all} laptops` : 'your laptop') : `${cleanName(name(id) ?? 'someone')}${howMany(n)}`)) }
       : {}),
   };
 }
@@ -220,7 +226,7 @@ export const CODE_RED_USAGE = `Usage: telepathy code-red                        
        telepathy code-red off-list [add <who> | remove <who>]
        telepathy code-red keys [add <tool> | remove <tool>]`;
 
-const at = ms => new Date(ms).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+const at = localTime;
 const list = names => names.join(', ') || 'nobody';
 
 /** `telepathy code-red ...`. `out(obj, words)` answers; `names()` resolves to a function naming a person by id. */

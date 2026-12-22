@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
-import { readLocks } from './locks.js';
+import { readLocks, savedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
 import { hiddenError } from './client.js';
 import { checkRunStart, outcome, prepareRun, removeRunFolder, resultText } from './run-claude.js';
@@ -77,14 +77,6 @@ export function readConfig(home, { platform = process.platform } = {}) {
 export function writeConfig(home, config) {
   fs.mkdirSync(runsDir(home), { recursive: true, mode: 0o700 });
   writePrivate(configFile(home), { ...readConfig(home), ...config, version: 1 });
-}
-/** The Claude login this laptop keeps for work it does by itself (`telepathy locks login`), or null. */
-export function savedLogin(home) {
-  try {
-    return fs.readFileSync(path.join(home, 'answerer-login'), 'utf8').trim() || null;
-  } catch {
-    return null;
-  }
 }
 /** This laptop's records of its runs, newest first. No words of anyone's are in them. */
 export function runRecords(home) {
