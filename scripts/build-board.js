@@ -22,6 +22,8 @@ export async function buildBoard() {
     target: ['es2022'],
     minify: true,
     legalComments: 'none',
+    // Never a tsconfig.json from a folder above this one: the page must come out the same on every computer.
+    tsconfigRaw: { compilerOptions: { alwaysStrict: true } },
     write: false,
     logLevel: 'silent',
   });
