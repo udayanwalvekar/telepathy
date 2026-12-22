@@ -117,5 +117,5 @@ fi
 as_maker release create "v$V" "$W/out/telepathy-release.json" "$W/out/telepathy-$V.tgz" \
   --repo "$REPO" --title "Telepathy $V" --notes "$NOTES" --target "$COMMIT" --latest
 echo "Published. Taking it back from GitHub the way a laptop does..."
-step check "$SRC" "$V" || fail "v$V is published, but a laptop couldn't take it from GitHub (above). Look at it now: https://github.com/$REPO/releases/tag/v$V"
-echo "Telepathy $V is live. Laptops move to it within about a day; telepathy update takes it now."
+LATE=$(step check "$SRC" "$V") || fail "v$V is published, but a laptop couldn't take it from GitHub (above). Look at it now: https://github.com/$REPO/releases/tag/v$V"
+echo "${LATE:-Telepathy $V is live. Laptops move to it within about a day; telepathy update takes it now.}"

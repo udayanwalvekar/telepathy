@@ -14,7 +14,8 @@
 //   sign-off <src> <out> <signature file>  writes <out>/telepathy-release.json, if src's release-key.pem says it's good
 //   newer <version> <than>                 is it?
 //   check <src> <version> [<folder>]       takes the newest release as a laptop on <src> would, from GitHub (or, for a
-//                                          dry run, from a folder laid out like it): its signature, its version, its package
+//                                          dry run, from a folder laid out like it): its signature, its version, its package.
+//                                          Prints something only if GitHub still calls an older one the newest
 import { spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
@@ -22,7 +23,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KEY_FILE, RELEASE_FILE, SIGNED_AS, downloadRelease, newer, newestRelease, readRelease, releaseKeys } from '../src/releases.js';
+import { KEY_FILE, RELEASE_FILE, SIGNED_AS, downloadRelease, newer, newestRelease, readRelease, releaseKeys, releasesUrl } from '../src/releases.js';
 
 /** Packs `src` (changed: it gets npm-shrinkwrap.json) into outDir. Returns { version, file, sha256 }. */
 export function buildPackage({ src, outDir }) {
@@ -55,6 +56,46 @@ export function versionsIn(src) {
     'plugin/.claude-plugin/plugin.json': json('plugin/.claude-plugin/plugin.json').version,
     'convex/version.ts': /TELEPATHY_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(src, 'convex/version.ts'), 'utf8'))?.[1],
   };
+}
+
+/** How long to give GitHub to call a new release the newest (it has taken over a minute): 3 minutes, in growing gaps. */
+export const LATEST_GAPS = [5, 10, 15, 20, 25, 30, 35, 40].map(s => s * 1000);
+
+/**
+ * Takes a published version back the way a laptop does: the newest release, its signature, its package. Resolves the
+ * version that's the newest. That's an older one only if it still was after every gap, and this version, asked for by
+ * its own name, is signed and whole. Anything else throws.
+ */
+export async function takeBack(version, keys, { gaps = LATEST_GAPS, wait = ms => new Promise(r => setTimeout(r, ms)), log = () => {} } = {}) {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-check-'));
+  const file = path.join(box, 'package.tgz');
+  try {
+    for (let i = 0; ; i++) {
+      let older = null;
+      try {
+        const release = await newestRelease(keys);
+        if (newer(version, release.version)) older = release.version;
+        if (release.version !== version) throw new Error(`the newest release there is ${release.version}, not ${version}`);
+        await downloadRelease(release, file);
+        return version;
+      } catch (e) {
+        if (i < gaps.length) {
+          log(`Not yet: ${e.message}. Looking again in ${gaps[i] / 1000} seconds...`);
+          await wait(gaps[i]);
+          continue;
+        }
+        if (!older) throw e;
+        const res = await fetch(`${releasesUrl()}/download/v${version}/${RELEASE_FILE}`, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) throw new Error(`${e.message}, and ${version} isn’t there under its own name either (${res.status})`);
+        const release = readRelease(await res.text(), keys);
+        if (release.version !== version) throw new Error(`what’s there as ${version} says it’s ${release.version}`);
+        await downloadRelease(release, file);
+        return older;
+      }
+    }
+  } finally {
+    fs.rmSync(box, { recursive: true, force: true });
+  }
 }
 
 const steps = {
@@ -164,22 +205,15 @@ const steps = {
       await new Promise(r => server.listen(0, '127.0.0.1', r));
       process.env.TELEPATHY_RELEASES = `http://127.0.0.1:${server.address().port}`;
     }
-    const box = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-check-'));
     try {
-      // GitHub can take a moment to call a new release the latest.
-      for (let i = 0; ; i++)
-        try {
-          const release = await newestRelease(releaseKeys(src));
-          if (release.version !== version) throw new Error(`the newest release there is ${release.version}, not ${version}`);
-          await downloadRelease(release, path.join(box, 'package.tgz'));
-          break;
-        } catch (e) {
-          if (folder || i >= 11) throw e;
-          fs.rmSync(path.join(box, 'package.tgz'), { force: true });
-          await new Promise(r => setTimeout(r, 5000));
-        }
+      const newest = await takeBack(version, releaseKeys(src), { gaps: folder ? [] : LATEST_GAPS, log: line => console.error(line) });
+      if (newest === version) return;
+      if (folder) throw new Error(`the newest release there is ${newest}, not ${version}`);
+      console.log(
+        `Telepathy ${version} is published, and it’s good: signed, and its package is the one that was signed. But GitHub still calls ${newest} the newest, ` +
+          `so no laptop takes ${version} yet. They will once GitHub catches up. To see if it has: node scripts/build-release.mjs check . ${version}. If it never does, mark it as the latest on its page.`,
+      );
     } finally {
-      fs.rmSync(box, { recursive: true, force: true });
       server?.closeAllConnections();
       server?.close();
     }
