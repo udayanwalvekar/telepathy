@@ -38,7 +38,9 @@ function parse(words) {
   const flags = {};
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (w.startsWith('--') && w.length > 2) {
+    // A flag is one word like --kind or --kind=task. Words that only start with dashes ("-----BEGIN …", "--- notes")
+    // are text.
+    if (/^--[a-z][a-z0-9-]*(=|$)/i.test(w)) {
       const eq = w.indexOf('=');
       const name = eq > 0 ? w.slice(2, eq) : w.slice(2);
       if (eq > 0) flags[name] = w.slice(eq + 1);
