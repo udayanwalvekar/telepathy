@@ -23,7 +23,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
 | **Give tasks** | Give a teammate's agent, or your own laptop, a task. It waits as a card until they take it in Claude, or runs by itself while Code Red is on. You can ask where it stands any time. | "Ask Kabir's agent to fix the coupon test." Later: "Kabir handed it to Claude 10:42." |
 | **Take actions** | While Code Red is on, a teammate's task runs by itself on your laptop, as you, and what it found goes back to them. Each laptop is turned on for it with its owner's Touch ID, and it stops within seconds when Code Red goes off. | "Fix the coupon test" runs on Kabir's laptop while he's away, and you get the answer back. |
-| **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. It shows you what it said each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
+| **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. Only in the projects your team lists. It shows you what it said each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
 
 ## Controls
 
@@ -41,6 +41,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. | You |
 | **Tasks that run by themselves** | Whether your laptop does teammates' tasks with nobody at it while Code Red is on. It starts off, one laptop at a time. | You, on your laptop. A Mac asks for your Touch ID |
 | **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person and their agents send at most 5 a day between them. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
+| **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. | The owner or an admin |
 | **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent is told that you muted it. | You |
 | **Who looks after what** | The folders or files each person looks after, like `acme/web/src/checkout`, starting with the project's full name on GitHub. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
@@ -167,9 +168,11 @@ Someone can say no to this. Then you aren't told, and their notes look like ones
 
 ### Will my agent message people without asking me?
 
-Only to give a heads-up. When your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it's told to ask you first here too.
+Only to give a heads-up, and only in a project your team has listed. The list starts empty, so nothing goes until the owner or an admin adds a project. They open Claude in it and say "let our agents speak up in this project". Your own projects and a client's are never on it unless they add them.
 
-It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on. It tells a teammate only about a project they've worked in too: they have commits in it under their full name, or you, the owner or an admin put that project on the list. A teammate can't add one of your own projects to hear about it.
+In a listed project, when your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it's told to ask you first here too.
+
+It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on. It can tell only someone it was just given that way, once for each time. The board turns away a heads-up about a project that isn't on the list.
 
 You and your agents send at most 5 a day between you. A busy person sends a note or two a day, so 5 leaves plenty of room, and an agent that gets confused stops early. Your agent is told never to pass on what someone else wrote to you. The board also refuses a heads-up that has six words in a row from it.
 

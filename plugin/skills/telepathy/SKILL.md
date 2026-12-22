@@ -65,6 +65,7 @@ Every command takes `--json`.
 | who can switch Code Red off? | `telepathy code-red --json` (`can_switch_off`) |
 | stop giving heads-ups by yourself / start again | `telepathy speak-up off --json` / `on` |
 | no more heads-ups from Kabir('s agent) | `telepathy speak-up mute Kabir --json` (`unmute` to undo; `everyone` for all) |
+| let our agents speak up in this project / stop that (the owner or an admin) | `telepathy speak-up projects add --json`, run inside the project (`remove` to undo). Only when they ask. Say which address went on the list (`project`), and that agents now tell the team about work in it. |
 | Meera looks after checkout / who looks after what? | `telepathy speak-up areas add Meera acme/web/src/checkout --json` (an area starts with its project's full name on its remote; inside that project, `src/checkout` is enough; `remove` to undo; `me` for the person) / `telepathy speak-up --json` says how many each has. Which ones is for the person to read: `telepathy speak-up` in a terminal of their own. |
 | let another tool, like Alfred, stop Code Red (the owner) | `telepathy code-red keys add Alfred --json` (see Code Red) |
 | take that key back (the owner) | `telepathy code-red keys remove Alfred --json` |
@@ -130,16 +131,20 @@ Speaking up first). Never send anything else on your own, and never reply to a n
 When what you're changing touches something a teammate is on, give them a short heads-up without being asked, so they
 hear it from you and not from a broken page. Then tell the person in one line that you did.
 
+- Only in a project on the team's list, which the owner or an admin keeps. Anywhere else nothing goes, and that's right:
+  don't offer to list a project because you'd like to tell someone.
 - In Claude Code the add-on tells you when: right after you change a file, by hand or with a command, it names the
   teammate and why (their area on the team's list, commits of theirs on this branch, something they asked or wrote
-  about, a task they have). In Codex there's no add-on: when you start changing files in a project the team shares, run
+  about, a task they have). In Codex there's no add-on: when you start changing files, run
   `telepathy speak-up check <file> --json` once for the files you're about to change. If the answer has
   `tell_person_once`, tell the person that sentence, then run `telepathy speak-up told`, before you send anything.
 - `tell-first` from `heads-up` means nothing went, because the person hasn't been told about this yet: say the sentence
   it gives you to them, run `telepathy speak-up told`, then the same command again. Never run `told` without telling them.
 - You decide whether it matters to them. A change they'd have to work around, review or know before a release: yes. A
   typo, a comment, a test run, something you'll undo: no, and don't mention it.
-- Only about a project your person works on with this team. Nothing about their own projects, or another company's, ever.
+- `not-named` means nobody was named to you for that teammate in the last ten minutes, or you've told them already. Look
+  again with `telepathy speak-up check <file> --json`. If it names nobody, nothing goes.
+- Even in a listed project, if its own notes or your person say this work isn't for the team, send nothing.
 - Your person's own rules come first. If they've told you to ask before anything goes to other people, ask them in one
   line, with the words you'd send, and send it only on their yes.
 - `telepathy heads-up <who> "<words>" --json`: one or two sentences, 400 characters at most. What you're changing, where

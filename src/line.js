@@ -75,7 +75,7 @@ import { anyWork } from '../convex/digest.js';
 import { TRACE_NOTICE, Tracer, heardTeam, keepTurn, markTold, traceState } from './trace.js';
 import { CARD_FROM_HOUR, dayCard, dayTimes, readDay } from './trace-day.js';
 import { SPEAK_UP_NOTICE } from '../plugin/hooks/speak-up.js';
-import { AT_ONCE, Lookout, markToldSpeakUp, toldSpeakUp } from './speak-up.js';
+import { AT_ONCE, Lookout, allow, markToldSpeakUp, toldSpeakUp } from './speak-up.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto', 'heads_up'];
 export { HELPER_STOPPED };
@@ -469,16 +469,15 @@ export class LineHub {
     }
   }
 
-  /** Their Claude can't speak up first until they were told it does: a card says so, once, on a board that has it, unless
-   * they have it off. Counts once a chat says it drew it (`shown`). */
+  /** Their Claude can't speak up first until they were told it does: a card says so, once, when the team has listed a
+   * project, unless they have it off. Counts once a chat says it drew it (`shown`). */
   async tellSpeakUp() {
     try {
       if (!this.lookout || toldSpeakUp(this.home)) return;
       await this.lookout.refresh();
       if (this.closed || toldSpeakUp(this.home)) return;
-      // The board couldn't be read, or has no heads-ups yet: tried again, so the card still comes once it can.
-      if (!this.lookout.board || this.lookout.board.old) return void setTimeout(() => void this.tellSpeakUp(), this.lookout.board ? 601_000 : 61_000).unref();
-      if (!this.lookout.ready) return;
+      // Asked again when a chat next changes something (touching), so the card still comes once there's a project.
+      if (!this.lookout.ready || !this.lookout.board.projects?.length || this.inbox.note(SPEAK_UP_CARD)) return;
       fs.rmSync(this.inbox.file(SPEAK_UP_CARD, 'done'), { force: true });
       this.inbox.add({ id: SPEAK_UP_CARD, from: '', from_name: 'Board', kind: 'speak-up', board_line: 'speak-up', text: SPEAK_UP_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
       this.showAll();
@@ -785,6 +784,9 @@ export class LineHub {
         c.named ??= new Set();
         const touches = all.filter(t => !c.named.has(t.key)).slice(0, AT_ONCE);
         for (const t of touches) c.named.add(t.key);
+        allow(this.home, touches);
+        // Not told yet, and the team has listed a project since: now the card can come.
+        if (!toldSpeakUp(this.home)) void this.tellSpeakUp();
         return { ok: true, touches: touches.map(({ key, ...t }) => t) };
       },
       // What the person said about what they let the team do. The board holds them to it; every chat hears what's left.

@@ -63,7 +63,8 @@ export const send = mutation({
     // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
     takeOver: v.optional(v.string()),
     // A heads-up this person's agent gives by itself: it has limits of its own (speakUp.ts).
-    headsUp: v.optional(v.literal(true)),
+    // It says which of the team's listed projects it's about.
+    headsUp: v.optional(v.object({ project: v.string() })),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -98,7 +99,7 @@ export const send = mutation({
     // The person it's to may not take tasks from teammates at all (consent.ts).
     const no = a.kind === 'task' ? await mayTask(ctx, me, to) : null;
     if (no) throw refuse('not-agreed', no);
-    if (a.headsUp) await takeHeadsUp(ctx, me, to, a);
+    if (a.headsUp) await takeHeadsUp(ctx, me, to, a, a.headsUp.project);
     const limit = rules.limits?.messages_per_hour;
     if (limit) {
       // One small counter row per sender and hour (not a read of the hour's messages): the free plan's reads stay lean.

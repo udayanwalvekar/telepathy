@@ -4,9 +4,9 @@
 //   - what a teammate asked, told or answered THIS person about in the last week, and tasks this person gave them, when
 //     they name the file, its folder or the branch
 //   - a teammate with commits on this branch that aren't on the main branch
-// A teammate is named only for a project they've worked in themselves (commits under their full name), or one this person,
-// the owner or an admin put on the team's list by its full name (whoMayHear). The person's own projects, or another
-// company's, are nobody else's business, and a teammate can't list one of those to hear about it.
+// Only inside a project on the team's list, matched by its exact address (github.com/acme/web). In any other nothing is
+// looked at and nobody is named, whoever worked there or wrote about it: a person's own projects, or a client's, are
+// nobody else's business. And a heads-up can go only to someone named here a moment ago (allow, takePermit).
 // It happens here, not on the board: the board never hears which files a person works on. And it answers with names, why,
 // and the matching part of Claude's own path: a word a teammate wrote never leaves this file, so nothing they write can
 // reach a chat with tools on.
@@ -17,6 +17,7 @@ import path from 'node:path';
 import { anyApi as api } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
 import { TelepathyError, hiddenError, olderBoard } from './client.js';
+import { sha256 } from './crypto.js';
 
 const DAY = 86_400_000;
 const LOOK_MS = 60_000; // how long what the board said is used before it's read again
@@ -27,6 +28,8 @@ const FILES = 200; // looked at after one command
 const FIRST_WAIT_MS = 1000; // for the board, once: a board that can't be reached never holds up someone's work
 const SLOW_MS = 600_000; // a project whose changes take git too long to list isn't asked about again for this long
 const THIS_BRANCH = 'this branch'; // said instead of its name, which anyone could have chosen
+const THIS_PROJECT = 'this project'; // someone whose area is all of it
+const PERMIT_MS = 600_000; // how long someone named can be told: a piece of work may be finished first
 
 export const NO_SPEAK_UP = 'Your team’s board can’t take heads-ups yet. Its owner updates it with: telepathy setup. Nothing was sent.';
 const oldBoard = () => new TelepathyError('no-speak-up', NO_SPEAK_UP);
@@ -54,7 +57,9 @@ async function onNewBoard(c, p) {
 export const setSpeakUp = (c, on) => onNewBoard(c, c.call('mutation', api.speakUp.set, { on }));
 export const setMute = (c, who, muted) => onNewBoard(c, c.call('mutation', api.speakUp.mute, { who, muted }));
 export const setAreas = (c, person, areas) => onNewBoard(c, c.call('mutation', api.speakUp.setAreas, { person, areas }));
-export const giveHeadsUp = (c, to, text, opts = {}) => onNewBoard(c, c.send(to, text, { ...opts, kind: 'note', headsUp: true }));
+export const setProject = (c, project, listed) => onNewBoard(c, c.call('mutation', api.speakUp.setProject, { project, listed }));
+/** `project`: the listed project it's about. The board refuses one that isn't on the team's list. */
+export const giveHeadsUp = (c, to, text, { project = '', ...opts } = {}) => onNewBoard(c, c.send(to, text, { ...opts, kind: 'note', headsUp: { project } }));
 
 // ---------- Told once ----------
 
@@ -69,6 +74,37 @@ export function toldSpeakUp(home) {
 /** The person has been told: from now on Claude hears who its changes touch. */
 export function markToldSpeakUp(home, now = Date.now()) {
   if (!toldSpeakUp(home)) fs.writeFileSync(stateFile(home), JSON.stringify({ told: now }), { mode: 0o600 });
+}
+
+// ---------- Whom it may go to ----------
+
+const permits = home => path.join(home, 'speak-up-permits');
+/** These teammates were just named to an agent: each may get one heads-up about that project, in the next ten minutes. */
+export function allow(home, touches, now = Date.now()) {
+  if (!touches.length) return;
+  fs.mkdirSync(permits(home), { recursive: true, mode: 0o700 });
+  for (const t of touches)
+    if (/^[\w-]{1,64}$/.test(t.id)) fs.writeFileSync(path.join(permits(home), `${t.id}.${sha256(t.project).slice(0, 16)}`), JSON.stringify({ project: t.project, at: now }), { mode: 0o600 });
+}
+/** Uses up the newest one for this person: the project it's about, or null. Whoever removes the file has it, once. */
+export function takePermit(home, id, now = Date.now()) {
+  let files = [];
+  try {
+    files = fs.readdirSync(permits(home)).map(f => path.join(permits(home), f));
+  } catch {}
+  const good = [];
+  for (const f of files)
+    try {
+      const p = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (!(p.at > now - PERMIT_MS && p.at <= now + 1000)) fs.rmSync(f, { force: true });
+      else if (path.basename(f).startsWith(`${id}.`)) good.push({ ...p, f });
+    } catch {}
+  for (const p of good.sort((a, b) => b.at - a.at))
+    try {
+      fs.unlinkSync(p.f);
+      return p.project;
+    } catch {}
+  return null;
 }
 
 // ---------- Where a file is ----------
@@ -88,20 +124,29 @@ function folderOf(file) {
 
 const MAIN = new Set(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'staging', 'production', 'release', 'head']);
 
-/** The project a folder is in, from git: its root, its owner and name (as its remote calls it: acme, web), the branch, and who else has
- * commits on that branch that aren't on the main one (two weeks back). Null outside git, and for one with no remote. */
-export async function projectOf(dir) {
+/** A project's exact address, from what its remote says: github.com/acme/web, however it's written. Null for one that
+ * isn't on a server (a folder on this laptop), or whose address is anything but plain. */
+export function addressOf(remote) {
+  const r = String(remote ?? '').trim();
+  const [, host, rest] = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^/:@]+)(?::\d+)?\/(.+)$/i.exec(r) ?? /^(?:[^@/:]+@)?([^/:@]+):(?!\/\/)(.+)$/.exec(r) ?? [];
+  if (!host) return null;
+  const address = `${host}/${rest.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '')}`.toLowerCase();
+  return /^[a-z0-9.-]{2,100}(\/[a-z0-9._~-]{1,100}){2,8}$/.test(address) && !address.split('/').some(s => s === '.' || s === '..') ? address : null;
+}
+
+/** The project a folder is in, from git: its root, its address and the last two parts of that (acme, web), and, for one
+ * `wanted` says is of use, the branch and who has commits on it that aren't on the main one (two weeks back). Null
+ * outside git, and for one with no remote on a server, or several and none called origin. */
+export async function projectOf(dir, wanted = () => true) {
   const root = await git(dir, 'rev-parse', '--show-toplevel');
   if (!root) return null;
-  const [branch, remote, head] = await Promise.all([
-    git(root, 'symbolic-ref', '--short', '-q', 'HEAD'),
-    git(root, 'remote', 'get-url', 'origin').then(async u => u || git(root, 'remote', 'get-url', ((await git(root, 'remote')) ?? '').split('\n')[0] || 'origin')),
-    git(root, 'symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'),
-  ]);
-  if (!remote) return null;
-  const at = remote.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).filter(Boolean);
-  const name = at.at(-1) || path.basename(root);
-  const names = async (...a) => [...new Set(((await git(root, '-c', 'log.showSignature=false', 'log', '--format=%an', ...a)) ?? '').split('\n').filter(Boolean))];
+  const remotes = ((await git(root, 'remote')) ?? '').split('\n').filter(Boolean);
+  const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+  const address = remote && addressOf(await git(root, 'remote', 'get-url', remote));
+  if (!address) return null;
+  const [owner, name] = address.split('/').slice(-2);
+  if (!wanted(address)) return { root, address, owner, name, branch: null, authors: [] };
+  const [branch, head] = await Promise.all([git(root, 'symbolic-ref', '--short', '-q', 'HEAD'), git(root, 'symbolic-ref', '--short', '-q', `refs/remotes/${remote}/HEAD`)]);
   let authors = [];
   if (branch && !MAIN.has(branch.toLowerCase())) {
     let main = null;
@@ -110,9 +155,9 @@ export async function projectOf(dir) {
         main = ref;
         break;
       }
-    if (main) authors = await names('--no-merges', '--since=14.days', '-n', '50', 'HEAD', '--not', main);
+    if (main) authors = [...new Set(((await git(root, '-c', 'log.showSignature=false', 'log', '--no-merges', '--since=14.days', '-n', '50', '--format=%an', 'HEAD', '--not', main)) ?? '').split('\n').filter(Boolean))];
   }
-  return { root, owner: at.at(-2) ?? '', name, branch: branch || null, authors, worked: await names('-n', '1000') };
+  return { root, address, owner, name, branch: branch || null, authors };
 }
 
 /**
@@ -150,8 +195,8 @@ export function placeIn(file, project) {
     // git answers with real paths (/private/tmp for /tmp).
     real = path.join(fs.realpathSync(dir), path.relative(dir, real));
   } catch {}
-  const { owner, name, branch, authors, worked } = project;
-  return { owner, name, parts: [name, ...path.relative(project.root, real).split(path.sep)], branch, authors, worked };
+  const { address, owner, name, branch, authors } = project;
+  return { address, owner, name, parts: [name, ...path.relative(project.root, real).split(path.sep)], branch, authors };
 }
 
 // ---------- Does it touch? ----------
@@ -173,7 +218,7 @@ export function inArea(area, place) {
   // The file itself may be named with or without its ending.
   const hit = segs.length >= 2 && segs.length <= all.length && segs.every((s, k) => same(s, all[k]) || (k > 1 && k === all.length - 1 && same(s, stem(all[k]))));
   if (!hit) return null;
-  return segs.length === 2 ? all.slice(0, 2).join('/') : all.slice(2, segs.length).join('/');
+  return segs.length === 2 ? THIS_PROJECT : all.slice(2, segs.length).join('/');
 }
 
 // Names nearly every project has: naming one says nothing about which work is meant.
@@ -218,25 +263,9 @@ function authorOf(author, people) {
   return hits.length === 1 ? hits[0] : null;
 }
 
-const teammates = (people, me) => people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest');
-
-/** Whether a project's full name (acme/web) is on the team's list, put there by this person, the owner or an admin. Not
- * by anyone else: they could list this person's private project to hear about it. */
-const isListed = ({ owner, name }, { me, board }) =>
-  (board.areas ?? []).some(a => (a.person === me ? a.areas : (a.by_admin ?? [])).some(x => same(x.split('/').slice(0, 2).join('/'), `${owner}/${name}`)));
-
-/**
- * The teammates who may hear about this project: everyone when it's on the team's list, else only those with commits of
- * their own in it (under a full name: there are many Kabirs). So nobody ever learns of a project they haven't worked in.
- * This is decided here because Claude can't be the one to: told that a teammate looks after a folder, it wrote to them
- * about a client's project whose own notes said whose it was.
- */
-export function whoMayHear(project, { me, people, board }) {
-  const mates = teammates(people, me);
-  if (isListed(project, { me, board })) return mates;
-  const worked = new Set(project.worked.filter(author => cleanName(author).includes(' ')).map(author => authorOf(author, people)));
-  return mates.filter(p => worked.has(p));
-}
+/** Whether a project is on the team's list, by its exact address. Nothing else counts: not who worked there, not what
+ * anyone wrote. Told only that a teammate looks after a folder, Claude once wrote to them about a client's project. */
+export const isListed = (address, board) => !!address && (board?.projects ?? []).includes(address);
 
 const RANK = { area: 0, branch: 1, task: 2, question: 3, note: 4 };
 
@@ -244,12 +273,13 @@ const RANK = { area: 0, branch: 1, task: 2, question: 3, note: 4 };
  * Who a change at `place` touches: [{ id, name, why, match, project, key }], the strongest reason for each, strongest first
  * (`key`: the same thing again, for whoever keeps track). `board`:
  * what speakUp.look said, with every recent message this laptop has read. Left out: this person, agents and guests,
- * anyone who muted them, and anyone they already wrote to about it in the last day. Nobody who may not
- * hear about this project (whoMayHear). Whoever shows them names AT_ONCE.
+ * anyone who muted them, and anyone they already wrote to about it in the last day. Nobody at all in
+ * a project that isn't on the team's list. Whoever shows them names AT_ONCE.
  */
 export function touching(place, { me, people, board, now = Date.now() }) {
-  const project = `${place.owner}/${place.name}`;
-  const team = Object.fromEntries(whoMayHear(place, { me, people, board }).filter(p => !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
+  if (!isListed(place.address, board)) return [];
+  const project = place.address;
+  const team = Object.fromEntries(people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest').filter(p => !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
   const found = new Map();
   const add = (id, why, match) => {
     if (!match || !team[id]) return;
@@ -313,7 +343,7 @@ export class Lookout {
   async project(dir) {
     const was = this.projects.get(dir);
     if (was && this.now() - was.at < PLACE_MS) return was.project;
-    const project = projectOf(dir);
+    const project = projectOf(dir, address => isListed(address, this.board));
     this.projects.set(dir, { at: this.now(), project });
     if (this.projects.size > 200) this.projects.delete(this.projects.keys().next().value);
     return project;
@@ -327,17 +357,16 @@ export class Lookout {
       await Promise.race([read, new Promise(r => setTimeout(r, FIRST_WAIT_MS).unref())]);
       this.waited = true;
     }
-    return this.ready && this.board.left > 0 && this.told();
+    return this.ready && this.board.projects?.length > 0 && this.board.left > 0 && this.told();
   }
 
   /** Who a command run in one of `dirs` since `since` touches, from the files it changed there. */
   async touchesSince(dirs, since) {
     const there = [...new Set(dirs)].map(d => String(d ?? '').replace(/^~(?=\/|$)/, os.homedir())).filter(d => path.isAbsolute(d)).slice(0, 3);
     if (!there.length || !Number.isFinite(since) || !(await this.open())) return [];
-    // One look at each project, however many of its folders the command touched. Who may hear about it comes first, from
-    // what's already known: in a project nobody may, git isn't asked what changed at all.
-    const about = { me: this.me, people: this.team, board: this.board };
-    const projects = new Map((await Promise.all(there.map(d => this.project(d)))).filter(p => p && whoMayHear(p, about).length).map(p => [p.root, p]));
+    // One look at each project, however many of its folders the command touched. Whether it's on the team's list comes
+    // first, from what's already known: in one that isn't, git isn't asked what changed at all.
+    const projects = new Map((await Promise.all(there.map(d => this.project(d)))).filter(p => p && isListed(p.address, this.board)).map(p => [p.root, p]));
     const found = await Promise.all([...projects.values()].map(async p => ((await this.changed(p.root, since)) ?? []).flatMap(f => this.touched(f, p))));
     return strongest(found.flat());
   }

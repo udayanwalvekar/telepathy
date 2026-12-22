@@ -5,15 +5,15 @@
 
 /** Told once per laptop, before the first one can go: a card, or the first time the command is used. */
 export const SPEAK_UP_NOTICE =
-  'Your Claude now gives a teammate a short heads-up by itself when it changes something they’re on, up to a few a day, and tells you each time. To stop it: telepathy speak-up off.';
+  'Your Claude now gives a teammate a short heads-up by itself when it changes something they’re on, in the projects your team listed. That’s a few a day at most, and it tells you each time. To stop it: telepathy speak-up off.';
 
 // A path or a project's name is said only when it looks like one: no spaces or odd marks that could read as a sentence.
-const plainPath = (s, other) => (s === 'this branch' || /^[\p{L}\p{M}\p{N}._@/+-]{1,120}$/u.test(String(s ?? '')) ? s : other);
+const plainPath = (s, other) => (s === 'this branch' || s === 'this project' || /^[\p{L}\p{M}\p{N}._@/+-]{1,120}$/u.test(String(s ?? '')) ? s : other);
 
 /** Why a teammate is concerned. */
 export function whyWords(t) {
   const what = plainPath(t.match, 'what you changed');
-  if (t.why === 'area') return t.match === t.project ? "the whole project is their area on the team's list" : `${what} is their area on the team's list`;
+  if (t.why === 'area') return t.match === 'this project' ? "the whole project is their area on the team's list" : `${what} is their area on the team's list`;
   if (t.why === 'branch') return 'they have commits on this branch';
   if (t.why === 'task') return `they have a task from your person about ${what}`;
   if (t.why === 'question') return `they asked your person about ${what} in the last week`;

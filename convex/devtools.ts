@@ -5,7 +5,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { mayRun } from './consent';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'headsUps'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'speakUpProjects', 'headsUps'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },

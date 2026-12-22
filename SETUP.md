@@ -36,6 +36,11 @@ joined, and from which laptop.
 then teammates' questions wait as cards. The owner also picks the folders it may read, since setup doesn't ask for them:
 `telepathy locks folders add <folder>`.
 
+**So that agents can speak up first,** the owner or an admin lists the projects your team works on together. Inside each
+one, run `telepathy speak-up projects add`, or tell your agent "let our agents speak up in this project". Then a teammate
+hears it from your agent when its work touches theirs. The list starts empty, and a project that isn't on it never speaks
+up: not your own ones, not a client's.
+
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
 only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
 whoever uses it first is on the team under your teammate's name, until you remove them (`telepathy remove-person
@@ -162,9 +167,11 @@ their board.
   team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
   is kept before you've been told, and `telepathy trace off` stops it on that laptop. The owner can stop it for the
   whole team with `telepathy trace team off`.
-- Heads-ups your agent gives by itself: on the board like any note, with who you muted and who looks after which folder.
+- Heads-ups your agent gives by itself: on the board like any note, with the projects on
+  your team's list, who you muted and who looks after which folder.
   Which files you work on is matched on your laptop and never sent, unless your agent names one in a heads-up.
-  `~/.telepathy/speak-up.json` only remembers that you were told. `telepathy speak-up off` stops them on all your laptops.
+  `~/.telepathy/speak-up.json` only remembers that you were told, and `~/.telepathy/speak-up-permits` whom your agent may
+  tell in the next ten minutes. `telepathy speak-up off` stops them on all your laptops.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
   Whose questions and tasks go automatically, after your yes, is kept there too. `~/.telepathy/auto.json` has how many
   times in a row you said yes to someone, and what you were asked already. It has no words of anyone's.

@@ -1,6 +1,7 @@
 // Speaking up first: a person's agent gives a teammate a short heads-up nobody asked for, because what it's changing
 // touches something they're on. The laptop finds who (src/speak-up.js) and the agent writes the words; every limit is
 // kept here, in the same write that sends the note (messages.send with headsUp), so no laptop can skip one:
+//   - only about a project on the team's list, which the owner or an admin keeps: none listed, none go
 //   - the team's messaging rules, as for any note; to people only, never a guest or an agent
 //   - its person can switch it off, for their agents too; the owner can switch it off for the whole team
 //   - the teammate can mute heads-ups from someone, or everyone's; notes people ask for still arrive
@@ -25,6 +26,8 @@ const prefs = (ctx: QueryCtx, pid: string) => ctx.db.query('speakUp').withIndex(
 const sentToday = (ctx: QueryCtx, pid: string, now: number) =>
   ctx.db.query('headsUps').withIndex('by_from', q => q.eq('from', pid).gt('at', now - DAY)).take(1000);
 const perDay = async (ctx: QueryCtx) => (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.heads_ups_per_day ?? HEADS_UPS_A_DAY;
+
+const isListed = async (ctx: QueryCtx, project: string) => !!(await ctx.db.query('speakUpProjects').withIndex('by_project', q => q.eq('project', project)).unique());
 
 /** Switched off by its person. An agent of theirs follows them. */
 async function isOff(ctx: QueryCtx, me: Person) {
@@ -66,9 +69,11 @@ async function passesOn(ctx: QueryCtx, me: Person, to: Person, text: string, now
 }
 
 /** messages.send's part for a heads-up: refuses it with the reason, or counts it. A refused one counts nothing. */
-export async function takeHeadsUp(ctx: MutationCtx, me: Person, to: Person, m: { mid: string; kind: string; text: string; replyTo?: string }) {
+export async function takeHeadsUp(ctx: MutationCtx, me: Person, to: Person, m: { mid: string; kind: string; text: string; replyTo?: string }, project: string) {
   const now = Date.now();
   if (m.kind !== 'note' || m.replyTo) throw refuse('bad-request', 'A heads-up is a note, and answers nothing');
+  if (!(await isListed(ctx, project)))
+    throw refuse('heads-up-project', 'Not sent: that project isn’t on your team’s list, and a heads-up is only about one that is. The owner or an admin adds it, from inside it: telepathy speak-up projects add');
   if (to.pid === me.pid || to.agentOf || to.role === 'guest') throw refuse('rules', 'A heads-up goes to a teammate: not to yourself, an agent or a guest');
   if (await isOff(ctx, me)) throw refuse('heads-up-off', 'Not sent: speaking up first is switched off for you');
   const mutes = (await prefs(ctx, to.pid))?.mutes ?? [];
@@ -103,10 +108,12 @@ export const look = query({
       if (p.mutes.some(x => x === '*' || x === me.pid || x === me.agentOf)) muted_by.push(p.pid);
       if (!p.areas.length) continue;
       const who = await person(ctx, p.pid);
-      if (who && !who.removed && who.approved) areas.push({ person: p.pid, areas: p.areas, by_admin: p.byAdmin ?? [] });
+      if (who && !who.removed && who.approved) areas.push({ person: p.pid, areas: p.areas });
     }
+    const projects = (await ctx.db.query('speakUpProjects').take(PROJECTS)).map(p => p.project);
     const recent = [];
-    for (const kind of ['note', 'question', 'result'] as const) {
+    // With no project listed nothing is ever matched, so nobody's words are read.
+    if (projects.length) for (const kind of ['note', 'question', 'result'] as const) {
       const got = await ctx.db
         .query('messages')
         .withIndex('by_to_kind', q => q.eq('to', me.pid).eq('kind', kind).gt('sentAt', since))
@@ -127,11 +134,11 @@ export const look = query({
       .order('desc')
       .take(50);
     const tasks = gave.filter(m => m.to !== me.pid).map(m => ({ id: m.mid, to: m.to, text: m.text.slice(0, 4000), state: stateOf(m), sent_at: m.sentAt }));
-    return { status: 'ok' as const, now, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, counted(me), now)), mutes: mine?.mutes ?? [], muted_by, areas, recent, tasks };
+    return { status: 'ok' as const, now, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, counted(me), now)), mutes: mine?.mutes ?? [], muted_by, projects, areas, recent, tasks };
   },
 });
 
-async function save(ctx: MutationCtx, pid: string, change: { off?: boolean; mutes?: string[]; areas?: string[]; byAdmin?: string[] }) {
+async function save(ctx: MutationCtx, pid: string, change: { off?: boolean; mutes?: string[]; areas?: string[] }) {
   const row = await prefs(ctx, pid);
   if (row) await ctx.db.patch('speakUp', row._id, change);
   else await ctx.db.insert('speakUp', { pid, mutes: [], areas: [], ...change });
@@ -164,6 +171,27 @@ export const mute = mutation({
   },
 });
 
+const PROJECTS = 200;
+const PROJECT = /^[a-z0-9.-]{2,100}(\/[a-z0-9._~-]{1,100}){2,8}$/;
+
+/** Puts a project on the team's list, or takes it off. The owner and admins only: it decides what agents may tell the team. */
+export const setProject = mutation({
+  args: { pass: v.string(), project: v.string(), listed: v.boolean() },
+  handler: async (ctx, a) => {
+    const { person: me } = await requireLaptop(ctx, a.pass);
+    if (!isAdmin(me)) throw refuse('forbidden', 'The owner or an admin keeps the list of projects');
+    if (!PROJECT.test(a.project) || a.project.split('/').some(s => s === '.' || s === '..'))
+      throw refuse('bad-request', 'A project is where it lives, in full: github.com/acme/web');
+    const had = await ctx.db.query('speakUpProjects').withIndex('by_project', q => q.eq('project', a.project)).unique();
+    if (a.listed && !had) {
+      if ((await ctx.db.query('speakUpProjects').take(PROJECTS)).length === PROJECTS) throw refuse('bad-request', `Up to ${PROJECTS} projects`);
+      await ctx.db.insert('speakUpProjects', { project: a.project, by: me.pid, at: Date.now() });
+    } else if (!a.listed && had) await ctx.db.delete('speakUpProjects', had._id);
+    if (a.listed !== !!had) await log(ctx, me.pid, a.listed ? 'project.listed' : 'project.unlisted', {});
+    return { ok: true, project: a.project, listed: a.listed, changed: a.listed !== !!had };
+  },
+});
+
 const AREA = /^[A-Za-z0-9._@/-]{1,80}$/;
 
 /** Someone's areas: folders or files they look after. Your own, or anyone's for the owner and admins. The whole list at once. */
@@ -180,11 +208,7 @@ export const setAreas = mutation({
       if (!AREA.test(x) || x.split('/').length < 2 || x.split('/').some(s => !s || s === '.' || s === '..'))
         throw refuse('bad-request', 'An area starts with its project’s full name: acme/web, or acme/web/src/checkout for a folder or file in it. Letters, numbers, dots, dashes and slashes, no spaces');
     }
-    // Which of them the owner or an admin put there: those may say that a project is the team's, on every laptop. One its
-    // person had already added stays theirs alone, so an admin who adds another doesn't approve it unseen.
-    const was = await prefs(ctx, p.pid);
-    const byAdmin = areas.filter(x => was?.byAdmin?.includes(x) || (isAdmin(me) && (p.pid === me.pid || !was?.areas.includes(x))));
-    await save(ctx, p.pid, { areas, byAdmin });
+    await save(ctx, p.pid, { areas });
     await log(ctx, me.pid, 'areas.changed', { person: p.pid, count: areas.length });
     return { ok: true, person: p.pid, areas };
   },
