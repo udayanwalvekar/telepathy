@@ -180,10 +180,11 @@ export async function projectOf(dir, wanted = () => true) {
 }
 
 /**
- * The files in the project at `root` that changed since `since` and aren't committed: what a command just did, whichever way
- * it did it (sed, a script, a move). A file it took away counts when its folder changed since. Not seen: a change the
- * same command also committed, one outside git, one in another project kept inside this one, and one deeper inside a folder that git doesn't know yet (looking there
- * is what makes this slow). Null when git took too long or wouldn't say.
+ * The files of the project at `root` that changed since `since` and aren't committed: what a command just did, whichever
+ * way it did it (sed, a script, a move). A file it took away counts when its folder changed since. Never one that belongs
+ * to another project kept inside this one's folder. Not seen: a change the same command also committed, one outside git,
+ * and one deeper inside a folder that git doesn't know yet, unless that folder is new too (looking there is what makes
+ * this slow). Null when git took too long or wouldn't say.
  */
 export async function changedSince(root, since) {
   // Two paths for a file that moved: its new one, then its old one, both of them places it touched.
@@ -203,18 +204,23 @@ export async function changedSince(root, since) {
       return null;
     }
   };
-  return files.map(f => path.join(root, f)).filter(f => (at(f) ?? at(path.dirname(f)) ?? 0) >= since && !holdsProject(f)).slice(0, FILES);
+  const changed = files.filter(f => (at(path.join(root, f)) ?? at(path.dirname(path.join(root, f))) ?? 0) >= since);
+  // A folder git doesn't know yet is one line here, "deep/", whatever is in it: which files, git says when asked.
+  const folders = changed.filter(f => f.endsWith('/')).slice(0, FILES);
+  const inside = folders.length ? await gitOut(root, 1000, '--literal-pathspecs', 'ls-files', '-z', '--others', '--exclude-standard', '--', ...folders) : '';
+  if (inside === null) return null;
+  const known = changed.filter(f => !f.endsWith('/')).map(f => path.join(root, f));
+  const found = inside.split('\0').filter(Boolean).map(f => path.join(root, f)).filter(f => (at(f) ?? 0) >= since);
+  const own = [];
+  for (const f of [...known, ...found]) if (own.length < FILES && isOwn(root, f)) own.push(f);
+  return own;
 }
 
-/** Whether git named a folder that is a project of its own, or holds one: a client's, cloned inside the team's. What
- * changed there isn't this project's, and git here says only that something did. */
-function holdsProject(f) {
-  try {
-    if (!fs.lstatSync(f).isDirectory()) return false;
-    return fs.existsSync(path.join(f, '.git')) || fs.readdirSync(f).slice(0, 1000).some(x => fs.existsSync(path.join(f, x, '.git')));
-  } catch {
-    return false;
-  }
+/** Whether a file is the project's own, and not another one's (a client's, cloned somewhere inside the team's): going up
+ * from it, the first folder with a .git is `root`. However deep, and the same answer git gives for a file changed by hand. */
+function isOwn(root, f) {
+  for (let dir = f; path.relative(root, dir); dir = path.dirname(dir)) if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
+  return true;
 }
 
 /** Where a file is, in parts: ['web', 'src', 'checkout', 'pay.ts'] in the project `web`. */
@@ -320,9 +326,12 @@ export function touching(place, { me, people, board, now = Date.now() }) {
   for (const t of board.tasks ?? []) if (['waiting', 'running', 'blocked', 'done'].includes(t.state)) add(t.to, 'task', namedIn(t.text, place));
   for (const m of board.recent ?? []) if (m.to === me) add(m.from, m.kind === 'question' ? 'question' : 'note', namedIn(m.text, place));
   for (const m of board.recent ?? []) {
-    // They know: this person, or a chat of theirs, wrote to them about it today.
+    // They know: this person, or a chat of theirs, wrote to them about it today. Naming the branch tells them of the
+    // branch only: someone's own folder that changes on it later is news to them.
     const t = m.from === me && m.sent_at > now - DAY ? found.get(m.to) : null;
-    if (t && (namedIn(m.text, place) || (t.match !== THIS_BRANCH && m.text.toLowerCase().includes(t.match.toLowerCase())))) found.delete(m.to);
+    if (!t) continue;
+    const branch = t.match === THIS_BRANCH;
+    if (namedIn(m.text, branch ? place : { ...place, branch: null }) || (!branch && m.text.toLowerCase().includes(t.match.toLowerCase()))) found.delete(m.to);
   }
   return strongest([...found.values()]);
 }

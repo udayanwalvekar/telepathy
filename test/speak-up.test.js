@@ -502,6 +502,19 @@ describe('who a change touches', () => {
     for (const s of ['cancelled', 'expired', 'failed']) assert.deepEqual(who({ tasks: [t(s)] }), []);
   });
 
+  it('naming the branch to someone tells them of the branch, not of every other thing of theirs that changes on it', () => {
+    const areas = [{ person: 'p_meera', areas: ['acme/web/src/checkout'] }];
+    const on = more => place(undefined, { branch: 'round-up', ...more });
+    const told = text => msg('p_me', 'p_meera', text);
+    const about = 'I’m changing the search order in src/search.ts, on branch round-up, not merged yet.';
+    // Something else of theirs, on the same branch: they haven't heard of it.
+    assert.deepEqual(who({ areas, recent: [told(about)] }, on()), ['Meera Rao:area:src/checkout']);
+    // This very thing, whether or not the branch is named first; and the branch, when that's the only reason.
+    assert.deepEqual(who({ areas, recent: [told('On round-up I’m changing how coupons round in pay.ts.')] }, on()), []);
+    assert.deepEqual(who({ areas, recent: [told('I’m in src/checkout today')] }, on()), []);
+    assert.deepEqual(who({ recent: [told(about)] }, on({ authors: ['Meera Rao'] })), []);
+  });
+
   it('commits by a teammate on this branch that aren’t on main, from git itself', async () => {
     const home = tmpHome();
     su.markToldSpeakUp(home);
@@ -566,7 +579,18 @@ describe('who a change touches', () => {
     assert.equal(await run(clone('src/client')), 0); // in a folder the team's project has
     assert.equal(await run(`mkdir vendor && ${clone('vendor/client')}`), 0); // and in one it doesn't
     assert.deepEqual(await lookout.touches(path.join(root, 'client/a.ts')), []);
+    // However deep, in folders git doesn't know yet or ones it does.
+    assert.equal(await run(`mkdir -p deep/2024 && ${clone('deep/2024/acme')}`), 0);
+    assert.equal(await run('echo y > deep/2024/acme/a.ts && mkdir deep/2024/acme/src && echo n > deep/2024/acme/src/new.ts'), 0);
+    assert.equal(await run(`mkdir -p third/x/y && ${clone('third/x/y/acme')}`), 0);
+    assert.equal(await run(`mkdir -p src/kept/by/hand && ${clone('src/kept/by/hand/acme')}`), 0);
+    assert.deepEqual(await lookout.touches(path.join(root, 'third/x/y/acme/a.ts')), []);
     assert.equal(await run('mkdir notes && echo y > notes/a.ts'), 1); // a new folder of its own still counts
+    // Beside one, in the same new folder: the team's file, and only that.
+    await new Promise(done => setTimeout(done, 15));
+    const since = Date.now();
+    execFileSync('sh', ['-c', `mkdir -p both/in && echo y > both/in/ours.ts && ${clone('both/in/theirs')} && echo y >> src/pay.ts`], { cwd: root, stdio: 'pipe' });
+    assert.deepEqual((await su.changedSince(root, since)).map(f => path.relative(root, f)).sort(), ['both/in/ours.ts', 'src/pay.ts']);
   });
 
   it('a command waits for git only where it has to: not in a project that isn’t the team’s, and not again where git was slow', async () => {
