@@ -862,7 +862,8 @@ function row(t) {
   const pic = mineRow ? face(other) : pairFaces(t.key);
   // New comes first (it's what Not seen counts); once seen, a question still waiting on you says so.
   const mark = t.unseen > 0 ? h('span.pill', { text: `${t.unseen} new` }) : t.waiting > 0 ? h('span.pill.soft', { text: 'Waiting for you' }) : null;
-  const pv = mineRow ? (t.last_from === S.me.id ? `You: ${t.preview}` : t.preview) : `${firstName(t.last_from)}: ${t.preview}`;
+  // A line the board wrote is nobody's words, though it's filed under someone.
+  const pv = t.last_kind !== 'note' && !KIND[t.last_kind] ? t.preview : mineRow ? (t.last_from === S.me.id ? `You: ${t.preview}` : t.preview) : `${firstName(t.last_from)}: ${t.preview}`;
   return h(
     'button.row' + (t.unseen > 0 ? '.unseen' : ''),
     { type: 'button', 'aria-current': S.open?.key === t.key ? 'true' : null, on: { click: () => openThread(t.key) } },

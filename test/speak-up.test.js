@@ -231,6 +231,23 @@ describe('the board keeps the limits', () => {
     assert.deepEqual((await su.look(owner)).projects, [WEB]);
   });
 
+  it('that line is the board’s, not the owner’s, where conversations are listed, and new until the owner is done with it', async () => {
+    const site = 'example.com/acme/listed';
+    const own = async () => (await owner.threads()).threads.find(t => t.a === ids.owner && t.b === ids.owner);
+    const had = (await own())?.unseen ?? 0;
+    await su.setProject(owner, site, true);
+    const line = (await between(owner, ids.owner)).at(-1);
+    await owner.call('mutation', anyApi.messages.ack, { id: line.id });
+    assert.deepEqual([(await own()).last_kind, (await own()).unseen], ['projects', had + 1], 'the laptop having it isn’t the owner having seen it');
+    const listed = cli(owner.dir, ['inbox']).json.conversations.find(t => t.with === ids.owner);
+    assert.deepEqual([listed.last_from, listed.last_kind], ['Board', 'projects']);
+    await owner.markSeen(line.id, 'read'); // Done, on its card
+    assert.equal((await own()).unseen, had);
+    await owner.send(ids.owner, 'A note to my other laptop');
+    assert.equal((await own()).last_kind, 'note', 'the next one is the owner’s own');
+    await su.setProject(owner, site, false);
+  });
+
   it('each change is a line from the board to the owner that names the project, and a row in the team’s log', async () => {
     const site = 'example.com/acme/site';
     const lines = async (c, pid) => (await between(c, pid)).filter(m => m.system === 'projects');
