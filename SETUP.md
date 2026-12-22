@@ -108,7 +108,7 @@ npm stays as it is. Upgrading npm is the other way, and optional: `npm install -
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#c82acdfcf52d7a80c3450abafbb1815006db3331 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#336830d0d0b62c39b5f39d89520704df17c310d4 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -322,7 +322,7 @@ whole team when the board goes back too. A board that can't say which version it
 yet. Run this on each such laptop, the owner's too (on npm 10, start it as above). After that they update themselves:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#c82acdfcf52d7a80c3450abafbb1815006db3331 update
+npx -y -- github:udayanwalvekar/telepathy#336830d0d0b62c39b5f39d89520704df17c310d4 update
 ```
 
 The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops
