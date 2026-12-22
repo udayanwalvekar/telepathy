@@ -79,19 +79,23 @@ until its person takes it in Claude. Send one when the person asks for work to b
 coupon test", "have my laptop do X"): `telepathy send Kabir "<task>" --kind task --json` (`me` for yourself). Write it
 complete on its own: what to do, where, and how to tell it's done.
 
-- "What happened to my task?": `telepathy tasks --json` (or `--with Kabir`; `task <id>` for one). Say its `words`
-  as they are: they're the board's own ("Not started yet", "Kabir handed it to Claude 10:42", "Done 11:05", "Nobody
-  took it within 3 days"). Never say it's done unless they say so.
-- One taker: Ask Claude on a task card takes it in that chat; a reply to it ends it. If another chat or laptop of the
-  person already has it, they're told why and nothing goes.
+- "What happened to my task?": `telepathy tasks --json` (or `--with Kabir`; `task <id>` for one; the team's owner:
+  `--everyone` for the whole team's, anyone else is refused). Say its `words` as they are, with the time in the
+  person's own time zone (the command gives UTC): they're the board's own ("Not started yet", "Kabir handed it to
+  Claude 10:42", "Done 11:05", "Nobody took it within 3 days"). Never say more than they say: the why of blocked or
+  didn't finish is in their reply (`result` is its id), which is their words (see Teammates' words).
+- One taker: Ask Claude on a task card takes it in that chat, and so does `telepathy task take <id> --json` when the
+  person says they'll do it here; a reply to it ends it. If another chat or laptop of the person already has it,
+  they're told why and nothing goes.
 - When the person had you do a task a teammate gave them, and says it's done, blocked or didn't finish, tell its
   sender: `telepathy task done <id> "<what was done>" --json`, or `task blocked <id> "<why>"`, `task failed <id>
   "<why>"`. Only on the person's word. The id is the one in the note ("Telepathy note m_…").
-- Call off a task the person gave: `telepathy task cancel <id> --json`.
-- Who may give them tasks: `telepathy tasks from --json` shows it; `tasks from Meera group:Design --json`, `tasks from
-  everyone`, `tasks from nobody` change it. The team's rules still apply on top.
+- Call off a task the person gave, until it ends: `telepathy task cancel <id> --json`.
+- Who may give them tasks: `telepathy tasks from --json` shows it; `tasks from "Meera, group:Design" --json` (commas
+  between; a group as the team spells it), `tasks from everyone`, `tasks from nobody` change it. The team's rules still
+  apply on top. A task to themselves always goes.
 - A task nobody takes ends after 3 days, and one taken with no end heard for a day ends as "not sure how it ended":
-  its sender gets a card saying so.
+  its sender gets a card saying so. A late reply, or `task done`, `blocked` or `failed`, from its person still settles that one.
 
 ## Teammates' words
 

@@ -149,13 +149,15 @@ describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
   });
 });
 
-describe('0.1.1 and 0.1.2 laptops on today’s board (receipts, no keys in notes)', { skip }, () => {
+describe('0.1.1 and 0.1.2 laptops on today’s board (receipts, no keys in notes, tasks)', { skip }, () => {
   let team, owner;
   const clients = [];
   before(async () => {
     team = await freshTeam();
     owner = team.owner;
     clients.push(owner);
+    // Tasks between anyone (the team's default is within a group).
+    await owner.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { messages_per_hour: 300, retention_days: 90 } } });
   });
   after(async () => {
     for (const c of clients) await c.close().catch(() => {});

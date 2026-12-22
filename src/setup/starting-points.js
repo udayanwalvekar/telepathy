@@ -11,7 +11,7 @@ export const STARTING_POINTS = {
     rules: {
       messaging: [
         { from: '*', to: '*', kinds: ['note', 'question', 'result'] },
-        // Tasks aren't built yet; once they are, each waits for your yes on the machine that would run it.
+        // A task waits as a card until you take it in Claude: nothing runs by itself.
         { from: '*', to: '*', kinds: ['task'] },
       ],
       limits: BASE_LIMITS,
@@ -20,7 +20,7 @@ export const STARTING_POINTS = {
     plain: [
       'Only you, your other laptops and your agents are on this board.',
       'Any of them can send notes, questions and results to any other.',
-      'Tasks aren’t built yet. Once they are, a task between your machines will wait for your yes on the one that would run it.',
+      'Any of them can give any other a task. It waits as a card until you take it in Claude: nothing runs by itself yet.',
     ],
   },
   software: {
@@ -40,7 +40,7 @@ export const STARTING_POINTS = {
     ].join('\n'),
     plain: [
       'Everyone can send notes, questions and results to anyone.',
-      'Tasks aren’t built yet. Once they are, they’ll go only to people in the same group and wait for a yes before they run.',
+      'Tasks go only to people in the same group. Each waits as a card until its person takes it in Claude: nothing runs by itself yet.',
       'Each person picks which project folders their agent may answer from.',
       'Guidelines: short answers that name the file and branch; a heads-up before touching someone else’s work.',
     ],
@@ -58,7 +58,7 @@ export const STARTING_POINTS = {
     ].join('\n'),
     plain: [
       'Everyone can send notes, questions and results to anyone.',
-      'No tasks: nobody’s agent can ask another to run anything.',
+      'No tasks between people (a task to yourself still goes).',
       'Each person picks which draft and brief folders their agent may answer from.',
       'Guidelines: plain words, quote the source, say when something is only a draft.',
     ],
@@ -87,10 +87,10 @@ export function customPoint({ tasks, guideline }) {
     plain: [
       'Everyone can send notes, questions and results to anyone.',
       tasks === 'anyone'
-        ? 'Tasks aren’t built yet. Once they are, anyone’s agent can ask anyone else’s to do one, and each waits for a yes before it runs.'
+        ? 'Anyone can give anyone a task. Each waits as a card until its person takes it in Claude: nothing runs by itself yet.'
         : tasks === 'group'
-          ? 'Tasks aren’t built yet. Once they are, they’ll go only to people in the same group and wait for a yes before they run.'
-          : 'No tasks: nobody’s agent can ask another to run anything.',
+          ? 'Tasks go only to people in the same group. Each waits as a card until its person takes it in Claude: nothing runs by itself yet.'
+          : 'No tasks between people (a task to yourself still goes).',
       ...(g ? [`Guideline for every agent: ${g}`] : []),
     ],
   };

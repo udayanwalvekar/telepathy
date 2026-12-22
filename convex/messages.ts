@@ -77,6 +77,8 @@ export const send = mutation({
     // may give them tasks are theirs to keep.
     const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result');
     const why = self ? null : (refusal(rules, me, to, a.kind) ?? (a.kind === 'task' ? tasksFromRefusal(me, to) : null));
+    // PERMISSIONS HOOK (lanes/contracts/permissions.md): for a task, the permissions lane adds its own check here,
+    // after the team's rules and the person's tasksFrom list: const no = await mayTask(ctx, me, to).
     if (why) {
       await log(ctx, me.pid, 'message.refused', { to: to.pid, kind: a.kind, why });
       throw refuse('rules', why);

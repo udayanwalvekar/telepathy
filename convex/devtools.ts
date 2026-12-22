@@ -214,6 +214,9 @@ export const oldSeen = internalMutation({
       const s = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', key)).unique();
       if (s) await ctx.db.delete('settings', s._id);
     }
+  },
+});
+
 /** Tests age a task (when it last changed) to prove the sweep ends it: expired when nobody took it, unknown when taken. */
 export const ageTask = internalMutation({
   args: { mid: v.string(), ms: v.number() },

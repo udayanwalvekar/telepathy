@@ -96,7 +96,16 @@ const give = async (text, to = 'Kabir', from = owner) => {
   if (to === 'Kabir') await waitFor(() => k1.has(m.id) && kb.has(m.id));
   return m;
 };
-const taskOf = async id => (await owner.message(id)).message.task;
+// A fresh client for each read: the live client's one-shot query can answer from its cache when asked the same thing
+// twice in a row, which would hide a change. (A fresh one renews its pass, which lasts seconds on a test board.)
+const taskOf = async id => {
+  const fresh = new Client(owner.dir);
+  try {
+    return (await fresh.message(id)).message.task;
+  } finally {
+    await fresh.close();
+  }
+};
 const sweep = () => admin().mutation(anyApi.crons.sweep, {});
 
 describe('a task waits for a person: nothing runs it by itself', () => {

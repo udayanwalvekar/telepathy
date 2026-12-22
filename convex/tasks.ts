@@ -180,6 +180,8 @@ export const list = query({
     if (a.everyone) {
       if (c.person.role !== 'owner') return { status: 'forbidden' as const, tasks: [] };
       rows = await ctx.db.query('messages').withIndex('by_kind', q => q.eq('kind', 'task')).order('desc').take(n * 2);
+      // PERMISSIONS HOOK (lanes/contracts/permissions.md): the owner sees only conversations they may read. The
+      // permissions lane adds here: keep a row only when await mayRead(ctx, c.person, m.thread ?? threadKey(m.from, m.to)).
       if (a.with) rows = rows.filter(m => m.from === a.with || m.to === a.with);
     } else {
       const me = c.person.pid;
@@ -228,7 +230,7 @@ export const setTasksFrom = mutation({
   args: { pass: v.string(), list: v.union(v.null(), v.array(v.string())) },
   handler: async (ctx, a) => {
     const { person: me } = await requireLaptop(ctx, a.pass);
-    if (me.agentOf) throw refuse('forbidden', 'An agent’s person decides who may give it tasks');
+    if (me.agentOf) throw refuse('forbidden', 'An agent can’t change who may give it tasks: the team’s rules decide');
     if (a.list) {
       if (a.list.length > 100) throw refuse('bad-request', 'Up to 100 people and groups');
       for (const e of a.list) {

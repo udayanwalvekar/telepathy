@@ -16,7 +16,7 @@ export const TASKS_HELP = `Tasks (a task asks a teammate's agent, or your own la
   telepathy task done <id> [what was done]               say it's done; its sender hears it
   telepathy task blocked <id> <why> | failed <id> <why>  say it can't go on, or didn't finish, and why
   telepathy task cancel <id>                             call off a task you gave
-  telepathy tasks from [everyone | nobody | <who or group:Name> ...]   who may give you tasks
+  telepathy tasks from [everyone | nobody | <who or group:Name>, ...]  who may give you tasks
   A task nobody takes ends after 3 days; one taken with no end heard for a day ends as "not sure".`;
 
 /** One task as the commands show it: who, which way, its state in plain words. No words of anyone's. */
@@ -55,9 +55,18 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
       if (words.length === 1 && /^(everyone|anyone)$/i.test(words[0])) list = null;
       else if (words.length === 1 && /^(nobody|no one|none)$/i.test(words[0])) list = [];
       else {
+        // "Meera, Kabir Shah and group:Design", or the same as separate words: a chunk that isn't one person's name is
+        // tried word by word.
         list = [];
-        for (const w of words.join(' ').split(/\s*,\s*|\s+and\s+/).filter(Boolean))
-          list.push(w.startsWith('group:') ? w : (await c.findPerson(w)).id);
+        for (const chunk of words.join(' ').split(/\s*,\s*|\s+and\s+/).filter(Boolean)) {
+          const groups = chunk.split(/\s+/).filter(w => w.startsWith('group:'));
+          const rest = chunk.split(/\s+/).filter(w => w && !w.startsWith('group:'));
+          list.push(...groups);
+          if (!rest.length) continue;
+          const whole = await c.findPerson(rest.join(' ')).catch(() => null);
+          if (whole) list.push(whole.id);
+          else for (const w of rest) list.push((await c.findPerson(w)).id);
+        }
       }
       await setTasksFrom(c, list);
     }

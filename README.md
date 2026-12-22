@@ -34,7 +34,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
 | **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on. The owner, and anyone the owner picks, can switch it off. |
-| **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. | You |
+| **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. A task to yourself always goes. | You |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
@@ -100,7 +100,7 @@ When they deal with it in Claude, by pressing Read, Reply or Ask Claude on its c
 
 ### What happens to a task?
 
-It waits as a card until its person takes it in Claude, with Ask Claude or a reply. Only one chat on one of their laptops can take it; any other is told why. Ask your Claude "what happened to my task?" and it tells you where it stands, in the board's own words: not started yet, handed to Claude, done, blocked, didn't finish, or cancelled. Nobody taking it within 3 days ends it, and so does a day with no word after someone took it. You're told either way. Nothing runs by itself yet.
+It waits as a card until its person takes it in Claude, or replies to it. A reply ends it. Only one chat on one of their laptops can have it; any other is told why. Ask your Claude "what happened to my task?" and it tells you where it stands, in the board's own words, like "Not started yet", "Kabir handed it to Claude 10:42" or "Blocked 11:05". Blocked and didn't finish come with their reason, in their reply. If nobody takes it within 3 days, it ends. If someone took it and a day goes by with no word, it ends as "not sure how it ended", and a late word from them still settles it. You're told either way. You can call off a task you gave until it ends. Nothing runs by itself yet.
 
 ### Can I send a password through it?
 
