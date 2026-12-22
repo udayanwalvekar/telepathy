@@ -32,23 +32,13 @@ import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
 import { claudeCommand, mayAsk, readLocks, savedLogin, usesSavedLogin } from './locks.js';
+import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
 
+const NO_DRAFT = 'No draft waiting for that question';
 const beingSent = () => Object.assign(new Error('That draft is already being sent'), { code: 'sending' });
-/** Whether a draft's `.sending` file is held. One left by a program that stopped in the middle of sending it isn't (its
- * record still says draft). */
-const held = lock => {
-  let holder = NaN;
-  let age = 0;
-  try {
-    holder = Number(fs.readFileSync(lock, 'utf8').trim());
-    age = Date.now() - fs.statSync(lock).mtimeMs;
-  } catch {}
-  // A holder that's alive is sending it; a file with no holder yet is being made this instant (unless it's old).
-  return Number.isInteger(holder) && holder > 0 ? alive(holder) : age < 5000;
-};
 
 const READER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'reader.js');
 
@@ -786,26 +776,22 @@ export class Answerer {
     return rec;
   }
 
+  /** Held by the program that's sending this draft. One left by a program that stopped halfway is stale, also when its
+   * number belongs to another program by now. */
+  sendingFile(qid) {
+    return path.join(this.dir, `${qid}.sending`);
+  }
+
   /** A draft: Send (with your edits, if any). Only a waiting draft can be sent, and only once. The record that comes back
    * has `ask` when this was the second yes in a row to its asker: the question to put to the person (src/auto.js). */
   async sendDraft(qid, edited) {
-    const rec = this.record(qid);
-    if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
-    const lock = path.join(this.dir, `${qid}.sending`);
-    const claim = () => {
-      try {
-        fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (!claim()) {
-      if (held(lock)) throw beingSent();
-      fs.rmSync(lock, { force: true });
-      if (!claim()) throw beingSent();
-    }
+    if (!this.record(qid)) throw new Error(NO_DRAFT);
+    const lock = this.sendingFile(qid);
+    const mine = await takeLockFile(lock);
+    if (!mine) throw beingSent();
     try {
+      const rec = this.record(qid); // as it is now that nobody else is sending it
+      if (rec?.status !== 'draft') throw new Error(NO_DRAFT);
       const text = edited !== undefined && String(edited).trim() && String(edited).trim() !== rec.answer.trim() ? String(edited) : undefined;
       // Its record waited with the draft; from the draft being ready to this Send, it waited for its person.
       const trace = this.tracer.resume(rec.trace_run);
@@ -819,7 +805,7 @@ export class Answerer {
       const ask = await this.count(sent, may);
       return ask ? { ...sent, ask } : sent;
     } finally {
-      fs.rmSync(lock, { force: true });
+      if (ownsLockFile(lock, mine)) fs.rmSync(lock, { force: true });
     }
   }
 
@@ -844,10 +830,9 @@ export class Answerer {
 
   /** A draft: Don't send. Nothing goes to the asker, so not while it's on its way. */
   dropDraft(qid) {
-    const lock = path.join(this.dir, `${qid}.sending`);
-    if (fs.existsSync(lock) && held(lock)) throw beingSent();
+    if (holderAlive(readJson(this.sendingFile(qid)))) throw beingSent();
     const rec = this.record(qid);
-    if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
+    if (!rec || rec.status !== 'draft') throw new Error(NO_DRAFT);
     Object.assign(rec, { status: 'dropped', dropped_at: Date.now() });
     this.save(rec);
     this.log('dropped', { qid });

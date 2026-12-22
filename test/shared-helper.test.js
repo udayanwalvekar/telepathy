@@ -604,9 +604,44 @@ describe('the shared helper: its life, its line, its door', () => {
     assert.deepEqual([sent.length, sent[0].replyTo], [1, q1]);
     const q2 = newId('m_');
     draft(q2);
-    fs.writeFileSync(path.join(home, 'answers', `${q2}.sending`), String(process.pid), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'answers', `${q2}.sending`), JSON.stringify({ pid: process.pid, started: startTime(process.pid) }), { mode: 0o600 });
     await assert.rejects(a.sendDraft(q2), { code: 'sending', message: /already being sent/ });
     assert.equal(sent.length, 1);
+  });
+
+  it('a draft left half-sent, whose helper’s number is another program’s by now: Don’t send and Send both work', async () => {
+    const home = tmpHome();
+    const sent = [];
+    const backend = { me: 'Meera', send: async (to, text) => (sent.push(text), { id: newId('m_') }) };
+    const a = new Answerer({ home, backend });
+    // As an older helper left it (its number alone), and as this one does (with when it started).
+    const left = [String(process.pid), JSON.stringify({ pid: process.pid, started: 'ps:Mon Jan  5 09:00:00 2026' })];
+    for (const words of left)
+      for (const press of ['dropDraft', 'sendDraft']) {
+        const qid = newId('m_');
+        a.save({ qid, from: 'p_kabir', from_name: 'Kabir', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
+        fs.writeFileSync(path.join(home, 'answers', `${qid}.sending`), words, { mode: 0o600 });
+        assert.equal((await a[press](qid)).status, press === 'dropDraft' ? 'dropped' : 'sent', `${press}, ${words}`);
+      }
+    assert.equal(sent.length, left.length);
+  });
+
+  it('Send again just after the answer has gone, while the first Send is finishing: still on its way, not "no draft"', async () => {
+    const home = tmpHome();
+    const sent = [];
+    const a = new Answerer({ home, backend: { me: 'Meera', send: async (to, text) => (sent.push(text), { id: newId('m_') }) } });
+    let say;
+    a.whyNot = () => new Promise(r => (say = r)); // the board is slow to say whether this yes counts
+    const qid = newId('m_');
+    a.save({ qid, from: 'p_kabir', from_name: 'Kabir', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
+    const first = a.sendDraft(qid);
+    await waitFor(() => a.record(qid).status === 'sent');
+    await assert.rejects(a.sendDraft(qid), { code: 'sending' });
+    say(null);
+    assert.equal((await first).status, 'sent');
+    await assert.rejects(a.sendDraft(qid), /No draft waiting/);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(fs.readdirSync(path.join(home, 'answers')).filter(f => f.includes('.sending')), [], 'nothing is left behind');
   });
 
   it('a chat’s command on its way (a reply being sent) keeps the helper busy until it’s done', async () => {
