@@ -32,20 +32,27 @@ type Me = { pid: string; role: string };
 const mayRead = async (_ctx: QueryCtx, me: Me, thread: string): Promise<boolean> => canRead(me, thread);
 const ownerSeesRuns = async (_ctx: QueryCtx, _me: Me, _run: { by: string; thread: string }): Promise<boolean> => true;
 
-/** Whether the caller may see what a laptop did (`by`: whose) in a conversation. Asked once per person and conversation. */
+/**
+ * What the caller may see of what laptops did, each answer looked up once:
+ *   run(r)      this person's work in this conversation
+ *   asOwner(by) what the owner sees of a person beyond what whoever asked them does: that a question was left on a card,
+ *               or taken and not answered yet. Asked about no conversation, so one the owner is in doesn't make it a yes.
+ */
 function runReader(ctx: QueryCtx, me: Me) {
   const known = new Map<string, Promise<boolean>>();
-  return (r: { by: string; thread: string }) => {
-    const key = `${r.by} ${r.thread}`;
-    if (!known.has(key)) known.set(key, (async () => (await mayRead(ctx, me, r.thread)) && (await ownerSeesRuns(ctx, me, r)))());
+  const once = (key: string, ask: () => Promise<boolean>) => {
+    if (!known.has(key)) known.set(key, ask());
     return known.get(key)!;
   };
+  return {
+    run: (r: { by: string; thread: string }) => once(`${r.by} ${r.thread}`, async () => (await mayRead(ctx, me, r.thread)) && (await ownerSeesRuns(ctx, me, r))),
+    asOwner: (by: string) => once(by, async () => me.role === 'owner' && (await ownerSeesRuns(ctx, me, { by, thread: '' }))),
+  };
 }
-async function only<T>(rows: T[], ok: (r: T) => Promise<boolean>): Promise<T[]> {
-  const out: T[] = [];
-  for (const r of rows) if (await ok(r)) out.push(r);
-  return out;
-}
+
+/** A person's laptops in the order they joined. The number one goes by ("Kabir’s laptop 2") is its place here, everywhere. */
+const laptopsOf = (ctx: QueryCtx, pid: string) =>
+  ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', pid)).filter(q => q.eq(q.field('kind'), 'laptop')).take(100);
 
 // ---------- The team's switch ----------
 
@@ -192,10 +199,10 @@ export const one = query({
     if (!messages.length) return none('not-found');
     // That a laptop took a question to answer is its person's to know (and the owner's) until there is an answer: they may
     // have it wait for their OK, and decide against it.
-    const seesRun = runReader(ctx, me);
+    const sees = runReader(ctx, me);
     const toldTook = new Set<string>();
     for (const m of messages)
-      if (m.claimedBy && (m.to === me.pid || (await seesRun({ by: m.to, thread: threadOf(m) }))) && (m.answeredBy || m.to === me.pid || me.role === 'owner')) toldTook.add(m.mid);
+      if (m.claimedBy && (m.to === me.pid || (m.answeredBy ? await sees.run({ by: m.to, thread: threadOf(m) }) : await sees.asOwner(m.to)))) toldTook.add(m.mid);
     const took = (m: Doc<'messages'>) => (toldTook.has(m.mid) ? { by: m.claimedBy!, at: m.claimedAt ?? m._creationTime } : null);
     messages.sort((x, y) => x._creationTime - y._creationTime);
     // Who did work, and in which conversation. A card says its person's agent didn't take the question: like `took`, that's
@@ -204,10 +211,10 @@ export const one = query({
     const share = Math.max(1, Math.floor(MAX_ROWS / lanes.length));
     const rows: Doc<'traceRuns'>[] = [];
     for (const { thread, by } of lanes) {
-      if (!(await seesRun({ by, thread }))) continue;
+      if (!(await sees.run({ by, thread }))) continue;
       const theirs = ctx.db.query('traceRuns');
       const got =
-        by === me.pid || me.role === 'owner'
+        by === me.pid || (await sees.asOwner(by))
           ? await theirs.withIndex('by_person', q => q.eq('trace', trace).eq('by', by).eq('thread', thread)).take(share + 1)
           : [
               ...(await theirs.withIndex('by_person', q => q.eq('trace', trace).eq('by', by).eq('thread', thread).lt('work', 'card')).take(share + 1)),
@@ -218,7 +225,7 @@ export const one = query({
     }
     const runs = joinParts(rows);
 
-    // Whose laptop each one is, and which of theirs in this trace (1, 2 ... in the order they came in). Its name was
+    // Whose laptop each one is, and which of theirs (1, 2 ... in the order they joined). Its name was
     // typed by its person: only they, and the team's owner and admins, see it (as in `telepathy devices`).
     const seen: [string, number][] = [
       ...messages.map(m => [m.fromDevice, m._creationTime] as [string, number]),
@@ -226,13 +233,13 @@ export const one = query({
       ...runs.map(r => [r.device, r.at] as [string, number]),
     ];
     const laptops: Record<string, { person: string; n: number; label?: string }> = {};
-    const count: Record<string, number> = {};
+    const joined = new Map<string, string[]>();
     for (const [did] of seen.sort((x, y) => x[1] - y[1])) {
       if (laptops[did]) continue;
       const d = await device(ctx, did);
       if (!d) continue;
-      count[d.pid] = (count[d.pid] ?? 0) + 1;
-      laptops[did] = { person: d.pid, n: count[d.pid], ...(d.pid === me.pid || isAdmin(me) ? { label: d.label } : {}) };
+      if (!joined.has(d.pid)) joined.set(d.pid, (await laptopsOf(ctx, d.pid)).map(x => x.did));
+      laptops[did] = { person: d.pid, n: joined.get(d.pid)!.indexOf(did) + 1, ...(d.pid === me.pid || isAdmin(me) ? { label: d.label } : {}) };
     }
     return {
       status: 'ok' as const,
@@ -275,6 +282,22 @@ export const one = query({
   },
 });
 
+/** Whose laptops worked in a trace, and in which conversations: each found by its own step through the index, however much
+ * any of them did. */
+async function* workIn(ctx: QueryCtx, trace: string) {
+  const next = (after?: { by: string; thread: string }) => {
+    const rows = ctx.db.query('traceRuns');
+    return after === undefined
+      ? rows.withIndex('by_person', q => q.eq('trace', trace)).first()
+      : rows.withIndex('by_person', q => q.eq('trace', trace).eq('by', after.by).gt('thread', after.thread)).first();
+  };
+  for (let at = await next(); at; ) {
+    const { by, thread } = at;
+    yield { by, thread };
+    at = (await next({ by, thread })) ?? (await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', trace).gt('by', by)).first());
+  }
+}
+
 /** Takes what my laptops recorded in a trace off the board; for the owner, what anyone's did. The messages stay. `more`: a
  * very long one, ask again for the rest. */
 export const forget = mutation({
@@ -283,13 +306,15 @@ export const forget = mutation({
     const { person: me } = await requireLaptop(ctx, a.pass);
     const found = await find(ctx, me, a.id);
     if (!found) throw refuse('not-found', 'No trace of yours with that id');
-    const seesRun = runReader(ctx, me);
-    const rows =
-      me.role === 'owner'
-        ? await only(await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', found.trace)).take(FORGET), async r => r.by === me.pid || (await seesRun(r)))
-        : await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', found.trace).eq('by', me.pid)).take(FORGET);
-    for (const r of rows) await ctx.db.delete('traceRuns', r._id);
-    const deleted = rows.length;
+    const sees = runReader(ctx, me);
+    let deleted = 0;
+    for await (const { by, thread } of workIn(ctx, found.trace)) {
+      if (by !== me.pid && !((await sees.asOwner(by)) && (await sees.run({ by, thread })))) continue;
+      const rows = await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', found.trace).eq('by', by).eq('thread', thread)).take(FORGET - deleted);
+      for (const r of rows) await ctx.db.delete('traceRuns', r._id);
+      deleted += rows.length;
+      if (deleted === FORGET) break;
+    }
     if (deleted) await log(ctx, me.pid, 'trace.forgotten', { trace: found.trace, deleted });
     return { ok: true, deleted, more: deleted === FORGET };
   },
@@ -298,7 +323,35 @@ export const forget = mutation({
 // ---------- The owner's day ----------
 
 const MAX_DAY = 26 * HOUR; // the day the clocks go back is 25 hours long
-const MAX_DAY_ROWS = 2000; // about 12 MB at the very most, inside what one query may read
+const MAX_DAY_ROWS = 1600; // a row is 8 KB at most, so 13 MB: inside what one query may read (16 MB)
+
+/**
+ * The newest records between two moments that the owner may see. Each person's are read apart, with an equal share first
+ * and what's left going to whoever has more, so one busy agent's, or someone's the owner doesn't see, never take the
+ * place of another's. `more`: someone they do see has older ones.
+ */
+async function dayRows(ctx: QueryCtx, me: Me, from: number, to: number) {
+  const sees = runReader(ctx, me);
+  const rows: Doc<'traceRuns'>[] = [];
+  let left: { by: string; before: number; next?: Doc<'traceRuns'> }[] = (await ctx.db.query('people').take(1000)).map(p => ({ by: p.pid, before: to }));
+  for (let round = 0; round < 2 && left.length; round++) {
+    const share = Math.max(1, Math.floor(MAX_DAY_ROWS / 2 / left.length));
+    const unfinished: typeof left = [];
+    for (const { by, before } of left) {
+      const got = await ctx.db
+        .query('traceRuns')
+        .withIndex('by_who', q => q.eq('by', by).gte('_creationTime', from).lt('_creationTime', before))
+        .order('desc')
+        .take(share + 1);
+      for (const r of got.slice(0, share)) if (await sees.run(r)) rows.push(r);
+      if (got.length > share) unfinished.push({ by, before: got[share - 1]._creationTime, next: got[share] });
+    }
+    left = unfinished;
+  }
+  let more = false;
+  for (const { next } of left) more ||= !!next && (await sees.run(next));
+  return { rows, more };
+}
 
 /**
  * What the team's laptops did between two moments, added up (digest.js), for the owner. A record counts on the day the
@@ -314,23 +367,17 @@ export const day = query({
     const me = c.person;
     if (me.role !== 'owner' || me.agentOf) return { status: 'forbidden' as const };
     if (!(a.from < a.to && a.to - a.from <= MAX_DAY)) return { status: 'bad-request' as const };
-    const rows = await ctx.db
-      .query('traceRuns')
-      .withIndex('by_creation_time', q => q.gte('_creationTime', a.from).lt('_creationTime', a.to))
-      .order('desc')
-      .take(MAX_DAY_ROWS + 1);
-    const mine = await only(rows.slice(0, MAX_DAY_ROWS), runReader(ctx, me));
+    const { rows, more } = await dayRows(ctx, me, a.from, a.to);
     // A run's id is its laptop's own to choose: two laptops' never count as one.
-    const sum = addUp(joinParts(mine.map(r => ({ ...r, run: `${r.device} ${r.run}` }))));
+    const sum = addUp(joinParts(rows.map(r => ({ ...r, run: `${r.device} ${r.run}` }))));
     const laptops: Record<string, { person: string; n: number; of: number }> = {};
-    const named = [...sum.failures, ...sum.slowest];
-    for (const pid of new Set(named.map(x => x.by))) {
-      const theirs = await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', pid)).take(100);
-      theirs.filter(d => d.kind === 'laptop').forEach((d, i, all) => {
-        if (named.some(x => x.device === d.did)) laptops[d.did] = { person: pid, n: i + 1, of: all.length };
-      });
+    const named = new Map([...sum.failures, ...sum.slowest].map(x => [x.device, x.by]));
+    for (const pid of new Set(named.values())) {
+      const all = await laptopsOf(ctx, pid);
+      const of = all.filter(d => d.status === 'active' || named.has(d.did)).length;
+      all.forEach((d, i) => named.has(d.did) && (laptops[d.did] = { person: pid, n: i + 1, of }));
     }
-    return { status: 'ok' as const, from: a.from, to: a.to, ...sum, laptops, more: rows.length > MAX_DAY_ROWS };
+    return { status: 'ok' as const, from: a.from, to: a.to, ...sum, laptops, more };
   },
 });
 

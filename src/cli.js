@@ -604,7 +604,7 @@ async function main() {
             },
             onReceipt: receipt,
             also: () => {
-              const quiet = c.followTraces(on => heardTeam(homeDir(), on));
+              const quiet = c.followTraces(on => on !== null && heardTeam(homeDir(), on));
               const stop = followCodeRed(c, state => {
                 // The switch as it is when this starts only when it's on; every change after that.
                 const news = codeRed === undefined ? state.on : state.changed_at !== codeRed;

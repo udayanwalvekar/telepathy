@@ -3,7 +3,7 @@
 // day before comes along so what's new stands out. Like every trace: who, which laptop, which step, how long, how it
 // ended, and never a word anyone wrote.
 import { addUp, anyWork, changes } from '../convex/digest.js';
-import { endWords, span, stepWords, whyWords } from '../convex/spans.js';
+import { endWords, span, stepWords } from '../convex/spans.js';
 import { cleanName } from '../plugin/hooks/core.js';
 
 export const CARD_FROM_HOUR = 8; // yesterday's card waits for the morning, so working late doesn't bring it at midnight
@@ -50,18 +50,19 @@ function sayer({ day, was }, { me = null, name }) {
     },
   };
 }
-const DIDNT = { answer: 'an answer', run: 'a task', other: 'other work' };
-
-/** One way work didn't finish: what went wrong, on whose laptop, and how often. `inside` a sentence it starts small,
- * except a name. */
-const failWords = (f, say, inside = false) => {
-  const whose = say.whose(f.by);
-  const laptop = say.laptop(f);
-  const why = whyWords(f.why, whose);
-  const words = f.why === 'no-login' ? why : f.why === 'helper-stopped' ? why.replace('that laptop', laptop) : `${why} on ${laptop}`;
-  const named = (f.why === 'no-login' && whose !== 'your') || /^(Claude|Telepathy)\b/.test(why);
-  return `${inside && !named ? lower(words) : words}${f.n > 1 ? `, ${times(f.n)}` : ''}`;
+const WORK = { answer: 'An answer', run: 'A task', other: 'Other work' };
+const FAILED = {
+  'no-login': (w, on) => `${w} couldn’t start on ${on}, which isn’t signed in to Claude`,
+  claude: (w, on) => `${w} got no reply from Claude on ${on}`,
+  timeout: (w, on) => `${w} ran out of time on ${on}`,
+  stopped: (w, on) => `${w} was stopped on ${on}`,
+  'helper-stopped': (w, on) => `${w} was cut off when Telepathy stopped on ${on}`,
+  locks: (w, on) => `${w} was stopped for safety on ${on}, because its limits weren’t all in place`,
+  other: (w, on) => `${w} went wrong on ${on}`,
 };
+/** One way work didn't finish, as a sentence: what kind of work, what went wrong, and always on whose laptop. */
+const failWords = (f, say) => (FAILED[f.why] ?? FAILED.other)(WORK[f.work] ?? WORK.other, say.laptop(f));
+const often = f => (f.n > 1 ? `, ${times(f.n)}` : '');
 const stepLine = (s, say) => `${stepWords(s, say.whose(s.by))}, on ${say.laptop(s)}`;
 const doneWords = d => list([...(d.answered ? [`${many(d.answered, 'question')} answered`] : []), ...(d.ran ? [`${many(d.ran, 'task')} done`] : []), ...(d.other ? [`${many(d.other, 'other piece', 'other pieces')} of work done`] : [])]);
 const timeWords = t => `A typical ${t.work === 'answer' ? 'answer' : 'task'} took ${span(t.ms)}, ${t.ms > t.was ? 'up' : 'down'} from ${span(t.was)}.`;
@@ -70,7 +71,7 @@ const timeWords = t => `A typical ${t.work === 'answer' ? 'answer' : 'task'} too
 export function dayFacts(r, name) {
   const say = sayer(r, { name });
   const c = changes(r.day, r.was);
-  const fail = f => ({ words: failWords({ ...f, n: 1 }, say), work: f.work, why: f.why, by: f.by, by_name: cleanName(name(f.by)), laptop: say.laptop(f), times: f.n, last_trace: f.trace });
+  const fail = f => ({ words: failWords(f, say), work: f.work, why: f.why, by: f.by, by_name: cleanName(name(f.by)), laptop: say.laptop(f), times: f.n, last_trace: f.trace });
   const { day } = r;
   return {
     day: r.date,
@@ -96,9 +97,12 @@ export function dayFacts(r, name) {
       didnt_finish: r.was.failed,
     },
     more: !!day.more,
+    not_here: NOT_HERE,
   };
 }
 
+/** What a day can't show: said wherever it says that nothing failed, or how much did. */
+export const NOT_HERE = 'Only what was recorded: not laptops with traces off, or failed answers on a laptop that asks its person before each one goes out.';
 const PLAIN = { dim: t => t, bold: t => t, amber: t => t };
 const dateWords = ms => new Date(ms).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -113,9 +117,9 @@ export function dayText(r, { name, me = null, ui = PLAIN } = {}) {
     return out.join('\n');
   }
   const done = doneWords(day);
-  out.push(`${done ? `${done}. ` : ''}${day.failed ? `${day.failed} didn’t finish.` : 'Nothing failed.'}${day.going ? ` ${day.going} still going${today ? '' : ' at midnight'}.` : ''}`);
+  out.push(`${done ? `${done}. ` : ''}${day.failed ? `${day.failed} didn’t finish.` : 'No failures recorded.'}${day.going ? ` ${day.going} still going${today ? '' : ' at midnight'}.` : ''}`);
   const part = (title, rows) => rows.length && out.push('', ui.bold(title), ...rows);
-  part('What didn’t finish', day.failures.flatMap(f => [ui.amber(`  ${DIDNT[f.work] ? `${cap(DIDNT[f.work])}: ` : ''}${failWords(f, say, true)}`), ui.dim(`    telepathy trace ${f.trace}`)]));
+  part('What didn’t finish', day.failures.flatMap(f => [ui.amber(`  ${failWords(f, say)}${often(f)}`), ui.dim(`    telepathy trace ${f.trace}`)]));
   part('Slowest steps', day.slowest.flatMap(s => [`  ${span(s.ms).padStart(9)}  ${stepLine(s, say)}`, ui.dim(`             telepathy trace ${s.trace}`)]));
   part('Steps that failed on the way', day.steps_failed.map(s => `  ${stepWords(s)}: ${endWords(s.end)}${s.n > 1 ? `, ${times(s.n)}` : ''}`));
   const c = changes(day, was);
@@ -125,33 +129,32 @@ export function dayText(r, { name, me = null, ui = PLAIN } = {}) {
     c === null
       ? [`  Nothing to compare with: no work ${by}.`]
       : [
-          `  ${doneWords(was) || 'Nothing done'} then, and ${was.failed ? `${was.failed} didn’t finish` : 'nothing failed'}.`,
-          ...c.new.map(f => ui.amber(`  New: ${failWords({ ...f, n: 1 }, say, true)}`)),
-          ...c.gone.map(f => `  Gone: ${failWords({ ...f, n: 1 }, say, true)}`),
+          `  ${doneWords(was) || 'Nothing done'} then, and ${was.failed ? `${was.failed} didn’t finish` : 'no failures recorded'}.`,
+          ...c.new.map(f => ui.amber(`  New: ${lower(failWords(f, say))}`)),
+          ...c.gone.map(f => `  Gone: ${lower(failWords(f, say))}`),
           ...c.times.map(t => `  ${timeWords(t)}`),
         ],
   );
-  if (day.more) out.push('', ui.dim('A very busy day: only its latest 2,000 records are counted.'));
+  if (day.more) out.push('', ui.dim('A very busy day: only each person’s latest records are counted.'));
+  out.push('', ui.dim(NOT_HERE));
   return out.join('\n');
 }
 const cap = s => s[0].toUpperCase() + s.slice(1);
 
-/** The owner's card about yesterday, a few short sentences: what didn't finish first, then what's slow. */
+/** The owner's card about yesterday, a few short sentences: what didn't finish first (what's new before what isn't), then
+ * what's slow. It says what the traces show, which isn't everything (NOT_HERE). */
 export function dayCard(r, { name, me = null }) {
   const say = sayer(r, { me, name });
   const { day, was } = r;
   const c = changes(day, was);
-  const did = list([
-    ...(day.answered ? [`answered ${many(day.answered, 'question')}`] : []),
-    ...(day.ran ? [`did ${many(day.ran, 'task')}`] : []),
-    ...(day.other ? [`did ${many(day.other, 'other piece', 'other pieces')} of work`] : []),
-  ]);
+  const isNew = f => !!c?.new.includes(f);
+  const failures = [...day.failures.filter(isNew), ...day.failures.filter(f => !isNew(f))];
+  const more = failures.length - 2;
   const slow = day.slowest[0];
-  const more = day.failures.length - 2;
   return [
-    did ? `Yesterday your team’s agents ${did}.` : `Yesterday your team’s agents finished nothing.`,
-    day.failed ? `${day.failed} didn’t finish.` : did ? 'Nothing failed.' : `${day.going} still going at midnight.`,
-    ...day.failures.slice(0, 2).map(f => (c?.new.includes(f) ? `New: ${failWords(f, say, true)}.` : `${failWords(f, say)}.`)),
+    `Yesterday’s traces show ${doneWords(day) || 'no finished work'}.`,
+    day.failed ? `${day.failed} didn’t finish.` : day.going ? `${day.going} still going at midnight.` : 'No failures recorded.',
+    ...failures.slice(0, 2).map(f => `${isNew(f) ? `New: ${lower(failWords(f, say))}` : failWords(f, say)}${often(f)}.`),
     ...(more > 0 ? [`And ${many(more, 'other problem')}.`] : []),
     ...(c?.times ?? []).filter(t => t.ms > t.was).map(timeWords),
     ...(slow ? [`Slowest step: ${lower(stepWords(slow, say.whose(slow.by)))}, ${span(slow.ms)}, on ${say.laptop(slow)}.`] : []),

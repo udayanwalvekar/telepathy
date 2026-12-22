@@ -196,8 +196,10 @@ export class LineHub {
     this.watcher = fs.watch(this.inbox.dir, () => this.showSoon());
     // Notes put off come back, a chat that closed without letting go stops holding its notes, and a chat whose
     // Claude Code ended is let go.
+    this.dropOldDay();
     this.tick = setInterval(() => {
       this.reap();
+      this.dropOldDay();
       this.showAll();
       if (this.lineEvent.state === 'live') void this.tracer.flush();
       void this.flushReceipts();
@@ -234,12 +236,12 @@ export class LineHub {
     } catch {}
   }
 
-  /** Whether the team keeps traces, now and whenever its owner changes it. Off: this laptop keeps none, and nobody is told
-   * that it does. */
+  /** Whether the team keeps traces, now and whenever its owner changes it (null: the board couldn't say, so what it said
+   * before holds). Off: this laptop keeps none, and nobody is told that it does. */
   heardTraces(on) {
     try {
-      heardTeam(this.home, on);
-      if (on) this.tellTraces();
+      if (on !== null) heardTeam(this.home, on);
+      if (on !== false) this.tellTraces();
       else if (traceState(this.home).told === null) this.dropCard(TOLD_CARD);
     } catch {}
     this.showAll();
@@ -250,27 +252,41 @@ export class LineHub {
     for (const ext of ['json', 'taken', 'later', 'done']) fs.rmSync(this.inbox.file(id, ext), { force: true });
   }
 
+  /** Yesterday's card says "yesterday", so it goes when that day is over. */
+  dropOldDay() {
+    const { date } = dayTimes('yesterday', this.now());
+    if (this.dayNow === date) return;
+    try {
+      for (const f of fs.readdirSync(this.inbox.dir)) if (f.startsWith(DAY_CARD) && f.endsWith('.json') && f !== `${DAY_CARD}${date}.json`) this.dropCard(f.slice(0, -5));
+      this.dayNow = date;
+    } catch {}
+  }
+
   /** Once a day, in the morning, the owner gets a card about yesterday's traces, on the first of their laptops with a chat
-   * open. A day with no work has none, and a new day's takes the place of one nobody dealt with. */
+   * open. A day with no work has none. */
   async tellDay() {
-    if (!this.isOwner || !this.backend.traceDay || this.lineEvent.state !== 'live' || !this.chats.size || this.closed) return;
+    if (this.isOwner === false || !this.backend.traceDay || this.lineEvent.state !== 'live' || !this.chats.size || this.closed) return;
     const now = this.now();
     if (new Date(now).getHours() < CARD_FROM_HOUR || this.askedDay > now - 15 * 60_000) return;
+    const { date } = dayTimes('yesterday', now);
+    if (this.dayTold === date || !traceState(this.home).team) return;
     this.askedDay = now;
     try {
-      const { date } = dayTimes('yesterday', now);
-      if (this.dayTold === date) return;
-      if (!traceState(this.home).team) return;
+      await this.loadNames(); // whoever joined since this started has a name too
+      if (!this.isOwner) return;
+      // The day is taken before it's added up: a helper that starts again only hears that it's taken.
+      if (this.dayMine !== date && !(await this.backend.takeTraceDay(date)).mine) return void (this.dayTold = date);
+      this.dayMine = date;
       const r = await readDay((from, to) => this.backend.traceDay(from, to), 'yesterday', now);
-      if (anyWork(r.day)) {
-        if (!(await this.backend.takeTraceDay(date)).mine) return void (this.dayTold = date);
-        for (const f of fs.readdirSync(this.inbox.dir)) if (f.startsWith(DAY_CARD) && f.endsWith('.json')) this.dropCard(f.slice(0, -5));
-        const text = dayCard(r, { name: id => this.names[id] ?? 'someone', me: this.backend.pid });
-        this.inbox.add({ id: `${DAY_CARD}${date}`, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace-day', text, reply_to: null, sent_at: now, verified: false });
-        this.showAll();
-      }
       this.dayTold = date;
-    } catch {} // the board away, or older than this: asked again later
+      if (!anyWork(r.day)) return;
+      const text = dayCard(r, { name: id => this.names[id] ?? 'someone', me: this.backend.pid });
+      this.inbox.add({ id: `${DAY_CARD}${date}`, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace-day', text, reply_to: null, sent_at: now, verified: false });
+      this.showAll();
+    } catch (e) {
+      // Asked again later: soon when the board was away, in a few hours when it's older than this.
+      if (e?.code === 'old-board') this.askedDay = now + 6 * 3600_000;
+    }
   }
 
   /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */

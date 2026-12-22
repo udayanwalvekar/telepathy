@@ -198,13 +198,10 @@ const STATUS = {
  * last said about the team's is in its folder). */
 export function traceSwitch(word, { home, out }) {
   if (word === 'off') setTrace(home, false);
-  if (word === 'on') {
-    setTrace(home, true);
-    markTold(home);
-  }
+  if (word === 'on') setTrace(home, true);
   const { on, team, told, recording } = traceState(home);
   const words = !on ? STATUS.off : !team ? STATUS.team : recording ? STATUS.on : STATUS.untold;
-  const turnedOn = team ? `Traces are on.\n${TRACE_NOTICE}` : `Traces are on for this laptop. ${STATUS.team}`;
+  const turnedOn = team ? `Traces are on.\n${TRACE_NOTICE}` : `This laptop will keep them again once they’re on for the team. ${STATUS.team}`;
   return out({ on, team_on: team, told: !!told, recording }, word === 'on' ? turnedOn : words);
 }
 export const isTraceSwitch = word => ['on', 'off', 'status'].includes(word);
@@ -214,7 +211,7 @@ const USAGE = 'Say which one: telepathy trace <message id or trace id>  (telepat
 const OWNERS_DAY = 'Only the team’s owner can see everyone’s day. For one question or task: telepathy trace <message id>';
 const TEAM = {
   on: 'Traces are on for the team. When someone’s agent works for a teammate, their laptop keeps each step, never any words, once they’ve been told. Off for everyone: telepathy trace team off',
-  off: 'Traces are off for the whole team. No laptop keeps steps any more. What was kept before goes when its messages do. On again: telepathy trace team on',
+  off: 'Traces are off for the whole team. The board keeps no new steps, and each laptop stops keeping them once it hears. What the board has already goes when its messages do. On again: telepathy trace team on',
 };
 
 /** What a terminal can show: colours that only repeat the words, and its width. */

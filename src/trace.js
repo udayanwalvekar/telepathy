@@ -95,7 +95,9 @@ const deleteWaiting = home => [outDir(home), turnDir(home)].forEach(dir => fs.rm
  * Someone who turns it on knows about it: they count as told. */
 export function setTrace(home, on, now = Date.now()) {
   const { told, team } = traceState(home);
-  writePrivate(stateFile(home), { ...(on ? { told: told ?? now } : { off: true, ...(told !== null ? { told } : {}) }), ...(team ? {} : { team: false }) });
+  // While the owner has them off for the team, there's nothing to be told yet: that comes when they're on again.
+  const knows = told ?? (on && team ? now : null);
+  writePrivate(stateFile(home), { ...(on ? {} : { off: true }), ...(knows !== null ? { told: knows } : {}), ...(team ? {} : { team: false }) });
   if (!on) deleteWaiting(home);
   return traceState(home);
 }
@@ -197,7 +199,6 @@ export class TraceRun {
   /** A step that ended goes in the current part, on disk too; a full part is sealed and the next begins. */
   keep(row) {
     if (this.finished) return;
-    if (!allowed(this.tracer.home)) return this.drop(); // turned off while it ran
     if (this.parts.at(-1).length >= STEPS_A_PART) {
       if (this.part + 1 >= MAX_PARTS) return void this.lost++;
       this.save({ sealed: true });
@@ -306,6 +307,7 @@ export class TraceRun {
 
   /** The current part as it stands, on disk. `ready` once it may go up. */
   save({ sealed = false, part = this.part } = {}) {
+    if (!allowed(this.tracer.home)) return this.drop(); // turned off while it ran
     const last = part === this.part && !sealed;
     writePrivate(this.file(part), {
       mid: this.mid,

@@ -148,10 +148,12 @@ one, only when the person asks. `forget` deletes what this person's laptops reco
 owner); the messages stay.
 
 `telepathy trace today` is the owner's: the whole team's day added up, next to yesterday by the same time. (`yesterday`
-is that whole day next to the one before; the owner also gets it as a card in the morning.) Say what didn't finish first:
-`failures` has each way it went wrong once, with whose laptop, how many times and the `last_trace` to look at. Then
-`slowest_steps`, and what's new or gone in `since_the_day_before` (`null`: no work then to compare with). With
-`recording: false`, traces are off for the whole team.
+is that whole day next to the one before; the owner also gets it as a card in the morning, if there was any work.) Say
+what didn't finish first: `failures` has each way it went wrong once, with whose laptop, how many times and the
+`last_trace` to look at. Then
+`slowest_steps`, and what's new or gone in `since_the_day_before` (`null`: no work then to compare with). It has only what
+was recorded (`not_here` says what isn't), so with no failures say "no failures recorded", not that nothing went wrong.
+With `recording: false`, traces are off for the whole team.
 
 ## Inviting
 

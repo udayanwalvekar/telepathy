@@ -29,6 +29,7 @@
 //   traceDay(from, to)           what the team's laptops did between two times, added up, for the owner
 //   takeTraceDay(day)            { mine }: whether this laptop is the one to show the owner that day's card
 //                                connect's onTraces(on) hears whether the team keeps traces, now and at every change
+//                                (null: the board couldn't say)
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';

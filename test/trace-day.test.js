@@ -2,7 +2,8 @@
 //   - a day is added up from structure only: what didn't finish, the slowest steps, what failed on the way, and what's new
 //     since the day before, by what went wrong and where rather than by how many
 //   - only the owner gets it; the names people typed for their laptops never appear
-//   - one card a day, in the morning, on the first of the owner's laptops with a chat open; none for a day without work
+//   - one card a day, in the morning, on the first of the owner's laptops with a chat open; none for a day without work,
+//     and gone when the day it calls yesterday is over
 //   - off for the team: the board keeps nothing from any laptop, laptops keep nothing, and nobody is told that they do
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,11 +15,12 @@ import path from 'node:path';
 import { anyApi } from 'convex/server';
 import { addUp, changes } from '../convex/digest.js';
 import { layout, namer } from '../board/trace.js';
+import { Client } from '../src/client.js';
 import { LineHub } from '../src/line.js';
 import { TRACE_NOTICE, Tracer, heardTeam, markTold, setTrace, traceState } from '../src/trace.js';
 import { askTeam, traceNotice } from '../src/trace-cli.js';
 import { dayCard, dayFacts, dayText, dayTimes, readDay } from '../src/trace-day.js';
-import { admin, freshTeam, waitFor } from './convex-helpers.js';
+import { admin, freshTeam, tmpHome, waitFor } from './convex-helpers.js';
 import { ROOT } from './sandbox.js';
 
 const hex = n => randomBytes(n).toString('hex');
@@ -60,12 +62,29 @@ describe('a day added up', () => {
     assert.equal(changes(addUp(slow(1)), addUp([])), null, 'no work the day before: nothing to compare with');
   });
 
-  it('today is held against yesterday by the same time, yesterday against the whole day before, across a clock change too', () => {
+  it('today is held against yesterday by the same time, yesterday against the whole day before', () => {
     const t = dayTimes('today', T);
     assert.deepEqual([t.date, t.from, t.to], ['2026-12-22', new Date(2026, 11, 22).getTime(), T]);
     assert.deepEqual(t.before, { from: new Date(2026, 11, 21).getTime(), to: new Date(2026, 11, 21, 10, 30).getTime() });
     const y = dayTimes('yesterday', T);
     assert.deepEqual([y.date, y.from, y.to, y.before.to], ['2026-12-21', new Date(2026, 11, 21).getTime(), new Date(2026, 11, 22).getTime(), y.from]);
+  });
+
+  it('a day is the one on the owner’s clock, also when the clocks change: 23 or 25 hours, midnight to midnight', () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York'; // forward on 8 March 2026, back on 1 November
+    try {
+      const day = (word, ...at) => {
+        const t = dayTimes(word, new Date(...at).getTime());
+        return [t.date, (t.to - t.from) / 3600_000, (t.before.to - t.before.from) / 3600_000, new Date(t.from).getHours()];
+      };
+      assert.deepEqual(day('yesterday', 2026, 10, 2, 9), ['2026-11-01', 25, 24, 0]);
+      assert.deepEqual(day('yesterday', 2026, 2, 9, 9), ['2026-03-08', 23, 24, 0]);
+      assert.deepEqual(day('today', 2026, 10, 2, 9), ['2026-11-02', 9, 10, 0], 'and yesterday by nine o’clock, not by nine hours');
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it('in words: what didn’t finish and where, what’s new, the slowest steps; names, never what someone called a laptop', () => {
@@ -74,41 +93,56 @@ describe('a day added up', () => {
     const words = dayText(r, { name, me: 'p_u' });
     for (const s of [
       /^Today, Tuesday,? 22 December\n1 question answered\. 4 didn’t finish\.\n/,
-      /An answer: Riya’s answerer isn’t signed in to Claude, twice\n {4}telepathy trace c{32}/,
-      /An answer: it ran out of time on Kabir’s laptop 2\n/,
-      /An answer: Claude didn’t answer on your laptop\n/,
+      /An answer couldn’t start on Riya’s laptop, which isn’t signed in to Claude, twice\n {4}telepathy trace c{32}/,
+      /An answer ran out of time on Kabir’s laptop 2\n/,
+      /An answer got no reply from Claude on your laptop\n/,
       /4\.0 s {2}Thought, on Riya’s laptop\n/,
       /Compared with yesterday by this time\n {2}1 question answered then, and 2 didn’t finish\./,
-      /New: Riya’s answerer isn’t signed in to Claude/,
-      /Gone: it was stopped before it finished on Kabir’s laptop 1/,
+      /New: an answer couldn’t start on Riya’s laptop/,
+      /Gone: an answer was stopped on Kabir’s laptop 1/,
     ]) assert.match(words, s);
-    assert.doesNotMatch(words, /New: it ran out of time/);
+    assert.doesNotMatch(words, /New: an answer ran out of time/);
+    assert.match(words, /Only what was recorded: not laptops with traces off/);
     const f = dayFacts(r, name);
     assert.deepEqual([f.day, f.answered, f.didnt_finish, f.failures[0].times, f.failures[0].laptop, f.failures[0].last_trace, f.since_the_day_before.didnt_finish], ['2026-12-22', 1, 4, 2, 'Riya’s laptop', 'c'.repeat(32), 2]);
     assert.match(dayText(read('today', []), { name }), /Nobody’s agent did any work yet today/);
-    assert.match(dayText(read('yesterday', [run()]), { name }), /1 question answered\. Nothing failed\.[^]*Nothing to compare with/);
+    assert.match(dayText(read('yesterday', [run()]), { name }), /1 question answered\. No failures recorded\.[^]*Nothing to compare with/);
   });
 
-  it('the card: what didn’t finish first, new things named, no more than a few sentences; a good day is short', () => {
-    const r = read('yesterday', [run(), run(), run({ end: 'error', why: 'no-login', device: 'd_r', by: 'p_r' }), run({ end: 'timeout', device: 'd_k2' }), run({ end: 'timeout', device: 'd_k2' }), run({ end: 'error', why: 'claude' })], [run({ end: 'timeout', device: 'd_k2' })]);
+  it('two failures are never the same sentence: the laptop and the kind of work are always in it', () => {
+    const say = (day, was) => dayText(read('today', day, was), { name }).split('\n').filter(l => /^ {2}(New|Gone): /.test(l));
+    const signedOut = device => run({ end: 'error', why: 'no-login', device });
+    const both = say([run(), signedOut('d_k'), signedOut('d_k2')], [run()]);
+    assert.equal(new Set(both).size, 2, both.join());
+    const other = say([run(), signedOut('d_k'), run({ work: 'run', end: 'timeout' })], [run(), signedOut('d_k2'), run({ end: 'timeout' })]);
+    assert.equal(new Set(other.map(l => l.replace(/^ {2}(New|Gone): /, ''))).size, 4, other.join());
+    const every = ['no-login', 'claude', 'timeout', 'stopped', 'helper-stopped', 'locks', 'other'].flatMap(why => ['answer', 'run', 'other'].flatMap(work => ['d_k', 'd_k2', 'd_r'].map(device => run({ end: 'error', why, work, device, by: LAPTOPS[device].person }))));
+    const words = every.map(x => dayFacts(read('today', [x]), name).failures[0].words);
+    assert.equal(new Set(words).size, every.length);
+  });
+
+  it('the card: what’s new comes before what isn’t, no more than a few sentences; a good day is short, and claims no more than was recorded', () => {
+    const slow = { end: 'timeout', device: 'd_k2' };
+    const r = read('yesterday', [run(), run(), run(slow), run(slow), run(slow), run({ end: 'error', why: 'locks' }), run({ end: 'error', why: 'locks' }), run({ end: 'error', why: 'claude' })], [run(slow), run({ end: 'error', why: 'locks' })]);
     assert.equal(
       dayCard(r, { name, me: 'p_u' }),
-      'Yesterday your team’s agents answered 2 questions. 4 didn’t finish. It ran out of time on Kabir’s laptop 2, twice. New: Claude didn’t answer on Kabir’s laptop 1. And 1 other problem. Slowest step: thought, 4.0 s, on Kabir’s laptop 1. To see it all, ask your Claude, or run: telepathy trace yesterday',
+      'Yesterday’s traces show 2 questions answered. 6 didn’t finish. New: an answer got no reply from Claude on Kabir’s laptop 1. An answer ran out of time on Kabir’s laptop 2, 3 times. And 1 other problem. Slowest step: thought, 4.0 s, on Kabir’s laptop 1. To see it all, ask your Claude, or run: telepathy trace yesterday',
     );
-    assert.equal(dayCard(read('yesterday', [run()]), { name }), 'Yesterday your team’s agents answered 1 question. Nothing failed. Slowest step: thought, 4.0 s, on Kabir’s laptop 1. To see it all, ask your Claude, or run: telepathy trace yesterday');
+    assert.equal(dayCard(read('yesterday', [run()]), { name }), 'Yesterday’s traces show 1 question answered. No failures recorded. Slowest step: thought, 4.0 s, on Kabir’s laptop 1. To see it all, ask your Claude, or run: telepathy trace yesterday');
     const stopped = read('yesterday', [run({ end: 'stopped', why: 'helper-stopped' })]);
-    assert.match(dayCard(stopped, { name }), /^Yesterday your team’s agents finished nothing\. 1 didn’t finish\. Telepathy stopped on Kabir’s laptop 1 before it finished\. Slowest/);
+    assert.match(dayCard(stopped, { name }), /^Yesterday’s traces show no finished work\. 1 didn’t finish\. An answer was cut off when Telepathy stopped on Kabir’s laptop 1\. Slowest/);
   });
 });
 
 /** A board made up for the helper: what it adds up per day, which laptop took the day, and the team's switch. */
 function madeUpBoard({ day = [run({ end: 'timeout' })], role = 'owner' } = {}) {
-  const b = { asked: [], taken: new Set(), records: [], day };
+  const b = { asked: [], taken: new Set(), records: [], seen: [], people: [], day };
   b.backend = {
     joined: true,
     me: 'Udayan',
     pid: 'p_u',
-    people: async () => ({ people: [{ id: 'p_u', name: 'Udayan', role }, { id: 'p_k', name: 'Kabir', role: 'member' }], devices: [] }),
+    people: async () => ({ people: [{ id: 'p_u', name: 'Udayan', role }, ...b.people], devices: [] }),
+    seen: async id => void b.seen.push(id),
     recordTrace: async (mid, r) => (b.records.push(r), { ok: true }),
     traceDay: async (from, to) => (b.asked.push([from, to]), { status: 'ok', ...addUp(b.day), laptops: {}, more: false }),
     takeTraceDay: async d => ({ mine: !b.taken.has(d) && !!b.taken.add(d) }),
@@ -136,32 +170,76 @@ describe('the owner’s card', () => {
     const h = hub(b, told(), () => now);
     const c = chat(h);
     await settle();
-    assert.deepEqual([b.asked.length, c.notes()], [0, []], 'not before the morning');
+    assert.deepEqual([b.asked.length, b.taken.size, c.notes()], [0, 0, []], 'not before the morning');
+    b.people = [{ id: 'p_k', name: 'Kabir', role: 'member' }]; // on the team since this helper started
     now = new Date(2026, 11, 22, 8, 1).getTime();
     await waitFor(() => c.notes().length === 1);
     const card = c.notes()[0];
     assert.deepEqual([card.id, card.board_line, card.verified], ['t_day_2026-12-21', 'trace-day', false]);
-    assert.match(card.text, /^Yesterday your team’s agents finished nothing\. 1 didn’t finish\. It ran out of time on Kabir’s laptop\./);
+    assert.match(card.text, /^Yesterday’s traces show no finished work\. 1 didn’t finish\. An answer ran out of time on Kabir’s laptop\./);
     assert.deepEqual(b.asked[0], [new Date(2026, 11, 21).getTime(), new Date(2026, 11, 22).getTime()]);
 
-    // Another of the owner's laptops, later: the day is taken.
+    // Another of the owner's laptops, later: the day is taken, so it doesn't even ask what was in it.
     const other = hub(b, told(), () => now + 3600_000);
     const c2 = chat(other);
-    await waitFor(() => b.asked.length === 4);
     await settle();
-    assert.deepEqual(c2.notes(), []);
+    assert.deepEqual([c2.notes(), b.asked.length], [[], 2]);
     await other.close();
 
-    b.backend.seen = async id => assert.fail(`the board was told about ${id}`);
     for (const op of ['take', 'done']) await c.onLine(JSON.stringify({ req: 1, op, id: card.id, how: 'read' }));
     await settle();
-    assert.deepEqual(c.notes(), []);
-    // The next day's comes by itself, and one left lying makes way for it.
+    assert.deepEqual([c.notes(), b.seen], [[], []]);
     now = new Date(2026, 11, 23, 9, 0).getTime();
     await waitFor(() => c.notes()[0]?.id === 't_day_2026-12-22');
+    await h.close();
+  });
+
+  it('a card nobody dealt with goes at midnight, and a day without work doesn’t keep it up', async () => {
+    const b = madeUpBoard();
+    let now = new Date(2026, 11, 22, 9, 0).getTime();
+    const home = told();
+    let h = hub(b, home, () => now);
+    let c = chat(h);
+    await waitFor(() => c.notes().length === 1);
+    b.day = [];
+    now = new Date(2026, 11, 23, 0, 1).getTime();
+    await waitFor(() => !c.notes().length);
+    // And with the laptop shut at midnight.
+    b.day = [run()];
     now = new Date(2026, 11, 24, 9, 0).getTime();
-    await waitFor(() => c.notes()[0]?.id === 't_day_2026-12-23');
-    assert.equal(c.notes().length, 1);
+    await waitFor(() => c.notes().length === 1);
+    await h.close();
+    b.day = [];
+    now = new Date(2026, 11, 26, 9, 0).getTime();
+    h = hub(b, home, () => now);
+    c = chat(h);
+    assert.deepEqual(c.notes(), []);
+    await h.close();
+  });
+
+  it('a board that’s away is asked again a while later, one from before this only after hours; a day once taken is still told', async () => {
+    const b = madeUpBoard();
+    let now = new Date(2026, 11, 22, 9, 0).getTime();
+    const { traceDay } = b.backend;
+    let tries = 0;
+    const fail = code => (b.backend.traceDay = async () => (tries++, Promise.reject(Object.assign(new Error(code), { code }))));
+    fail('offline');
+    const h = hub(b, told(), () => now);
+    const c = chat(h);
+    await waitFor(() => tries > 0);
+    await settle();
+    const first = tries; // yesterday and the day before are asked for together
+    fail('old-board');
+    now += 16 * 60_000;
+    await waitFor(() => tries > first);
+    await settle();
+    const second = tries;
+    now += 60 * 60_000;
+    await settle();
+    assert.deepEqual([tries, c.notes()], [second, []]);
+    b.backend.traceDay = traceDay;
+    now += 6 * 3600_000;
+    await waitFor(() => c.notes().length === 1);
     await h.close();
   });
 
@@ -172,13 +250,13 @@ describe('the owner’s card', () => {
     await settle();
     assert.equal(alone.asked.length, 0);
     await h.close();
-    for (const [b, setUp] of [[madeUpBoard({ role: 'admin' })], [madeUpBoard({ day: [] })], [madeUpBoard(), h => h.heardTraces(false)]]) {
+    for (const [b, off] of [[madeUpBoard({ role: 'admin' })], [madeUpBoard({ day: [] })], [madeUpBoard(), true]]) {
       const home = told();
-      if (setUp) heardTeam(home, false);
+      if (off) heardTeam(home, false);
       const h = hub(b, home, now);
       const c = chat(h);
       await settle();
-      assert.deepEqual([c.notes(), b.taken.size], [[], 0]);
+      assert.deepEqual(c.notes(), []);
       await h.close();
     }
   });
@@ -195,10 +273,13 @@ describe('off for the whole team, on a laptop', () => {
     assert.equal(fs.readdirSync(path.join(home, 'traces')).length, 1);
     heardTeam(home, false);
     assert.equal(fs.existsSync(path.join(home, 'traces')), false);
+    const files = () => (fs.existsSync(path.join(home, 'traces')) ? fs.readdirSync(path.join(home, 'traces')) : []);
+    held.follow({ type: 'result', usage: {} });
+    assert.deepEqual(files(), [], 'what Claude says after the switch brings nothing back');
     held.step('think').end();
     held.finish('ok');
     tracer.start({ mid, work: 'run' }).finish('ok');
-    assert.equal(fs.existsSync(path.join(home, 'traces')) && fs.readdirSync(path.join(home, 'traces')).length > 0, false);
+    assert.deepEqual(files(), []);
     assert.deepEqual(b.records, []);
     assert.deepEqual(traceState(home), { on: true, team: false, told: traceState(home).told, recording: false });
     setTrace(home, false);
@@ -206,6 +287,12 @@ describe('off for the whole team, on a laptop', () => {
     assert.deepEqual([traceState(home).on, traceState(home).team, traceState(home).recording], [false, true, false], 'theirs is still off');
     setTrace(home, true);
     assert.equal(traceState(home).recording, true);
+    // Someone who turns theirs on while the team's are off hasn't been told anything yet.
+    const later = tmp();
+    heardTeam(later, false);
+    setTrace(later, true);
+    heardTeam(later, true);
+    assert.deepEqual([traceState(later).told, traceNotice(later)], [null, TRACE_NOTICE]);
   });
 
   it('nobody is told that traces are kept while they aren’t; turned on later, they are, before anything is', async () => {
@@ -219,6 +306,9 @@ describe('off for the whole team, on a laptop', () => {
     assert.equal(traceNotice(home), null, 'nor in a terminal');
     await settle();
     assert.deepEqual(c.notes(), []);
+    b.team(null); // a board that couldn't say, just now: what it said before holds
+    await settle();
+    assert.deepEqual([c.notes(), traceState(home).team], [[], false]);
     b.team(true);
     await waitFor(() => c.notes().length === 1);
     assert.equal(c.notes()[0].text, TRACE_NOTICE);
@@ -276,13 +366,21 @@ describe('on a real board', () => {
     const later = await owner.traceDay(middle, Date.now() + 1000);
     assert.deepEqual([later.answered, later.other, later.failed], [0, 1, 0]);
     assert.doesNotMatch(JSON.stringify(all), /SECRET|laptop’s|Riya|Kabir/);
+    // Riya's second laptop goes by the same number in the day and in the trace the day points to.
+    const second = new Client(tmpHome());
+    await second.join(team.url, await riya.invite({ kind: 'laptop' }), { label: 'Riya’s Mac mini' });
+    const q2 = await kabir.send(riya.identity.pid, 'again?', { kind: 'question' });
+    await record(second, q2.id, { end: 'timeout' });
+    const of = (await owner.traceDay(start, Date.now() + 1000)).laptops[second.identity.did];
+    assert.deepEqual([of, (await kabir.trace(q2.id)).laptops[second.identity.did].n], [{ person: riya.identity.pid, n: 2, of: 2 }, 2]);
+    await second.close();
     for (const c of [kabir, riya, alfred]) await assert.rejects(c.traceDay(start, Date.now()), e => e.code === 'forbidden');
     await assert.rejects(owner.traceDay(start, start + 27 * 3600_000), e => e.code === 'bad-request', 'a day at a time');
-    assert.equal((await readDay((from, to) => owner.traceDay(from, to), 'today')).day.failed, 1);
+    assert.equal((await readDay((from, to) => owner.traceDay(from, to), 'today')).day.failed, 2);
 
     const day = await cli(owner.dir, ['trace', 'today', '--json']);
-    assert.deepEqual([day.code, day.json?.failures[0].laptop, day.json?.recording], [0, 'Riya’s laptop', true], day.stdout + day.stderr);
-    assert.match((await cli(owner.dir, ['trace', 'today'])).stdout, /Riya’s answerer isn’t signed in to Claude/);
+    assert.deepEqual([day.code, day.json?.failures.map(f => f.laptop).sort(), day.json?.recording], [0, ['Riya’s laptop 1', 'Riya’s laptop 2'], true], day.stdout + day.stderr);
+    assert.match((await cli(owner.dir, ['trace', 'today'])).stdout, /An answer couldn’t start on Riya’s laptop 1, which isn’t signed in to Claude/);
     const no = await cli(kabir.dir, ['trace', 'today']);
     assert.deepEqual([no.code, /Only the team’s owner/.test(no.stderr)], [1, true], no.stdout + no.stderr);
   });

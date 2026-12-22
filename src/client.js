@@ -983,11 +983,12 @@ export class Client {
   setTraceTeam(on) {
     return this.callTraces('mutation', api.traces.setTeam, { on });
   }
-  /** Hears the team's switch now and whenever it changes: onState(on). A board that doesn't have one: onState(true). */
+  /** Hears the team's switch now and whenever it changes: onState(on). A board that couldn't say (older ones have none):
+   * onState(null), which changes nothing this laptop heard before. */
   followTraces(onState) {
     let open = true;
     const say = on => open && onState(on);
-    const stop = this.convex.onUpdate(api.traces.team, { pass: this.pass }, r => r?.status === 'ok' && say(r.on !== false), () => say(true));
+    const stop = this.convex.onUpdate(api.traces.team, { pass: this.pass }, r => r?.status === 'ok' && say(r.on !== false), () => say(null));
     return () => {
       open = false;
       stop();
