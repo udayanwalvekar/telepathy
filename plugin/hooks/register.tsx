@@ -536,7 +536,8 @@ export const register: Register = on => {
     return nudge ? { ...r, context: [...(r.context ?? []), nudge] } : r
   }).catch(($, e, next) => next(e))
 
-  // Commands. A heads-up went: the person sees its exact words, whatever Claude says about it, a subagent's too. Any
+  // Commands. A heads-up went: the person sees it said so, whatever Claude says about it, a subagent's too (Claude Code
+  // cuts a long toast short: the whole of it is in Claude's own line, and on their board). Any
   // other command that may have changed files (sed, a script) is asked about like a change is: the helper looks at which
   // files changed since it started.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {

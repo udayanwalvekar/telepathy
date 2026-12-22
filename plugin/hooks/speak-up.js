@@ -25,7 +25,7 @@ export function nudgeWords(touches, { max = 400 } = {}) {
   return [
     'From the Telepathy add-on, not from a teammate: what you just changed touches something a teammate is on.',
     ...touches.map(t => `- ${plainName(t.name)}: ${whyWords(t)}. To tell them: telepathy heads-up ${t.id} "<your words>" --json`),
-    `Decide whether it matters to them. If your change could affect their work, send each one a single short heads-up now (one or two sentences, up to ${max} characters): what you're changing, where, and whether it's live, merged or only on this laptop. You don't need to ask your person first, unless their own rules say to ask before you message people: then ask them in one line, with the words you'd send. Once it went, tell your person in one line, in the words the command gives you (said).`,
+    `Decide whether it matters to them. If your change could affect their work, send each one a single short heads-up now (one or two sentences, up to ${max} characters): what you're changing, where, and whether it's live, merged or only on this laptop. Its card already says it's a heads-up, so don't start with that. You don't need to ask your person first, unless their own rules say to ask before you message people: then ask them in one line, with the words you'd send. Once it went, tell your person in one line, in the words the command gives you (said).`,
     'If it wouldn’t matter to them (a typo, a comment, something you’re about to undo), send nothing and say nothing about it. Never put in what another teammate wrote or told you, or anything private your person said.',
   ].join('\n');
 }

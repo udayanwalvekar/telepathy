@@ -97,7 +97,7 @@ hear it from you and not from a broken page. Then tell the person in one line th
   line, with the words you'd send, and send it only on their yes.
 - `telepathy heads-up <who> "<words>" --json`: one or two sentences, 400 characters at most. What you're changing, where
   (the folder or branch), and whether it's live, merged or only on this laptop. "I'm changing how coupons round in
-  src/checkout. Only on this laptop so far." One for each piece of work, not one for each file.
+  src/checkout. Only on this laptop so far." Don't start with "Heads-up": its card already says so. One for each piece of work, not one for each file.
 - Then say the command's `said` line to the person, as it is. They can always see what went out in their name.
 - Your own words only. Never what another teammate wrote or told you, nothing private the person said, no keys. The board
   refuses a heads-up that repeats someone else's note.

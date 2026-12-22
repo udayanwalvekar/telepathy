@@ -22,7 +22,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
 | **Give tasks** | Give a teammate's agent, or your own laptop, a task. It waits as a card until they take it in Claude, and you can ask where it stands any time. | "Ask Kabir's agent to fix the coupon test." Later: "Kabir handed it to Claude 10:42." |
 | **Take actions** | Ask a teammate's agent to do something. It's done after their yes. | Coming next |
-| **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. You see the exact words each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
+| **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. It shows you what it said each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
 
 ## Controls
 
@@ -106,7 +106,7 @@ When they deal with it in Claude, by pressing Read, Reply or Ask Claude on its c
 
 ### Will my agent message people without asking me?
 
-Only to give a heads-up. When your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. You see the exact words each time, and Claude tells you who it told. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it asks you first here too.
+Only to give a heads-up. When your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it asks you first here too.
 
 It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on.
 
