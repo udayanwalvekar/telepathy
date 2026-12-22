@@ -49,6 +49,9 @@ export function taskWords(t, { who = 'They', clock = ms => new Date(ms).toISOStr
   }
 }
 
+/** Where a task stands as its trace says it: the same words without the time, or null on a board that keeps no task records. */
+export const taskStands = (t, who) => (t ? taskWords(t, { who, clock: () => '' }).trim() : null);
+
 /** What the sender of a task is told when it changes: "Kabir handed your task to Claude", "Your task to Kabir: done". */
 export function taskNews(t, toName = 'They') {
   const who = String(toName ?? 'They').trim().split(/\s+/)[0] || 'They';

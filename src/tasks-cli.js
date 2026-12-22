@@ -1,13 +1,14 @@
 // `telepathy tasks ...` and `telepathy task ...`: what happened to a task, taking one, saying how it ended, calling one
 // off, and who may give you tasks. Every answer in JSON with --json. Teammates' words never show here: a task's own text
 // is read with `telepathy read <who> --text`.
+import { localTime } from '../plugin/hooks/core.js';
 import { takeRefusal, taskWords } from '../plugin/hooks/tasks.js';
 import { chatAbove } from './grants.js';
 import { hiddenError } from './client.js';
 import { traceOf } from './crypto.js';
 import { cancelTask, chatName, listTasks, sendTaking, setTasksFrom, takeOrTakeOver } from './tasks.js';
 
-const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const when = localTime;
 /** A board without task records (set up before tasks): what to say, and how to tell. */
 export const NO_TASKS =
   'Your team’s board doesn’t keep tasks yet, so it can’t say where one stands or who has it. Its owner updates it with: telepathy setup';

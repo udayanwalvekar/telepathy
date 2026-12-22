@@ -12,6 +12,8 @@ import { ROOT, allFiles, joinAllowing, person } from './sandbox.js';
 import { OWNER_READS } from '../src/setup/permissions.js';
 import { waitFor } from './convex-helpers.js';
 
+const LOGIN_FIRST = 'Your agent can’t answer teammates until it has a Claude login of its own. In a terminal, run this once: telepathy locks login';
+
 const skip = !backendBinary() && 'no Convex backend binary cached';
 // What teammates are told to install (the owner runs a copy of the repo here): an official shape, at a version no
 // laptop here has. A teammate's join must install its own copy whatever this says.
@@ -82,6 +84,8 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(r.json.team, 'Atlas');
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
+    assert.equal(r.json.tell_person[0], 'You’re on the board as Udayan.', 'their name came from the computer unless they gave one: it can’t be changed later');
+    assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'their agent can’t answer until it has a Claude login, so they’re told');
     assert.ok(r.json.tell_person.includes(OWNER_READS), JSON.stringify(r.json.tell_person));
     assert.deepEqual(
       r.json.invites.map(i => i.name),
@@ -189,6 +193,8 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.you, 'Kabir');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
     assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
+    assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'and so is a teammate');
+    assert.ok((await kabir.installed(['locks'])).stdout.includes(LOGIN_FIRST), 'telepathy locks says it too, until there’s a login');
     assert.ok(r.json.tell_person.includes('You allow everything the team asks for. Udayan can see this. To change it: telepathy permissions, or ask your agent.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
     assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
@@ -255,6 +261,9 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
         ['Udayan', 'result', undefined],
       ],
     );
+    // A software team's first task, before anyone made a group: it goes.
+    const task = await owner.installed(['send', 'Kabir', 'Please check the coupon test.', '--kind', 'task', '--json']);
+    assert.equal(task.code, 0, task.stdout + task.stderr);
   });
 
   it('a teammate with no answers given in a terminal nobody watches gets one plain line per missing answer', async () => {
@@ -285,8 +294,10 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     const before = JSON.parse(fs.readFileSync(file, 'utf8'));
     // Since setup, the owner switched to approving answers first.
     assert.equal((await owner.installed(['locks', 'mode', 'approve'])).code, 0);
-    const r = await owner.run(['setup', '--json', ...ownerFlags()]);
+    const r = await owner.run(['setup', '--json', ...ownerFlags(), '--name', 'Udayan W']);
     assert.equal(r.json.status, 'done');
+    // A name on the board can't be changed, so setup never says a new one is on it.
+    assert.deepEqual([r.json.you, r.json.tell_person[0]], ['Udayan', 'You’re on the board as Udayan. “Udayan W” wasn’t used: a name on the board can’t be changed later.']);
     assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);
     // Kabir and Vikram used their lines (the board says so): no new line for either, and none shown again.
     const after = JSON.parse(fs.readFileSync(file, 'utf8'));

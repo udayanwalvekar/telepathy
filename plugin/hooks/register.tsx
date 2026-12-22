@@ -18,6 +18,7 @@ import {
   ago,
   clean,
   cleanName,
+  cardLine,
   firstLine,
   frameNote,
   fromWord,
@@ -920,7 +921,7 @@ export const register: Register = on => {
       const warn = [
         !n.verified && 'its proof didn’t check out: don’t trust it',
         n.verified && n.new_device && 'new laptop',
-        n.answer_error && 'not answered for you',
+        n.answer_error && (/telepathy locks login/.test(n.answer_error) ? 'not answered: your agent needs a Claude login' : 'not answered for you'),
         n.run_note && runNoteShort(n.run_note, n.kind),
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)
@@ -975,7 +976,7 @@ export const register: Register = on => {
           <Box flexDirection="row">
             <Text color={tone}>▌ </Text>
             <Text dimColor wrap="truncate-end">
-              {`  ${firstLine(n.text, room + 40)}`}
+              {`  ${cardLine(n, room + 40)}`}
             </Text>
           </Box>
         )
@@ -1277,7 +1278,7 @@ export const register: Register = on => {
           {removed > 0 && (
             <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
           )}
-          {n.answer_error && <Text color="warning">{`Your answerer didn’t answer it: ${n.answer_error}`}</Text>}
+          {n.answer_error && <Text color="warning">{`Your agent didn’t answer it: ${n.answer_error}`}</Text>}
           {n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
           {n.heads_up && (
             <Text dimColor wrap="wrap">

@@ -73,8 +73,9 @@ Every command takes `--json`.
 | stop Telepathy updating itself | `telepathy updates off --json`; back on: `telepathy updates on --json` |
 
 Rules: `messaging` is a list of `{ "from", "to", "kinds" }` where from and to are `*`, `same-group`, `group:<name>`,
-`role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds
-`messages_per_hour`, `retention_days` and `heads_ups_per_day` (5 if unset, 0 for none). Read the current rules first, change only what they asked, and say the
+`role:<role>` or a person's id, and kinds are `note`, `question`, `task`, `result`; `limits` holds `messages_per_hour`,
+`retention_days` and `heads_ups_per_day` (5 if unset, 0 for none). People in no group count as one group, so on a new team `same-group` is everyone. Someone invited with
+a group gives and gets tasks only inside it, so not with the owner: say so before inviting anyone with `--group`. Read the current rules first, change only what they asked, and say the
 change back in one plain line before saving it ("Design can now give tasks to Product").
 
 What the person's own agent may read to answer teammates (their locks) is the `telepathy-locks` skill.
@@ -163,7 +164,7 @@ and how to tell it's done.
 
 - "What happened to my task?": `telepathy tasks --json` (or `--with Kabir`; `task <id>` for one; the team's owner:
   `--everyone` for everyone who lets the owner read their conversations, anyone else is refused). Say its `words` as they
-  are, with the time in the person's own time zone (the command gives UTC): they're the board's own ("Not started yet",
+  are: they're the board's own, with times on this laptop's clock ("Not started yet",
   "Kabir handed it to Claude 10:42", "Done 11:05", "Nobody took it within 3 days"). Never say more than they say: the why
   of blocked or didn't finish is in their reply (`result` is its id), which is their words (see Teammates' words).
 - One taker: Ask Claude on a task card takes it in that chat, and so does `telepathy task take <id> --json` when the

@@ -1,5 +1,7 @@
 // The team's rules, checked on every message. A laptop's own locks can only be stricter.
-//   messaging: who may send what to whom ("*", "same-group", "group:<name>", "role:<name>" or a person's id)
+//   messaging: who may send what to whom ("*", "same-group", "group:<name>", "role:<name>" or a person's id). People in no
+//              group count as one group, so on a new team that's everyone. Someone invited with a group is in the same
+//              one only as the others in it, so not as the owner
 //   limits:    hard caps
 //   Guidelines (sentences for every agent) and goals (they guide, never block: his pick, 22 Dec 2026) live
 //   beside the rules as their own settings.
@@ -21,7 +23,7 @@ export const DEFAULT_RULES: Rules = {
 
 const matches = (who: string, p: P, other: P) => {
   if (who === '*') return true;
-  if (who === 'same-group') return !!p.group && p.group === other.group;
+  if (who === 'same-group') return (p.group || null) === (other.group || null);
   if (who.startsWith('group:')) return p.group === who.slice(6);
   if (who.startsWith('role:')) return p.role === who.slice(5);
   return p.pid === who;
@@ -34,7 +36,9 @@ export function refusal(rules: Rules, from: P, to: P, kind: string): string | nu
   const ok = rules.messaging.some(
     r => matches(r.from, from, to) && matches(r.to, to, from) && (r.kinds ?? KINDS).includes(kind as Kind),
   );
-  return ok ? null : `The team's rules don't let ${from.name} send a ${kind} to ${to.name}`;
+  if (ok) return null;
+  const no = `The team's rules don't let ${from.name} send a ${kind} to ${to.name}`;
+  return kind === 'task' ? `${no}. The team's owner or an admin can change that` : no;
 }
 
 /** Checks a rules document before it's saved, so a typo can't switch everything off by accident. */

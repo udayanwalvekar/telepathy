@@ -29,9 +29,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clean, cleanName, oneLine } from '../plugin/hooks/core.js';
+import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
-import { mayAsk, readLocks } from './locks.js';
+import { claudeCommand, mayAsk, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
@@ -290,14 +290,7 @@ function traceEnd(out, signal) {
 
 /** The text that goes back to the asker: marked as answered for the owner, scrubbed, with the files used. */
 export function answerText({ owner, body, files, how = 'send' }) {
-  const mark =
-    how === 'send'
-      ? `Answered for ${owner} by Telepathy's answerer, not by ${owner} in person. ${owner} sees every answer after it's sent.`
-      : how === 'auto'
-        ? `Answered for ${owner} by Telepathy's answerer, not by ${owner} in person. ${owner} lets it answer you without checking first, and sees every answer after it's sent.`
-        : how === 'edited'
-          ? `Answered for ${owner} by Telepathy's answerer; ${owner} edited it before it was sent.`
-          : `Answered for ${owner} by Telepathy's answerer; ${owner} read it before it was sent.`;
+  const mark = ownLine(['send', 'auto', 'edited'].includes(how) ? how : 'approve', cleanName(owner));
   const text = [mark, '', String(body ?? '').trim() || '(no answer)', '', `Files used: ${files.length ? files.join(', ') : 'none'}`].join('\n');
   return scrub(text);
 }
@@ -632,20 +625,19 @@ export class Answerer {
   }
 
   command(locks) {
-    if (this.claude) return this.claude;
-    if (locks.claude) return locks.claude;
-    if (this.env.TELEPATHY_CLAUDE) return this.env.TELEPATHY_CLAUDE.split(/\s+/).filter(Boolean);
-    return ['claude'];
+    return this.claude ?? claudeCommand(locks, this.env);
+  }
+
+  /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
+  signedOut(locks) {
+    const command = this.command(locks);
+    if (!usesSavedLogin(command)) return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
+    return `${savedLogin(this.home) ? 'its Claude login has stopped working' : 'it has no Claude login of its own yet'}. In a terminal, run this once: telepathy locks login`;
   }
 
   /** The login `telepathy locks login` saved, for runs started with plain `claude`. */
   token(command) {
-    if (command.length !== 1 || path.basename(command[0]) !== 'claude') return null;
-    try {
-      return fs.readFileSync(path.join(this.home, 'answerer-login'), 'utf8').trim() || null;
-    } catch {
-      return null;
-    }
+    return usesSavedLogin(command) ? savedLogin(this.home) : null;
   }
 
   /** While answers run, the locks are read every watchMs: a run whose locks changed is stopped at once. */
@@ -732,7 +724,7 @@ export class Answerer {
           : out.killed
             ? `the answerer was stopped: ${out.killed}`
             : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
-              ? 'the answerer has no Claude login of its own yet: run `telepathy locks login` (or `telepathy locks claude ccd`)'
+              ? this.signedOut(locks)
               : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
       Object.assign(rec, { status: 'failed', error: why });
       this.save(rec);
