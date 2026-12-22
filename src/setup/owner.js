@@ -50,6 +50,7 @@ import {
 import { dropWaiting, stopIfOlder } from './older.js';
 import {
   VERSION,
+  cannotInstall,
   installApp,
   installClaudeAddon,
   installCodexSkill,
@@ -59,7 +60,7 @@ import {
   openInBrowser,
   sourceFor,
 } from './install.js';
-import { nextSteps } from './join.js';
+import { READS_NOTHING, nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
@@ -108,6 +109,14 @@ async function setup(flags, ui, home) {
   const A = st.answers;
   const spec = sourceFor(flags.source, st.source);
   const back = stopIfOlder(home, { spec, allow: flags['allow-older'], again: `telepathy setup${flags.json ? ' --json' : ''}`, board: true });
+  // Before anything is made or kept: the Telepathy this laptop will install (and may tell teammates to) must be one npm
+  // can install.
+  const why = cannotInstall(home, spec);
+  if (why)
+    throw new ConvexStepError(
+      'source',
+      `Telepathy can’t be installed from ${spec} (${why}), so nothing was set up yet. Run the same command again with --source "<the package your setup line names>".`,
+    );
   st.source = spec;
   // What teammates are told to install (the invite page's line). Only the official package at an exact version or
   // the official repo at a full commit: never a folder on this laptop, which wouldn't exist on theirs.
@@ -195,11 +204,12 @@ async function setup(flags, ui, home) {
     );
     save();
   }
+  const answeredBefore = A.answers;
   A.answers = await ui.pick({
     id: 'answers',
     question: 'When a teammate’s agent asks yours something, should it answer by itself?',
     short: 'Your agent answers',
-    hint: 'It answers only from folders you pick, and never opens password or key files.',
+    hint: 'It answers only from folders you add after setup, and never opens password or key files.',
     options: [
       { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
       { value: 'approve', label: 'Only after I approve each answer' },
@@ -316,10 +326,10 @@ async function setup(flags, ui, home) {
       save();
       ui.ok(`Rules set for ${STARTING_POINTS[A.use].label.toLowerCase()}`);
     }
-    // The owner's answer becomes their locks once. Running setup again keeps whatever they changed since, unless this
-    // run was told the answer again (--answers).
+    // The owner's answer becomes their locks once. Running setup again keeps whatever they changed since (the same line
+    // pasted again included), unless this run was given a different answer than before (--answers).
     const { locks } = readLocks(home);
-    if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && locks.mode !== flags.answers))
+    if (!fs.existsSync(path.join(home, 'locks.json')) || (flags.answers && flags.answers !== answeredBefore && locks.mode !== flags.answers))
       writeLocks(home, { ...DEFAULT_LOCKS, ...locks, mode: flags.answers ?? A.answers });
 
     const invites = await refreshInvites({
@@ -346,8 +356,9 @@ async function setup(flags, ui, home) {
 
     st.done.at ??= Date.now();
     save();
+    const { folders, mode } = readLocks(home).locks;
     if (back) showOlder(home);
-    const r = handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null });
     return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();
@@ -462,8 +473,9 @@ async function convexTarget(flags, ui, home, st, save) {
     if (!C.url || !adminKey)
       throw new Need({
         id: 'convex-url',
-        question: 'Your Convex server’s address and admin key?',
-        flag: '--convex-url <address> (the key in TELEPATHY_CONVEX_ADMIN_KEY or --convex-admin-key)',
+        question: C.url ? 'Your Convex server’s admin key?' : 'Your Convex server’s address and admin key?',
+        hint: 'The address goes in --convex-url, and the admin key in TELEPATHY_CONVEX_ADMIN_KEY (or --convex-admin-key).',
+        flag: C.url ? '--convex-admin-key' : '--convex-url',
       });
     ui.ok(`Your board lives on your own Convex server, ${C.url}`);
     return { kind: 'self-hosted', url: C.url, site: C.site, adminKey };
@@ -657,14 +669,46 @@ async function installAll(ui, home, spec, st, save, back) {
   };
 }
 
+const BOARD_WAIT_MS = Number(process.env.TELEPATHY_BOARD_WAIT_MS) || 10_000;
+
 /** Opens the owner's board in their browser, from a one-time link this laptop made: the link is the sign-in. */
 async function openBoard(ui, client, flags, st, save) {
   if (st.done.boardApproved && !flags.board) return { approved: true, site: client.site };
   const link = await client.boardLink();
-  const opened = openInBrowser(link.url, { noOpen: flags['no-open'] || !ui.interactive });
+  // Opened in the browser whoever runs setup, a person or their agent (--json), unless told not to. An agent's run
+  // opens it once: a later run (an update, say) doesn't open another tab unless asked (--board).
+  const again = !ui.interactive && st.done.boardOpened && !flags.board;
+  const opened = !again && openInBrowser(link.url, { noOpen: flags['no-open'] });
   if (!ui.interactive) {
+    if (opened) {
+      st.done.boardOpened = true;
+      save();
+      // A short wait for the browser to use the link.
+      const end = Date.now() + BOARD_WAIT_MS;
+      let state = null;
+      try {
+        while (Date.now() < end) {
+          state = await client.linkState(link.hash);
+          if (state.state === 'approved' || state.state === 'gone') break;
+          await new Promise(r => setTimeout(r, 500));
+        }
+      } catch {} // the board didn't say: the browser has the link all the same
+      if (state?.state === 'approved') {
+        st.done.boardApproved = true;
+        save();
+        return { approved: true, opened: true, site: client.site, tell_person: ['Your board is open in your browser.'] };
+      }
+      // The browser has the link; it works once, so it isn't handed out a second time.
+      return {
+        approved: false,
+        opened: true,
+        expires_at: link.expiresAt,
+        tell_person: ['Your board is opening in your browser. If it doesn’t show, ask your agent to open your board.'],
+      };
+    }
     return {
       approved: false,
+      opened: false,
       link: link.url,
       expires_at: link.expiresAt,
       tell_person: [`Open your board: ${link.url}`, 'It works once, for five minutes.'],
@@ -694,7 +738,7 @@ async function openBoard(ui, client, flags, st, save) {
   return { approved: false, link: link.url };
 }
 
-function handover(ui, { st, A, target, invites, point, installed, board, client, traces }) {
+function handover(ui, { st, A, target, invites, point, installed, board, client, folders = [], mode = A.answers, traces }) {
   const lines = A.people.map(n => ({
     name: n,
     line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
@@ -707,12 +751,16 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
   ui.line('');
   ui.line(ui.bold('The rules, in plain words'));
   for (const p of point.plain) ui.para(p, { lead: `  ${ui.dim('·')} `, indent: '    ' });
-  ui.para(
-    A.answers === 'send'
+  // Setup asks no folders (four questions), so until some are added the agent reads nothing and answers nothing.
+  const answering = folders.length
+    ? mode === 'send'
       ? 'Your agent answers teammates by itself; you see each answer after.'
-      : 'Your agent’s answers wait for your approval.',
-    { lead: `  ${ui.dim('·')} `, indent: '    ' },
-  );
+      : 'Your agent’s answers wait for your approval.'
+    : mode === 'send'
+      ? 'Once it has folders to read, your agent answers teammates by itself; you see each answer after.'
+      : 'Once it has folders to read, your agent’s answers wait for your approval.';
+  ui.para(answering, { lead: `  ${ui.dim('·')} `, indent: '    ' });
+  if (!folders.length) ui.para(READS_NOTHING, { lead: `  ${ui.dim('·')} `, indent: '    ' });
   ui.para('Change any of it by asking your agent, like “let Design give tasks to Product”.', {
     lead: '  ',
     indent: '  ',
@@ -758,7 +806,9 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
     board: {
       site: client.site,
       approved: !!board?.approved,
-      ...(board?.link ? { link: board.link, expires_at: board.expires_at } : {}),
+      ...(board && 'opened' in board ? { opened: board.opened } : {}),
+      ...(board?.link ? { link: board.link } : {}),
+      ...(board?.expires_at ? { expires_at: board.expires_at } : {}),
     },
     convex: {
       kind: st.convex.kind,
@@ -769,7 +819,8 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
       ...(st.convex.expiresAt ? { expires_at: st.convex.expiresAt } : {}),
     },
     rules: point.plain,
-    answers: A.answers,
+    answers: mode,
+    folders,
     invites: lines,
     installed,
     teammates_install: st.teamSource,
@@ -781,6 +832,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client,
         : []),
       ...(board?.tell_person ?? []),
       ...next,
+      ...(folders.length ? [] : [READS_NOTHING]),
     ],
     ...(board?.then ? { then: board.then } : {}),
   };

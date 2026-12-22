@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -84,7 +84,9 @@ Each run prints one JSON line. Act on its `status`:
 | `error` | Tell the person `message`. Running the same command again picks up where it stopped. |
 
 Every run can be repeated safely; it never redoes what's done, and it keeps what the person changed since (their
-locks, their answer mode). After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
+locks, their answer mode). Given a different answer than before (`--answers`, or a teammate's `--folders`), that
+answer counts: the result's `answers` and `folders` show what holds now, and a teammate's `tell_person` also says
+what changed. After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
 else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `heads-up`, `invite`, `board`. In Codex there are no cards above the
 prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
@@ -236,7 +238,7 @@ whole team when the board goes back too. A board that can't say which version it
 yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#06b29a10688224f69edcdb715756e744715aa29a update
+npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 update
 ```
 
 The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops

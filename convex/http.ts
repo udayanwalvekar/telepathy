@@ -86,11 +86,21 @@ http.route({
         headers: { ...base, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'x-frame-options': 'DENY' },
       });
     }
+    // The joiner's two questions are theirs to answer: their agent asks them first, and --json makes the run stop and
+    // ask for any answer still missing rather than pick one for them.
     const text =
-      `This is an invite to a team on Telepathy (version ${version}).\n` +
-      `To join, run exactly this, with the whole line you were given: the link, including the part after #, and ` +
+      `This is an invite to a team on Telepathy (version ${version}).\n\n` +
+      `First ask the person two questions, in plain words, and wait for their answers:\n` +
+      `  1. Which folders may your agent read to answer teammates' questions? It never opens password or key files. ` +
+      `None is fine: then teammates' questions just show up for you to answer.\n` +
+      `  2. When a teammate's agent asks yours something, should yours answer by itself (you see each answer after), ` +
+      `or only after you approve each answer?\n\n` +
+      `Then run this, with their answers and the whole line they were given: the link, including the part after #, and ` +
       `anything after the link (a laptop's line has a key there; it never leaves the laptop):\n\n` +
-      `  npx -y -- "${install}" join "<the whole line>"\n\n` +
+      `  npx -y -- "${install}" join "<the whole line>" --json --folders "<~/a,~/b>" --answers <send|approve>\n\n` +
+      `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
+      `needs-answer, ask the person question.ask and run the same command again with question.flag and their answer. ` +
+      `When it's done, tell the person every line in tell_person.\n\n` +
       (install.startsWith('github:')
         ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
           `run npm install -g npm@11 first, never with sudo. If that fails with a permission error, install the ` +

@@ -66,7 +66,7 @@ async function chat([$, on]: Kit, { answer, ran, attached = true }: { answer?: (
   await later(20)
   const until = async (ok: () => boolean) => {
     for (let i = 0; i < 400 && !ok(); i++) await later(5)
-    await later(15)
+    await later(100) // what the add-on still has under way ends before the test does, on a busy computer too
   }
   const type = (args: string, kind = 'composer') => $.command.run({ command: 'code-red', args, origin: { kind } } as never)
   return { toasts, asked, runs, say, until, type, registered: () => registered }
@@ -191,11 +191,25 @@ test('no finger, no on: the reason is said as it is, and nothing else is tried',
   expect([c.runs.length, c.asked.length]).toEqual([1, 0])
 })
 
-test('a change made elsewhere is said once; what was already so when the chat opened isn’t news', async (...kit) => {
+test('a chat opened while it’s on says so once; one opened while it’s off says nothing', async (...kit) => {
   const c = await chat(kit, {})
   c.say({ type: 'code-red', ...STATE })
+  await c.until(() => c.toasts.length >= 1)
+  c.say({ type: 'code-red', ...STATE })
+  await later(30)
+  expect(c.toasts.length).toBe(1)
+  expect(c.toasts[0]).toMatch(/^Code Red is on\. .* Nothing runs on it yet/)
+  expect(c.toasts[0]!.length <= 160).toBe(true)
+})
+
+test('a change made elsewhere is said once; off when the chat opened isn’t news', async (...kit) => {
+  const c = await chat(kit, {})
+  c.say({ type: 'code-red', ...OFF, version: 1, changed_at: STATE.changed_at - 60_000, by_me: false })
   await later(30)
   expect(c.toasts).toEqual([])
+  c.say({ type: 'code-red', ...STATE })
+  await c.until(() => c.toasts.length >= 1)
+  c.toasts.length = 0
   const off = { ...OFF, by_me: false }
   c.say({ type: 'code-red', ...off })
   c.say({ type: 'code-red', ...off })
@@ -216,7 +230,8 @@ test('a newer change that lands during this chat’s own command is said after i
     },
   })
   c.say({ type: 'code-red', ...STATE })
-  await later(20)
+  await c.until(() => c.toasts.length >= 1) // it was on when the chat opened
+  c.toasts.length = 0
   await c.type('off')
   await c.until(() => c.toasts.length >= 3)
   expect(c.toasts.slice(1).map(t => t.split('.')[0])).toEqual(['Code Red is off', 'Code Red is on'])

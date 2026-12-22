@@ -18,26 +18,37 @@ import { TelepathyError, hiddenError, olderBoard } from './client.js';
 const DAY = 86_400_000;
 const LOOK_MS = 60_000; // how long what the board said is used before it's read again
 const PLACE_MS = 30_000; // and what git said
-const OLD_BOARD_MS = 3600_000;
+const OLD_BOARD_MS = 600_000; // a board without heads-ups is asked again this often: its owner may have updated it
 export const AT_ONCE = 3; // teammates named to Claude after one change
 const FILES = 200; // looked at after one command
 
 export const NO_SPEAK_UP = 'Your team’s board can’t take heads-ups yet. Its owner updates it with: telepathy setup. Nothing was sent.';
-const noFn = e => /Could not find public function/i.test(String(e?.message ?? '')) || hiddenError(e) || olderBoard(e, 'headsUp');
-/** A board from before heads-ups: said plainly. Never sent as an ordinary note instead: that would skip every limit. */
-const orOldBoard = async p => {
+const oldBoard = () => new TelepathyError('no-speak-up', NO_SPEAK_UP);
+const namesIt = e => /Could not find public function/i.test(String(e?.message ?? '')) || olderBoard(e, 'headsUp');
+
+export async function look(c, since) {
+  try {
+    return await c.call('query', api.speakUp.look, since ? { since } : {});
+  } catch (e) {
+    throw namesIt(e) || hiddenError(e) ? oldBoard() : e;
+  }
+}
+/** A board from before heads-ups: said plainly. Never sent as an ordinary note instead: that would skip every limit. A
+ * production board says only "Server Error", for a real fault too, so it's asked something only a board with heads-ups
+ * can answer: if it does, the fault is said as it is. */
+async function onNewBoard(c, p) {
   try {
     return await p;
   } catch (e) {
-    throw noFn(e) ? new TelepathyError('no-speak-up', NO_SPEAK_UP) : e;
+    if (namesIt(e)) throw oldBoard();
+    if (hiddenError(e)) await look(c);
+    throw e;
   }
-};
-
-export const look = (c, since) => orOldBoard(c.call('query', api.speakUp.look, since ? { since } : {}));
-export const setSpeakUp = (c, on) => orOldBoard(c.call('mutation', api.speakUp.set, { on }));
-export const setMute = (c, who, muted) => orOldBoard(c.call('mutation', api.speakUp.mute, { who, muted }));
-export const setAreas = (c, person, areas) => orOldBoard(c.call('mutation', api.speakUp.setAreas, { person, areas }));
-export const giveHeadsUp = (c, to, text, opts = {}) => orOldBoard(c.send(to, text, { ...opts, kind: 'note', headsUp: true }));
+}
+export const setSpeakUp = (c, on) => onNewBoard(c, c.call('mutation', api.speakUp.set, { on }));
+export const setMute = (c, who, muted) => onNewBoard(c, c.call('mutation', api.speakUp.mute, { who, muted }));
+export const setAreas = (c, person, areas) => onNewBoard(c, c.call('mutation', api.speakUp.setAreas, { person, areas }));
+export const giveHeadsUp = (c, to, text, opts = {}) => onNewBoard(c, c.send(to, text, { ...opts, kind: 'note', headsUp: true }));
 
 // ---------- Told once ----------
 

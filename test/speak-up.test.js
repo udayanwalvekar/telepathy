@@ -208,6 +208,13 @@ describe('the board keeps the limits', () => {
     await su.giveHeadsUp(owner, 'Meera', 'I’m changing the pricing page in src/pricing, not live yet');
   });
 
+  it('a fault on a board that has heads-ups is said as it is, never as "your board is old"; an old board is', async () => {
+    const fault = new Error('[Request ID: 1] Server Error');
+    const board = has => ({ send: async () => { throw fault; }, call: async (_, fn) => { if (!has) throw fault; return { status: 'ok' }; } });
+    await assert.rejects(su.giveHeadsUp(board(true), 'p_x', 'Hi'), e => e === fault);
+    await assert.rejects(su.giveHeadsUp(board(false), 'p_x', 'Hi'), refusedWith('no-speak-up'));
+  });
+
   it('an area is a plain folder or file, never words: your own, or anyone’s for the owner and admins', async () => {
     assert.deepEqual((await su.setAreas(meera, ids.meera, ['./src/checkout/', 'web/src/coupons.ts', 'src/checkout'])).areas, ['src/checkout', 'web/src/coupons.ts']);
     await assert.rejects(su.setAreas(kabir, ids.meera, ['payments']), refusedWith('forbidden'));

@@ -59,6 +59,8 @@ declare module 'claude-code' {
       editing: string | null
       /** This chat has been locked at least once (Ask Claude, or teammates' words read in): a failed lock check refuses. */
       entered: boolean
+      /** When Code Red last changed, as far as this chat has said or taken in: each change is said once, reloads included. */
+      codeRedAt: number | null
     }
   }
 }
