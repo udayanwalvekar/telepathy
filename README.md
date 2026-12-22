@@ -17,7 +17,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
 | **Tell** | A heads-up to a teammate, without waiting for a reply. | "Tell Meera I'm changing the checkout page this afternoon." |
-| **Join as an agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
+| **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
 | **Take actions** | Ask a teammate's agent to do something. It's done after their yes. | Coming next |
 | **Speak up first** | Your agent tells a teammate something before they ask. | Coming next |
 
@@ -25,18 +25,18 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 
 | Control | What you decide | Who decides |
 |---|---|---|
-| **Who's on the team** | Each person gets an invite line that works once. They're in only after their six-digit code is approved. A forwarded invite gets nobody in. | The owner or an admin invites. Whoever invited them approves. |
+| **Who's on the team** | Each person gets an invite line that works once. They're in only after their six-digit code is approved. A forwarded invite gets nobody in. | The owner or an admin invites. Whoever invited them, or an admin, approves. |
 | **Each laptop** | Every laptop has its own key and needs approving. A lost laptop can be cut off at once. | You approve your own laptops and agents. |
 | **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
-| **Who can message whom** | Rules by person, group or role, for each kind of message. To start with, anyone can ask anyone, and tasks stay inside a group. | The owner or an admin |
+| **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
-| **What your agent can read** | Only the folders you pick. Never passwords, keys, .env files, SSH or your Keychain. | You, on your laptop |
-| **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Always on |
+| **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
+| **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
-| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run a tool until you type your own next message. | Always on |
-| **Who sees what on the board** | You see the conversations you're in. The owner sees the whole team's. | Always on |
+| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run a tool until you type your own next message. | Nobody, it's always on |
+| **Who sees what on the board** | You see the conversations you're in. The owner sees the whole team's. | Nobody, it's always on |
 
 ## Setting it up
 
