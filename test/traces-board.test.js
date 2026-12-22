@@ -153,6 +153,16 @@ describe('who may read a trace', () => {
     r = await send(riya, kabir, 'Yes, since Monday', { kind: 'result', replyTo: q.id, tp: newParent(traceIn(tp)) });
   });
 
+  it('a task’s trace says how the task stands, as its conversation does', async () => {
+    await owner.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { messages_per_hour: 1000, retention_days: 90 } } });
+    const t = await send(kabir, riya, 'Please check the export', { kind: 'task' });
+    const stands = async () => (await one(riya, t.id)).messages.map(m => m.task?.state ?? null);
+    assert.deepEqual(await stands(), ['waiting']);
+    await kabir.call('mutation', anyApi.tasks.cancel, { id: t.id });
+    assert.deepEqual(await stands(), ['cancelled']);
+    assert.ok(!('task' in (await one(kabir, q.id)).messages[0]), 'only a task has it');
+  });
+
   it('the two people and the owner, by any message in it or by its id, with no words', async () => {
     for (const c of [kabir, riya, owner])
       for (const id of [q.id, r.id, traceIn(tp)]) {

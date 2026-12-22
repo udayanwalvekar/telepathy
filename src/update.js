@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { homeDir } from './client.js';
+import { localTime } from '../plugin/hooks/core.js';
 import { holderAlive, isRunning, ownsLockFile, takeLockFile } from './proc.js';
 import { ask, ensureDaemon, helperEnv, logPath, ping } from './relay.js';
 import { NotTaken, downloadRelease, newer, newestRelease, releaseKeys } from './releases.js';
@@ -862,7 +863,7 @@ export function updatesSwitch(home, word) {
       : updatesOff(home)
         ? 'Telepathy doesn’t update itself on this laptop. Turn it back on: telepathy updates on. Update once: telepathy update'
         : 'Telepathy updates itself, about once a day, when nothing is running.',
-    `You’re on ${out.version}.${st.checkedAt ? ` Last checked ${new Date(st.checkedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : ''}`,
+    `You’re on ${out.version}.${st.checkedAt ? ` Last checked ${localTime(st.checkedAt)}.` : ''}`,
     ...(ready && (!updatesOff(home) || st.asked === ready) ? [`${ready} is ready and takes effect when nothing is running.`] : []),
     ...(st.problem ? [`Last time: ${st.problem}`] : []),
     ...(st.boardProblem ? [`Your team’s board isn’t updated yet: ${st.boardProblem}`] : []),

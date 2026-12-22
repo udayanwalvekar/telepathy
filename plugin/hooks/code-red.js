@@ -4,7 +4,7 @@
 // `s` is the switch as the laptop knows it: { on, version, changed_at, by, by_me, key }, by being the name of whoever
 // changed it last, key the name of the stop-only key that did. With what's known of the laptops: laptops_heard,
 // laptops_total, and for the owner not_yet (the names of whose laptops haven't answered).
-import { ago, cleanName } from './core.js';
+import { ago, cleanName, oneLine } from './core.js';
 
 /** What it means, said wherever it's on. */
 export const WHILE_ON = 'Tasks run by themselves on laptops that were turned on for it.';
@@ -26,7 +26,7 @@ export function heardWords(s, short = false) {
   if (!s.version || !Number.isInteger(s.laptops_total) || !s.laptops_total) return null;
   const { laptops_heard: n, laptops_total: all } = s;
   if (n >= all) return all === 1 ? 'The team’s one laptop heard it.' : `All ${all} laptops heard it.`;
-  const names = (s.not_yet ?? []).map(cleanName);
+  const names = (s.not_yet ?? []).map(n => oneLine(n, 90)); // a name (40 at most) and how many of its laptops
   return `${n} of ${all} laptops heard it.${names.length ? ` Not yet: ${names.join(', ')}.` : ''}${short ? '' : ' One that hasn’t may be asleep, offline, without a chat open, or on an older Telepathy.'}`;
 }
 

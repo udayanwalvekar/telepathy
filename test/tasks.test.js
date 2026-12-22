@@ -377,7 +377,7 @@ describe('tasks to yourself, who may give you tasks, and "what happened to my ta
     assert.equal(r.code, 0, r.stderr);
     const by = Object.fromEntries(r.json.tasks.map(t => [t.state, t.words]));
     assert.equal(by.waiting, 'Not started yet');
-    assert.match(by.done, /^(Kabir replied|Done) \d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    assert.match(by.done, /^(Kabir replied|Done) \d{1,2} \w{3,4} \d{4}, \d\d:\d\d$/, 'on this laptop’s own clock');
     assert.equal(by.cancelled.startsWith('Cancelled'), true);
     assert.equal(by.expired, 'Nobody took it within 3 days');
     assert.equal(r.json.tasks.some(t => 'text' in t), false, 'no one’s words');

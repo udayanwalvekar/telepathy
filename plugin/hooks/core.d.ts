@@ -21,6 +21,9 @@ export function lockClear(): Lock
 export function lockDenies(s: Lock, call: { agentId?: string }): string | null
 export function firstLine(text: string, max?: number): string
 export function ago(then: number, now: number): string
+export function localTime(ms: number): string
+export function ownLine(what: string, owner: string): string
+export function cardLine(note: { text: string; from_name?: string; verified?: boolean }, max?: number): string
 export function kindWord(note: { kind?: string; reply_to?: string | null; heads_up?: boolean }): string
 export function fromWord(note: { from_name?: string; heads_up?: boolean }): string
 export const RELAY_SCRIPT: string
