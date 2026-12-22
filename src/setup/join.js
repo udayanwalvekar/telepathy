@@ -16,8 +16,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client, TelepathyError, homeDir } from '../client.js';
 import { DEFAULT_LOCKS, checkFolder, readLocks, writeLocks } from '../locks.js';
-import { Pending, finish, laptopName, loadState, moveAside, saveState } from './common.js';
+import { newer } from '../releases.js';
+import { alone, installedVersion, keepNode, updateNow, updateWords } from '../update.js';
+import { Pending, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import { ConvexStepError } from './convex.js';
+import { dropWaiting, stopIfOlder } from './older.js';
 import {
   VERSION,
   installApp,
@@ -26,6 +29,8 @@ import {
   installCommand,
   joinSource,
   npxLine,
+  readMarker,
+  sourceFor,
 } from './install.js';
 import { Need, UI, tilde } from './ui.js';
 import { traceNotice } from '../trace-cli.js';
@@ -75,7 +80,7 @@ export async function runJoin(words, flags) {
   const ui = new UI({ json: !!flags.json });
   const home = homeDir();
   // How to run it again: the same npx line (on a first run the `telepathy` command isn't installed yet).
-  const spec = loadState(home, STATE).source || joinSource(flags.source);
+  const spec = sourceFor(flags.source, loadState(home, STATE).source, joinSource);
   const command = npxLine(spec, `join "<the whole invite line>"${flags.json ? ' --json' : ''}`);
   try {
     return finish(ui, null, await join(words, flags, ui, home), {});
@@ -90,6 +95,9 @@ async function join(words, flags, ui, home) {
   const save = () => saveState(home, STATE, st);
   const inv = parseInvite(words.join(' '));
   let client = new Client(home);
+  // This laptop decides what it installs: the board's word is never taken for it.
+  const spec = sourceFor(flags.source, st.source, joinSource);
+  const back = stopIfOlder(home, { spec, allow: flags['allow-older'], again: `telepathy join${client.joined ? '' : ' "<the same line>"'}${flags.json ? ' --json' : ''}` });
   // A new invite to the same team after this laptop was turned away (or cut off): it joins afresh. The old key is
   // moved aside, not deleted.
   if (
@@ -200,13 +208,25 @@ async function join(words, flags, ui, home) {
     }
 
     // ---------- 5. The command, the add-on and the skill ----------
-    if (!st.installed) {
-      // This laptop decides what it installs: the board's word is never taken for it.
-      const spec = st.source || joinSource(flags.source);
+    if (st.installed) keepNode(home);
+    if (st.installed && newer(VERSION, installedVersion(home))) {
+      // Run again from a newer line: the laptop moves the way any update does (never mid-answer, and back if it fails).
+      const s = ui.step('Moving Telepathy to the newer version');
+      const r = await updateNow(home, { source: spec });
+      if (r.status === 'updated') {
+        s.done(updateWords(r));
+        st.source = spec;
+        save();
+      } else s.fail(updateWords(r));
+    } else if (!st.installed || back || (flags.source && readMarker(home)?.spec !== flags.source)) {
       st.source = spec;
       save();
       const s = ui.step('Installing the telepathy command');
-      const { root } = installApp(home, spec);
+      const { root } = await alone(home, () => {
+        if (back) dropWaiting(home);
+        return installApp(home, spec, { older: back });
+      });
+      if (back) showOlder(home); // an owner's laptop has setup's file too
       const cmd = installCommand(home, root, {
         onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
       });

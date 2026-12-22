@@ -30,6 +30,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 |---|---|---|
 | **Who's on the team** | Each person gets an invite line that works once, for one day. Whoever uses it is in, and your board shows you who joined, from which laptop. | The owner or an admin invites, and can remove anyone. |
 | **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one, which vouches for it while it stays on the team. A lost laptop can be cut off at once. | You add your own laptops and agents. |
+| **Updates** | Telepathy updates itself about once a day, when nothing is running. You can turn that off, and update when you want. | You, on your laptop |
 | **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
@@ -171,6 +172,20 @@ You're told before anything is recorded. To stop it on your laptop, tell your Cl
 ### Does it work with Codex?
 
 Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who wrote, and you read their words on the board. Your agent's answers run on Claude, so that part needs Claude Code.
+
+### How does it stay up to date?
+
+By itself. About once a day your laptop looks for a new version, and moves to it when no answer is running. You see one line that says so, with the new version. If the new version doesn't start on your laptop, the old one comes back. Your key, your folders and your settings aren't touched.
+
+The team's board moves to the new version when the owner's laptop does.
+
+To update right away, tell your Claude "update Telepathy". To turn it off, tell it "stop Telepathy updating itself".
+
+### Can someone send my laptop a fake update?
+
+Not without Touch ID on my Mac. Each new version is signed there with a key that can't leave that Mac, and your laptop checks that signature before it takes the update. So getting into my GitHub isn't enough. If the signature is missing or wrong, or the version is older than yours, nothing on your laptop changes.
+
+That key has no backup. If I lose that Mac, updates stop until everyone runs one line once more. What you have keeps working.
 
 ### What if I lose a laptop?
 

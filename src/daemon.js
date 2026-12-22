@@ -12,6 +12,7 @@
 //     (still answering questions), then stops; questions that come after wait on the board, or `telepathy listen`
 //     answers them, as before. If it crashes, the open chats' relays end, their add-ons start new ones, and the first
 //     of those starts a new helper; the rest reconnect to it.
+//   - It keeps Telepathy up to date (src/update.js): once a day, and only ever while nothing runs.
 //   - It stops by itself, for the chats to reconnect to a fresh one, when this laptop joins a team (or joins again with
 //     a new key), and when Telepathy's own code changes on disk (an update), once no answer is running. Asked to stop
 //     (`daemon --stop`, SIGTERM), it lets a running answer finish for up to 30 s; any other stop, or one that waited
@@ -24,7 +25,6 @@
 // helper checks the process exists and is this user's. A process of the same user could claim another chat's number,
 // and gain nothing it can't already do: it can read and write Telepathy's folder (the inbox, grants, the laptop's key)
 // and run `telepathy` itself. Other users can't reach the socket at all (0600 in a 0700 folder).
-import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -32,7 +32,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from './client.js';
 import { LineHub, isAlive } from './line.js';
+import { ownsLockFile, startTime, takeLockFile } from './proc.js';
 import { helperEnv, ping, sockPath, sockTooLong } from './relay.js';
+
+export { startTime };
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.join(SRC, '..', 'package.json');
@@ -56,24 +59,6 @@ const readJson = f => {
 };
 
 /**
- * When a process started, as the system says: /proc on Linux, else `ps -o lstart=`; null when neither can tell. Kept in
- * the lock, so a lock whose process number now belongs to another program is known to be stale.
- */
-export function startTime(pid) {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const t = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]; // field 22, counted after the name
-    if (t) return `proc:${t}`;
-  } catch {}
-  try {
-    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-    const t = (r.stdout ?? '').trim();
-    if (r.status === 0 && t) return `ps:${t}`;
-  } catch {}
-  return null;
-}
-
-/**
  * Whether the helper a lock names still runs: its process is alive and started when the lock says. Where the start
  * can't be told, the helper itself is asked on the socket; a lock made moments ago is a helper still starting.
  */
@@ -86,59 +71,11 @@ export async function holderRuns(home, held, { startTimeOf = startTime } = {}) {
   return Date.now() - (held.at ?? 0) < 10_000;
 }
 
-/**
- * Takes the helper's lock: a file made whole in one step (written aside, then linked into place, which fails if it's
- * there). A lock held by a running helper: null. A stale one is moved aside and checked to be the one that was read
- * before it's replaced, so of several helpers starting at once, one wins.
- */
-export async function takeLock(home, { startTimeOf = startTime } = {}) {
-  const f = lockPath(home);
-  const mine = { pid: process.pid, at: Date.now(), nonce: crypto.randomBytes(8).toString('hex'), started: startTimeOf(process.pid) };
-  for (let tries = 0; tries < 5; tries++) {
-    const tmp = `${f}.${process.pid}.${mine.nonce}`;
-    fs.writeFileSync(tmp, JSON.stringify(mine), { mode: 0o600 });
-    try {
-      fs.linkSync(tmp, f);
-      return mine;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
-    const held = readJson(f);
-    if (held && (await holderRuns(home, held, { startTimeOf }))) return null;
-    if (!held) {
-      // Unreadable: being replaced this instant, or broken. Look again shortly; if it stays broken, it's stale.
-      let age = Infinity;
-      try {
-        age = Date.now() - fs.statSync(f).mtimeMs;
-      } catch {}
-      if (age < 2000) {
-        await new Promise(r => setTimeout(r, 50));
-        continue;
-      }
-    }
-    const aside = `${f}.stale.${process.pid}.${mine.nonce}`;
-    try {
-      fs.renameSync(f, aside);
-    } catch {
-      continue; // another helper moved it first: look again
-    }
-    const moved = readJson(aside);
-    if (held ? moved?.nonce !== held.nonce : moved) {
-      // What moved isn't the stale lock that was read: another helper took over a moment ago. Put it back.
-      try {
-        fs.linkSync(aside, f);
-      } catch {}
-      fs.rmSync(aside, { force: true });
-      return null;
-    }
-    fs.rmSync(aside, { force: true });
-  }
-  return null;
-}
+/** Takes the helper's lock (src/proc.js takeLockFile); null when a helper that runs has it. */
+export const takeLock = (home, { startTimeOf = startTime } = {}) =>
+  takeLockFile(lockPath(home), { startTimeOf, runs: held => holderRuns(home, held, { startTimeOf }) });
 
-const ownsLock = (home, lock) => readJson(lockPath(home))?.nonce === lock.nonce;
+const ownsLock = (home, lock) => ownsLockFile(lockPath(home), lock);
 
 /** When Telepathy's own files last changed: a new install changes them, and the helper then makes way for the new code. */
 function codeStamp() {
@@ -171,6 +108,7 @@ export async function runDaemon({
   exit = code => process.exit(code),
   watchCode = true,
   signals = true,
+  updates = null, // this laptop's self-updates (src/update.js); none in a copy that isn't the installed one
   stopWaitMs = Number(process.env.TELEPATHY_HELPER_STOP_WAIT_MS) || STOP_WAIT_MS,
 } = {}) {
   process.umask(0o077);
@@ -214,6 +152,16 @@ export async function runDaemon({
   log(`started (version ${VERSION}, ${hub.joined ? 'joined' : 'not joined'})`);
 
   let stopping = false;
+  // An update never lands while anything runs here; once it has, this helper makes way and checks the next one starts.
+  const busy = () => stopping || hub.busy;
+  if (updates) updates.onApplied = r => void stop('Telepathy was updated', { then: () => updates.confirm(r) });
+  updates?.started();
+  // The one line about an update goes to the first chat that says it can show it, once the update is confirmed.
+  const canTell = new Set();
+  const tell = () => {
+    const version = canTell.size && updates?.toTell();
+    if (version) [...canTell][0]({ type: 'updated', version });
+  };
   let idleSince = Date.now();
   let done;
   const finished = new Promise(r => (done = r));
@@ -221,12 +169,13 @@ export async function runDaemon({
    * Stops the helper. Its lock and socket go first, and its chats are let go, so they reconnect to the next helper at
    * once. A stop that was asked for (`daemon --stop`, SIGTERM) lets an answer that's running, or a chat's command on
    * its way, finish for up to stopWaitMs; then, and for every other stop, what still runs is stopped (its Claude run
-   * killed, its folder removed, nothing sent).
+   * killed, its folder removed, nothing sent). `then` runs once everything has stopped, before the process ends.
    */
-  const stop = (why, { status = 0, waitMs = 0 } = {}) => {
+  const stop = (why, { status = 0, waitMs = 0, then } = {}) => {
     if (stopping) return finished;
     stopping = true;
     log(`stopping: ${why}`);
+    if (!status) updates?.ended();
     clearInterval(tick);
     if (ownsLock(home, lock)) fs.rmSync(lockPath(home), { force: true });
     try {
@@ -241,6 +190,7 @@ export async function runDaemon({
       if (hub.busy) log('stopping what still runs');
       await hub.close();
       await Promise.resolve(hub.backend?.close?.()).catch(() => {});
+      await then?.();
       done({ ok: true, why });
       setTimeout(() => exit(status), 20);
     })();
@@ -258,6 +208,8 @@ export async function runDaemon({
     if (hub.chats.size) idleSince = 0;
     else if (!idleSince) idleSince = Date.now();
     else if (Date.now() - idleSince >= idleMs && !hub.busy) return stop('no chat open');
+    updates?.tick(busy);
+    tell();
   }, tickMs);
   tick.unref?.();
 
@@ -272,6 +224,7 @@ export async function runDaemon({
     };
     conn.on('close', () => {
       conns.delete(conn);
+      canTell.delete(send);
       chat?.detach();
     });
     conn.on('data', d => {
@@ -305,6 +258,13 @@ export async function runDaemon({
         stop('asked to', { waitMs: stopWaitMs });
         return false;
       }
+      if (m?.op === 'apply-update') {
+        const r = updates?.applyNow(busy) ?? { ok: false, why: 'cant' };
+        send({ type: 'result', req: m.req, ...r });
+        conn.end();
+        if (r.ok) updates.onApplied(r);
+        return false;
+      }
       const refuse = error => {
         send({ type: 'result', req: m?.req, ok: false, error });
         conn.end();
@@ -324,6 +284,8 @@ export async function runDaemon({
       if (m.req !== undefined) send({ type: 'result', req: m.req, ok: true, chat: pid, session });
       chat = hub.attach({ session, pid, emit: send, end: () => conn.end() });
       idleSince = 0;
+      if (Array.isArray(m.can) && m.can.includes('updated')) canTell.add(send);
+      tell();
       return true;
     }
   }

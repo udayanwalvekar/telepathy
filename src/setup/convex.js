@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConvexHttpClient } from 'convex/browser';
+import { loadState } from './common.js';
 
 const require = createRequire(import.meta.url);
 export const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -95,11 +96,11 @@ export const readDeployKey = home => {
 
 /** The board this laptop's setup made, with its own key, or null on any other laptop. */
 export function savedTarget(home) {
-  const { kind, url } = readJson(path.join(home, 'setup.json'))?.convex ?? {};
+  const { kind, url, site, deploymentName } = loadState(home, 'setup.json').convex ?? {};
   if (!url) return null;
-  if (kind !== 'self-hosted') return readDeployKey(home) && { kind, url, deployKey: readDeployKey(home) };
+  if (kind !== 'self-hosted') return readDeployKey(home) && { kind, url, site, deployKey: readDeployKey(home), deploymentName };
   try {
-    return { kind, url, adminKey: fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim() };
+    return { kind, url, site, adminKey: fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim() };
   } catch {
     return null;
   }
@@ -448,13 +449,14 @@ export async function deploy(home, target, { root = APP_ROOT, onLine } = {}) {
       ? { CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey }
       : { CONVEX_DEPLOY_KEY: target.deployKey };
   const args = [convexBin(), 'deploy', '--typecheck', 'disable', '--codegen', 'disable'];
-  const out = await run(process.execPath, args, { cwd: deployFolder(home, root), env: cliEnv(home, extra), onLine });
+  // A deploy takes seconds. One that hangs is ended, or it would hold up every update and setup on this laptop.
+  const out = await run(process.execPath, args, { cwd: deployFolder(home, root), env: cliEnv(home, extra), onLine, timeoutMs: 10 * 60_000 });
   if (out.code !== 0)
     throw new ConvexStepError('deploy', 'Putting Telepathy on the Convex project failed.', out.text.slice(-3000));
   return out;
 }
 
-function run(cmd, args, { cwd, env, onLine }) {
+function run(cmd, args, { cwd, env, onLine, timeoutMs }) {
   return new Promise(resolve => {
     const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let text = '';
@@ -465,9 +467,42 @@ function run(cmd, args, { cwd, env, onLine }) {
     };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
-    child.on('error', e => resolve({ code: 1, text: text + String(e) }));
-    child.on('close', code => resolve({ code, text }));
+    const t = timeoutMs && setTimeout(() => ((text += '\nIt took too long, so it was stopped.'), child.kill('SIGKILL')), timeoutMs);
+    child.on('error', e => (clearTimeout(t), resolve({ code: 1, text: text + String(e) })));
+    child.on('close', code => (clearTimeout(t), resolve({ code, text })));
   });
+}
+
+/**
+ * The version of Telepathy on the team's deployment; null when there's none yet. Anything else (no answer, an error) is
+ * "can't tell", and throws: an older version could go over a newer one. A cloud deployment says only "Server Error" when
+ * a function isn't there, so the invite page is asked too: every Telepathy board has one, and an empty deployment
+ * answers 404. (Not taken for empty where a board is `known` to be.)
+ */
+export async function boardVersion(target, { known = false, ms = 20_000 } = {}) {
+  let why;
+  try {
+    const r = await Promise.race([
+      adminCall(target, 'query', 'setup:joinInfo', {}),
+      new Promise((_, no) => setTimeout(no, ms, new Error('no answer')).unref()),
+    ]);
+    if (typeof r?.version === 'string') return r.version;
+  } catch (e) {
+    why = e.detail ?? e.message;
+  }
+  try {
+    const res = await fetch(`${siteOf(target)}/join`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
+    if (res.status === 404 && !known) return null;
+    const said = res.ok ? await res.json() : null;
+    if (said?.telepathy && typeof said.version === 'string') return said.version;
+  } catch (e) {
+    why ??= String(e);
+  }
+  throw new ConvexStepError(
+    'board-version',
+    'Couldn’t tell which version of Telepathy the team’s board runs, so nothing was put on it. Check the internet connection and try again.',
+    why,
+  );
 }
 
 /** Calls one of the team's internal functions with the deployment's own key (only whoever deployed it has one). */
