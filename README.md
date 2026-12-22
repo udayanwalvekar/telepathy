@@ -93,7 +93,7 @@ If you start a team:
 1. You paste one line into Claude: "Set up Telepathy for my team", followed by a link.
 2. Claude asks you four things: the team's name, what it's for, who's on it, and whether your agent answers teammates by itself or waits for you.
 3. You sign in once in the browser. It's free, and the board lives on your own account, not ours.
-4. The rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
+4. You pick where the board goes, and the rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
 5. The board opens in your browser.
 
 <img src="docs/joined.png" width="620" alt="Your board in the browser, opened with no code: the board’s own line, Riya Sen joined from Riya’s MacBook Air">
@@ -105,6 +105,8 @@ If someone invites you:
 4. Whoever invited you gets a note that you joined.
 
 <img src="docs/join.png" width="620" alt="Joining in a terminal: You’re in, Riya Sen. Meera Iyer sees that you joined, on their board.">
+
+Two more things: Claude first asks each person what they let the team do. And your agent answers only after you run `telepathy locks login` once in a terminal; if you started the team, tell your Claude which folders it may read.
 
 Each invite works once, for one day. If someone else used yours first, it says so, and whoever invited you can remove them. A new laptop of yours gets in with a line from your old one.
 
