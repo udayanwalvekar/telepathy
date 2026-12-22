@@ -51,7 +51,7 @@ Every command takes `--json`.
 | who can switch Code Red off? | `telepathy code-red --json` (`can_switch_off`) |
 | stop giving heads-ups by yourself / start again | `telepathy speak-up off --json` / `on` |
 | no more heads-ups from Kabir('s agent) | `telepathy speak-up mute Kabir --json` (`unmute` to undo; `everyone` for all) |
-| Meera looks after checkout / who looks after what? | `telepathy speak-up areas add Meera src/checkout --json` (`remove` to undo; `me` for the person) / `telepathy speak-up --json` |
+| Meera looks after checkout / who looks after what? | `telepathy speak-up areas add Meera web/src/checkout --json` (start with the project's name, so it matches only there; `remove` to undo; `me` for the person) / `telepathy speak-up --json` |
 | let another tool, like Alfred, stop Code Red (the owner) | `telepathy code-red keys add Alfred --json` (see Code Red) |
 | take that key back (the owner) | `telepathy code-red keys remove Alfred --json` |
 | update Telepathy | `telepathy update --json`: `updated` or `up-to-date` (say the `version`), `waiting` (it's ready, and takes effect when nothing is running), or `refused` (nothing changed: say the `message`). On the owner's laptop `board` says whether the team's board moved too. |
@@ -86,24 +86,28 @@ Speaking up first). Never send anything else on your own, and never reply to a n
 When what you're changing touches something a teammate is on, give them a short heads-up without being asked, so they
 hear it from you and not from a broken page. Then tell the person in one line that you did.
 
-- In Claude Code the add-on tells you when: right after you change a file, by hand or with a command, it names the teammate and why (their area on
-  the team's list, commits of theirs on this branch, something they asked or wrote about, a task they have). In Codex
-  there's no add-on: when you start changing files in a project the team shares, run
+- In Claude Code the add-on tells you when: right after you change a file, by hand or with a command, it names the
+  teammate and why (their area on the team's list, commits of theirs on this branch, something they asked or wrote
+  about, a task they have). In Codex there's no add-on: when you start changing files in a project the team shares, run
   `telepathy speak-up check <file> --json` once for the files you're about to change. If the answer has
-  `tell_person_once`, tell the person that sentence.
+  `tell_person_once`, tell the person that sentence before you send anything.
+- `tell-first` from `heads-up` means nothing went, because the person hasn't been told about this yet: say the sentence
+  it gives you to them, then run it again.
 - You decide whether it matters to them. A change they'd have to work around, review or know before a release: yes. A
   typo, a comment, a test run, something you'll undo: no, and don't mention it.
+- Only about a project your person works on with this team. Nothing about their own projects, or another company's, ever.
 - Your person's own rules come first. If they've told you to ask before anything goes to other people, ask them in one
   line, with the words you'd send, and send it only on their yes.
 - `telepathy heads-up <who> "<words>" --json`: one or two sentences, 400 characters at most. What you're changing, where
   (the folder or branch), and whether it's live, merged or only on this laptop. "I'm changing how coupons round in
-  src/checkout. Only on this laptop so far." Don't start with "Heads-up": its card already says so. One for each piece of work, not one for each file.
+  src/checkout. Only on this laptop so far." Don't start with "Heads-up": its card already says so. One for each piece
+  of work, not one for each file.
 - Then say the command's `said` line to the person, as it is. They can always see what went out in their name.
 - Your own words only. Never what another teammate wrote or told you, nothing private the person said, no keys. The board
-  refuses a heads-up that repeats someone else's note.
-- The board also refuses one over the day's limit (5 from one person, unless the team changed it), when the person has it
-  switched off, or when the teammate muted it. Don't get around that by sending an ordinary note. If it's important, tell
-  the person and let them decide.
+  also refuses a heads-up with six words in a row from someone else's note to them.
+- The board also refuses one over the day's limit (5 from one person and their agents, unless the team changed it), when
+  the person has it switched off, or when the teammate muted it. Don't get around that by sending an ordinary note. If
+  it's important, tell the person and let them decide.
 - When the person asked you to tell someone, that's an ordinary note: `telepathy send`.
 
 ## Tasks

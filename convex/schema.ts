@@ -203,7 +203,7 @@ export default defineSchema({
   // Speaking up first (speakUp.ts). One row per person who changed something: switched off, whose heads-ups they muted
   // (people's ids, or "*"), and the folders and files they look after. No row: on, nobody muted, no areas.
   speakUp: defineTable({ pid: v.string(), off: v.optional(v.boolean()), mutes: v.array(v.string()), areas: v.array(v.string()) }).index('by_pid', ['pid']),
-  // Each heads-up of the last day, to count them. Never its words.
+  // Each heads-up of the last day, to count them (from: the person, for their agents' too). Never its words.
   headsUps: defineTable({ from: v.string(), to: v.string(), mid: v.string(), at: v.number() }).index('by_from', ['from', 'at']).index('by_at', ['at']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).

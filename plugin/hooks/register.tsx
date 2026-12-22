@@ -168,16 +168,18 @@ async function handle($: $, raw: string) {
   }
 }
 
-/** The line a heads-up that went leaves in the command's output: `said` in its JSON, or the line itself. Whole: the
- * person is promised its exact words (400 characters at most, and a name). */
-function saidIn(stdout: string | undefined) {
-  const text = stdout ?? ''
-  try {
-    const said = JSON.parse(text.slice(text.indexOf('{'))).said
-    if (typeof said === 'string') return oneLine(said, 500)
-  } catch {}
-  const line = text.split('\n').find(l => /^Told .+: “/.test(l))
-  return line ? oneLine(line, 500) : undefined
+/** The lines heads-ups that went leave in a command's output, one each: `said` in its JSON, or the line itself. Whole:
+ * 400 characters at most, and a name. */
+function saidIn(printed: string | undefined) {
+  return (printed ?? '').split('\n').flatMap(l => {
+    if (/^Told .+: “/.test(l)) return [oneLine(l, 500)]
+    try {
+      const said = JSON.parse(l.slice(l.indexOf('{'))).said
+      return typeof said === 'string' ? [oneLine(said, 500)] : []
+    } catch {
+      return []
+    }
+  })
 }
 
 /** In a copy of the repo (or the copy setup installed), its own command; otherwise empty: the one setup put in
@@ -535,33 +537,33 @@ export const register: Register = on => {
   // ---- Speaking up first ----------------------------------------------------------------------------------------
 
   // Claude changed a file: if it touches something a teammate is on, Claude hears who, right after the change, and
-  // decides whether to give them a heads-up (speak-up.js). Asked while the change is made, so it holds nothing up.
+  // decides whether to give them a heads-up (speak-up.js). Asked only once the change is made: one that failed touches
+  // nobody, and the next try is asked about.
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const path = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
-    const asked = child ? helper($, { op: 'touching', path }, 4000).catch(() => undefined) : undefined
     const r = await next(e)
-    if (r.deny !== undefined || r.isError) return r
-    const nudge = nudgeWords((await asked)?.touches)
+    if (r.deny !== undefined || r.isError || !child) return r
+    const nudge = nudgeWords((await helper($, { op: 'touching', path }, 2500).catch(() => undefined))?.touches)
     return nudge ? { ...r, context: [...(r.context ?? []), nudge] } : r
   }).catch(($, e, next) => next(e))
 
   // Commands. A heads-up went: the person sees it said so, whatever Claude says about it, a subagent's too (Claude Code
-  // cuts a long toast short: the whole of it is in Claude's own line, and on their board). Any
-  // other command that may have changed files (sed, a script) is asked about like a change is: the helper looks at which
-  // files changed since it started.
+  // cuts a long toast short: the whole of it is in Claude's own line, and on their board). Any other command that may
+  // have changed files (sed, a script) is asked about like a change is: the helper looks at which files changed since.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const since = await $.clock.now().catch(() => undefined)
     const cwd = await $.session.cwd().catch(() => undefined)
     const r = await next(e)
-    if (r.deny !== undefined || r.isError) return r
+    if (r.deny !== undefined) return r
     if (/\bheads-up\b/.test(e.command) && /telepathy|cli\.js/i.test(e.command)) {
-      const said = saidIn(r.result?.stdout)
-      if (said) $.ui.toast(said)
+      // One of several may have gone before another was refused.
+      for (const said of saidIn(r.isError ? r.text : r.result?.stdout)) $.ui.toast(said)
       return r
     }
+    // One that failed may have changed files before it did.
     if (!child || r.isReadOnly || since === undefined || cwd === undefined) return r
     const dirs = foldersOf(cwd, e.command)
-    const nudge = nudgeWords((await helper($, { op: 'touching', dirs, since }, 2500).catch(() => undefined))?.touches)
+    const nudge = nudgeWords((await helper($, { op: 'touching', dirs, since }, 2500).catch(() => undefined))?.touches, { command: true })
     return nudge ? { ...r, context: [...(r.context ?? []), nudge] } : r
   }).catch(($, e, next) => next(e))
 

@@ -37,9 +37,9 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
 | **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. A task to yourself always goes. | You |
-| **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person's agents send at most 5 a day. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
-| **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. | You |
-| **Who looks after what** | The folders or files each person looks after, like `src/checkout`. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
+| **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person and their agents send at most 5 a day between them. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
+| **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent is told that you muted it. | You |
+| **Who looks after what** | The folders or files each person looks after, like `web/src/checkout`, starting with the project's name. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
@@ -106,11 +106,11 @@ When they deal with it in Claude, by pressing Read, Reply or Ask Claude on its c
 
 ### Will my agent message people without asking me?
 
-Only to give a heads-up. When your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it asks you first here too.
+Only to give a heads-up. When your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it's told to ask you first here too.
 
-It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on.
+It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on. It does this only in projects your team works on together: a teammate has commits in the project, or your team's list names it.
 
-Your agents send at most 5 a day. A busy person sends a note or two a day, so 5 leaves plenty of room, and an agent that gets confused stops early. A heads-up that repeats what another teammate wrote to you is refused.
+You and your agents send at most 5 a day between you. A busy person sends a note or two a day, so 5 leaves plenty of room, and an agent that gets confused stops early. Your agent is told never to pass on what someone else wrote to you. The board also refuses a heads-up that has six words in a row from it.
 
 To stop it, tell your Claude "stop giving heads-ups". To stop hearing them from someone, tell your Claude "mute heads-ups from Kabir".
 

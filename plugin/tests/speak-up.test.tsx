@@ -11,7 +11,7 @@ import { frameNote, receiptWords } from '../hooks/core.js'
 import { SPEAK_UP_NOTICE, foldersOf, saidWords } from '../hooks/speak-up.js'
 
 const NOW = Date.UTC(2026, 11, 22, 9, 30)
-const MEERA = { id: 'p_meera', name: 'Meera Rao', why: 'area', match: 'src/checkout' }
+const MEERA = { id: 'p_meera', name: 'Meera Rao', why: 'area', match: 'src/checkout', project: 'web' }
 const UP = {
   id: 'm_0123456789abcdef01234567',
   from: 'p_kabir',
@@ -85,7 +85,8 @@ test('a change that touches a teammate: Claude reads who and why right after it,
   const r = await call($, s, EDIT)
   expect(r.result).toBe('ran')
   expect(r.context?.length).toBe(1)
-  expect(r.context![0]).toContain('Meera Rao: src/checkout is their area')
+  expect(r.context![0]).toContain('Meera Rao: in web, src/checkout is their area')
+  expect(r.context![0]).toContain('isn\'t a project your person works on with this team')
   expect(r.context![0]).toContain('telepathy heads-up p_meera "<your words>" --json')
   expect(r.context![0]).toContain('not from a teammate')
   expect(s.ops.filter(o => o.op === 'touching').map(o => o.path)).toEqual(['/work/src/checkout/pay.ts'])
@@ -101,7 +102,8 @@ test('a change made by a command counts too: the helper hears where it ran and s
   on('session.cwd', () => ({ value: '/work' }) as never)
   await start($, s)
   const r = await call($, s, { tool: 'Bash', command: "cd /else && sed -i '' 's/floor/ceil/' src/checkout/pay.ts" })
-  expect(r.context?.[0]).toContain('Meera Rao: src/checkout is their area')
+  expect(r.context?.[0]).toContain('Meera Rao: in web, src/checkout is their area')
+  expect(r.context?.[0]).toContain('a file that changed while your command ran')
   const asked = s.ops.filter(o => o.op === 'touching') as unknown as { dirs: string[]; since: number }[]
   expect(asked.map(o => [o.dirs, o.since])).toEqual([[['/else', '/work'], NOW + 40]])
   readOnly = true
@@ -121,6 +123,7 @@ test('a change that touches nobody reads as it always did', async ($, on) => {
   const r = await call($, s, EDIT)
   expect(r).toMatchObject({ result: 'ran' })
   expect(r.context).toBe(undefined)
+  expect(s.ops.filter(o => o.op === 'touching').length).toBe(1) // it was asked
 })
 
 test('the helper says nothing: the change goes through all the same, and Claude reads nothing extra', async ($, on) => {
@@ -129,14 +132,19 @@ test('the helper says nothing: the change goes through all the same, and Claude 
   const r = await call($, s, EDIT, 500)
   expect(r.result).toBe('ran')
   expect(r.context).toBe(undefined)
+  expect(s.ops.filter(o => o.op === 'touching').length).toBe(1)
 })
 
-test('a change that was refused says nothing about anyone', async ($, on) => {
-  const s = standIn(on, { answer: () => ({ ok: true, touches: [MEERA] }), tool: () => ({ deny: 'Not here' }) })
+test('a change that was refused says nothing about anyone and isn’t asked about, so the next try is', async ($, on) => {
+  let ran = false
+  const s = standIn(on, { answer: () => ({ ok: true, touches: [MEERA] }), tool: () => (ran ? { result: 'ran' } : { deny: 'Not here' }) })
   await start($, s)
   const r = await call($, s, EDIT)
   expect(r.deny ?? '').toContain('Not here')
   expect(r.context).toBe(undefined)
+  expect(s.ops.filter(o => o.op === 'touching').length).toBe(0)
+  ran = true
+  expect((await call($, s, EDIT)).context?.[0]).toContain('Meera Rao')
 })
 
 test('a heads-up went: the person sees its exact words; a refused one, and other commands, say nothing', async ($, on) => {
@@ -155,9 +163,15 @@ test('a heads-up went: the person sees its exact words; a refused one, and other
   expect(s.toasts[2]).toBe(long)
   stdout = JSON.stringify({ status: 'error', code: 'heads-up-muted', message: 'Not sent' })
   await call($, s, cmd)
+  expect(s.toasts.length).toBe(3)
+  // Two sent by one command: both are said.
+  const other = saidWords('Kabir Shah', 'I’m moving lib/pricing.ts.')
+  stdout = [JSON.stringify({ ok: true, said }), JSON.stringify({ ok: true, said: other })].join('\n') + '\n'
+  await call($, s, cmd)
+  expect(s.toasts.slice(3)).toEqual([said, other])
   stdout = said
   await call($, s, { tool: 'Bash', command: 'cat notes.txt' })
-  expect(s.toasts.length).toBe(3)
+  expect(s.toasts.length).toBe(5)
 })
 
 test('at the other end: the card names their agent, and opened, says it came by itself and how to stop them', async ($, on) => {

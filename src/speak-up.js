@@ -4,6 +4,8 @@
 //   - what a teammate asked, told or answered THIS person about in the last week, and tasks this person gave them, when
 //     they name the file, its folder or the branch
 //   - a teammate with commits on this branch that aren't on the main branch
+// Only in a project the team works on together: in git, with a remote, and either a teammate has commits in it or the
+// team's list names it. The person's own projects, or another company's, are nobody else's business.
 // It happens here, not on the board: the board never hears which files a person works on. And it answers with names, why,
 // and the matching part of Claude's own path: a word a teammate wrote never leaves this file, so nothing they write can
 // reach a chat with tools on.
@@ -21,6 +23,8 @@ const PLACE_MS = 30_000; // and what git said
 const OLD_BOARD_MS = 600_000; // a board without heads-ups is asked again this often: its owner may have updated it
 export const AT_ONCE = 3; // teammates named to Claude after one change
 const FILES = 200; // looked at after one command
+const FIRST_WAIT_MS = 1000; // for the board, once: a board that can't be reached never holds up someone's work
+const THIS_BRANCH = 'this branch'; // said instead of its name, which anyone could have chosen
 
 export const NO_SPEAK_UP = 'Your team’s board can’t take heads-ups yet. Its owner updates it with: telepathy setup. Nothing was sent.';
 const oldBoard = () => new TelepathyError('no-speak-up', NO_SPEAK_UP);
@@ -83,16 +87,18 @@ function folderOf(file) {
 const MAIN = new Set(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'staging', 'production', 'release', 'head']);
 
 /** The project a folder is in, from git: its root, its name (as its remote calls it), the branch, and who else has
- * commits on that branch that aren't on the main one (two weeks back). Null outside git. */
+ * commits on that branch that aren't on the main one (two weeks back). Null outside git, and for one with no remote. */
 async function projectOf(dir) {
   const root = await git(dir, 'rev-parse', '--show-toplevel');
   if (!root) return null;
   const [branch, remote, head] = await Promise.all([
     git(root, 'symbolic-ref', '--short', '-q', 'HEAD'),
-    git(root, 'remote', 'get-url', 'origin'),
+    git(root, 'remote', 'get-url', 'origin').then(async u => u || git(root, 'remote', 'get-url', ((await git(root, 'remote')) ?? '').split('\n')[0] || 'origin')),
     git(root, 'symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'),
   ]);
-  const name = (remote ?? '').split(/[/:]/).filter(Boolean).at(-1)?.replace(/\.git$/, '') || path.basename(root);
+  if (!remote) return null;
+  const name = remote.split(/[/:]/).filter(Boolean).at(-1)?.replace(/\.git$/, '') || path.basename(root);
+  const names = async (...a) => [...new Set(((await git(root, '-c', 'log.showSignature=false', 'log', '--format=%an', ...a)) ?? '').split('\n').filter(Boolean))];
   let authors = [];
   if (branch && !MAIN.has(branch.toLowerCase())) {
     let main = null;
@@ -101,20 +107,19 @@ async function projectOf(dir) {
         main = ref;
         break;
       }
-    if (main) authors = [...new Set(((await git(root, '-c', 'log.showSignature=false', 'log', '--no-merges', '--since=14.days', '-n', '50', '--format=%an', 'HEAD', '--not', main)) ?? '').split('\n').filter(Boolean))];
+    if (main) authors = await names('--no-merges', '--since=14.days', '-n', '50', 'HEAD', '--not', main);
   }
-  return { root, name, branch: branch || null, authors };
+  return { root, name, branch: branch || null, authors, worked: await names('-n', '1000') };
 }
 
 /**
- * The files in `dir`'s project that changed since `since` and aren't committed: what a command just did, whichever way
+ * The files in the project at `root` that changed since `since` and aren't committed: what a command just did, whichever way
  * it did it (sed, a script, a move). A file it took away counts when its folder changed since. Not seen: a change the
  * same command also committed, and one outside git.
  */
-export async function changedSince(dir, since) {
-  const root = await git(dir, 'rev-parse', '--show-toplevel');
+export async function changedSince(root, since) {
   // Two paths for a file that moved: its new one, then its old one, both of them places it touched.
-  const out = root && (await gitOut(root, 1500, 'status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules'));
+  const out = await gitOut(root, 1500, 'status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules');
   if (!out) return [];
   const files = [];
   const pieces = out.split('\0').filter(Boolean);
@@ -133,7 +138,7 @@ export async function changedSince(dir, since) {
   return files.map(f => path.join(root, f)).filter(f => (at(f) ?? at(path.dirname(f)) ?? 0) >= since).slice(0, FILES);
 }
 
-/** Where a file is, in parts: ['web', 'src', 'checkout', 'pay.ts'] in the project `web`; outside git, its last folders. */
+/** Where a file is, in parts: ['web', 'src', 'checkout', 'pay.ts'] in the project `web`. */
 export function placeIn(file, project) {
   const dir = folderOf(file);
   let real = path.resolve(file);
@@ -141,10 +146,7 @@ export function placeIn(file, project) {
     // git answers with real paths (/private/tmp for /tmp).
     real = path.join(fs.realpathSync(dir), path.relative(dir, real));
   } catch {}
-  if (project) return { parts: [project.name, ...path.relative(project.root, real).split(path.sep)], own: 1, branch: project.branch, authors: project.authors };
-  const home = path.relative(os.homedir(), real);
-  const parts = (home.startsWith('..') ? real : home).split(path.sep).filter(Boolean).slice(-5);
-  return { parts, own: 0, branch: null, authors: [] };
+  return { parts: [project.name, ...path.relative(project.root, real).split(path.sep)], branch: project.branch, authors: project.authors, worked: project.worked };
 }
 
 // ---------- Does it touch? ----------
@@ -168,16 +170,16 @@ const COMMON = new Set(
 );
 const distinct = s => !COMMON.has(stem(s).toLowerCase());
 
-/** The part of this place a message names (the file, a folder of it, a path into it, the branch), or null. What comes
- * back is always the place's own spelling, never the message's. */
+/** The part of this place a message names (the file, a folder of it, a path into it, or "this branch"), or null. What
+ * comes back is always the place's own spelling, never the message's. */
 export function namedIn(text, place) {
-  const { parts, own, branch } = place;
-  const inside = parts.slice(own); // the project's own name alone names everything in it
+  const { parts, branch } = place;
+  const inside = parts.slice(1); // the project's own name alone names everything in it
   const file = parts.at(-1);
   for (const raw of String(text ?? '').split(/[\s"'`“”‘’()[\]{}<>,;|*]+/)) {
     const token = raw.replace(/[.:!?]+$/, '').replace(/(:\d+)+$/, '');
     if (!token) continue;
-    if (branch && !MAIN.has(branch.toLowerCase()) && /[-/_\d]/.test(branch) && branch.length >= 4 && same(token, branch)) return branch;
+    if (branch && !MAIN.has(branch.toLowerCase()) && /[-/_\d]/.test(branch) && branch.length >= 4 && same(token, branch)) return THIS_BRANCH;
     const segs = token.split('/').filter(s => s && s !== '.' && s !== '..');
     // A path into this one: at least two parts of it side by side, one of them its own (a link's or a full path's end counts).
     for (let i = 0; i + 2 <= segs.length; i++) {
@@ -210,25 +212,30 @@ function authorOf(author, people) {
 const RANK = { area: 0, branch: 1, task: 2, question: 3, note: 4 };
 
 /**
- * Who a change at `place` touches: [{ id, name, why, match }], the strongest reason for each, strongest first. `board`:
+ * Who a change at `place` touches: [{ id, name, why, match, project, key }], the strongest reason for each, strongest first
+ * (`key`: the same thing again, for whoever keeps track). `board`:
  * what speakUp.look said, with every recent message this laptop has read. Left out: this person, agents and guests,
- * anyone who muted them, and anyone they already wrote to about it in the last day. Whoever shows them names AT_ONCE.
+ * anyone who muted them, and anyone they already wrote to about it in the last day. Nobody at all in a project the team
+ * doesn't work on together. Whoever shows them names AT_ONCE.
  */
 export function touching(place, { me, people, board, now = Date.now() }) {
-  const team = Object.fromEntries(people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest' && !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
+  const mates = people.filter(p => p.id !== me && !p.agent_of && p.role !== 'guest');
+  const listed = (board.areas ?? []).some(a => a.areas.some(x => same(x.split('/')[0], place.parts[0])));
+  if (!listed && !place.worked.some(author => mates.includes(authorOf(author, people)))) return [];
+  const team = Object.fromEntries(mates.filter(p => !board.muted_by?.includes(p.id)).map(p => [p.id, p]));
   const found = new Map();
   const add = (id, why, match) => {
     if (!match || !team[id]) return;
-    if (!found.has(id) || RANK[why] < RANK[found.get(id).why]) found.set(id, { id, name: cleanName(team[id].name), why, match });
+    if (!found.has(id) || RANK[why] < RANK[found.get(id).why]) found.set(id, { id, name: cleanName(team[id].name), why, match, project: place.parts[0], key: [id, place.parts[0], match === THIS_BRANCH ? place.branch : match].join(' ') });
   };
   for (const a of board.areas ?? []) for (const x of a.areas) add(a.person, 'area', inArea(x, place));
-  for (const author of place.authors) add(authorOf(author, people)?.id, 'branch', place.branch);
+  for (const author of place.authors) add(authorOf(author, people)?.id, 'branch', THIS_BRANCH);
   for (const t of board.tasks ?? []) if (['waiting', 'running', 'blocked', 'done'].includes(t.state)) add(t.to, 'task', namedIn(t.text, place));
   for (const m of board.recent ?? []) if (m.to === me) add(m.from, m.kind === 'question' ? 'question' : 'note', namedIn(m.text, place));
   for (const m of board.recent ?? []) {
     // They know: this person, or a chat of theirs, wrote to them about it today.
     const t = m.from === me && m.sent_at > now - DAY ? found.get(m.to) : null;
-    if (t && (namedIn(m.text, place) || m.text.toLowerCase().includes(t.match.toLowerCase()))) found.delete(m.to);
+    if (t && (namedIn(m.text, place) || (t.match !== THIS_BRANCH && m.text.toLowerCase().includes(t.match.toLowerCase())))) found.delete(m.to);
   }
   return strongest([...found.values()]);
 }
@@ -250,7 +257,7 @@ export class Lookout {
   /** Reads the board again when what we have is a minute old: only messages since the last one. */
   async refresh() {
     if (this.reading) return this.reading;
-    if (this.board && this.now() - this.at < (this.board.old ? OLD_BOARD_MS : LOOK_MS)) return;
+    if (this.at && this.now() - this.at < (this.board?.old ? OLD_BOARD_MS : LOOK_MS)) return;
     this.reading = (async () => {
       try {
         const had = this.board?.recent ?? [];
@@ -287,23 +294,32 @@ export class Lookout {
 
   /** Whether Claude may hear of anyone: not while it's switched off, none are left today, or the person hasn't been told. */
   async open() {
-    // The first time waits for the board; after that what we have answers at once, and is read again behind it.
+    // The first time waits for the board, briefly; after that what we have answers at once, and is read again behind it.
     const read = this.refresh();
-    if (!this.board) await read;
+    if (!this.board && !this.waited) {
+      await Promise.race([read, new Promise(r => setTimeout(r, FIRST_WAIT_MS).unref())]);
+      this.waited = true;
+    }
     return this.ready && this.board.left > 0 && toldSpeakUp(this.home);
   }
 
   /** Who a command run in one of `dirs` since `since` touches, from the files it changed there. */
   async touchesSince(dirs, since) {
-    const open = [...new Set(dirs)].map(d => String(d ?? '').replace(/^~(?=\/|$)/, os.homedir())).filter(d => path.isAbsolute(d)).slice(0, 3);
-    if (!open.length || !Number.isFinite(since) || !(await this.open())) return [];
-    const files = new Set((await Promise.all(open.map(d => changedSince(d, since)))).flat());
-    return strongest((await Promise.all([...files].map(f => this.touches(f)))).flat());
+    const there = [...new Set(dirs)].map(d => String(d ?? '').replace(/^~(?=\/|$)/, os.homedir())).filter(d => path.isAbsolute(d)).slice(0, 3);
+    if (!there.length || !Number.isFinite(since) || !(await this.open())) return [];
+    // One look at each project, however many of its folders the command touched.
+    const projects = new Map((await Promise.all(there.map(d => this.project(d)))).filter(Boolean).map(p => [p.root, p]));
+    const found = await Promise.all([...projects.values()].map(async p => (await changedSince(p.root, since)).flatMap(f => this.touched(f, p))));
+    return strongest(found.flat());
   }
 
   /** Who a change to `file` touches (see touching). */
   async touches(file) {
     if (!path.isAbsolute(String(file ?? '')) || !(await this.open())) return [];
-    return touching(placeIn(file, await this.project(folderOf(file))), { me: this.me, people: this.team, board: this.board, now: this.now() });
+    const project = await this.project(folderOf(file));
+    return project ? this.touched(file, project) : [];
+  }
+  touched(file, project) {
+    return touching(placeIn(file, project), { me: this.me, people: this.team, board: this.board, now: this.now() });
   }
 }

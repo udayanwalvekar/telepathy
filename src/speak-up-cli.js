@@ -22,21 +22,21 @@ const clock = ms => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hou
 
 export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
   const home = homeDir();
-  // The command says it too, once, for a laptop where no card could (Codex, a terminal).
-  const firstTime = () => {
-    if (toldSpeakUp(home)) return {};
-    markToldSpeakUp(home);
-    return { tell_person_once: SPEAK_UP_NOTICE };
-  };
 
   if (cmd === 'heads-up') {
     const [who, ...words] = pos;
     const text = words.join(' ').trim();
     if (!who || !text) fail('Usage: telepathy heads-up <who> "<what you’re changing, and where>"');
+    // Nobody's first heads-up goes before they've been told, on a laptop where no card could tell them either (Codex, a
+    // terminal): the first try says it and sends nothing.
+    if (!toldSpeakUp(home)) {
+      markToldSpeakUp(home);
+      fail(`Not sent yet. First tell your person this, once: “${SPEAK_UP_NOTICE}” Then run the same command again.`, 'tell-first');
+    }
     try {
       const m = await giveHeadsUp(c, who, text, { chat: chatAbove(), trace: traceForSend(home) });
       const to = (await nameOf())(m.to);
-      return out({ ok: true, id: m.id, to: m.to, to_name: to, said: saidWords(to, text), ...firstTime() }, saidWords(to, text));
+      return out({ ok: true, id: m.id, to: m.to, to_name: to, said: saidWords(to, text) }, saidWords(to, text));
     } catch (e) {
       if (e?.next_at) fail(`${e.message}. The next one can go ${clock(e.next_at)}`, e.code);
       throw e;
@@ -56,20 +56,24 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
     if (!who) fail(`Usage: telepathy speak-up ${what} <who | everyone>`);
     const all = /^(everyone|all|\*)$/i.test(who);
     const p = all ? { id: '*' } : await c.findPerson(who);
-    await setMute(c, p.id, what === 'mute');
+    const { mutes } = await setMute(c, p.id, what === 'mute');
     const from = all ? 'anyone’s agent' : `${cleanName(p.name)}’s agent`;
+    if (what === 'unmute' && mutes.includes('*')) return out({ ok: true, muted: true, who: p.id, everyone_muted: true }, `Still muted: you have everyone’s heads-ups muted. To hear them again: telepathy speak-up unmute everyone`);
     return out({ ok: true, muted: what === 'mute', who: p.id }, what === 'mute' ? `Muted: heads-ups from ${from} no longer reach you. Notes they ask for still do.` : `Heads-ups from ${from} reach you again.`);
   }
   if (what === 'check') {
     if (!rest.length) fail('Usage: telepathy speak-up check <file>...');
-    const first = firstTime();
+    const first = !toldSpeakUp(home);
+    if (first) markToldSpeakUp(home);
     const lookout = new Lookout({ home, look: since => look(c, since), people: () => c.people(), me });
     await look(c); // a board without heads-ups says so here
+    await lookout.refresh();
     const found = new Map();
     for (const f of rest) for (const t of await lookout.touches(path.resolve(f))) if (!found.has(t.id)) found.set(t.id, t);
-    const touches = [...found.values()].slice(0, AT_ONCE);
+    const touches = [...found.values()].slice(0, AT_ONCE).map(({ key, ...t }) => t);
     const { nudgeWords } = await import('../plugin/hooks/speak-up.js');
-    return out({ ok: true, touches, what_to_do: nudgeWords(touches), ...first }, nudgeWords(touches) ?? 'Nobody on the team, as far as the board, this branch and your own notes show.');
+    const todo = nudgeWords(touches);
+    return out({ ok: true, touches, what_to_do: todo, ...(first ? { tell_person_once: SPEAK_UP_NOTICE } : {}) }, [...(first ? [SPEAK_UP_NOTICE, ''] : []), todo ?? 'Nobody on the team, as far as the board, this branch and your own notes show. Only projects a teammate has commits in, or the team’s list names, are looked at.'].join('\n'));
   }
 
   const now = await look(c);

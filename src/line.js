@@ -63,6 +63,8 @@ export { HELPER_STOPPED };
 const TOLD_CARD = 't_trace';
 /** And the one that tells them their Claude speaks up first, before it can. */
 const SPEAK_UP_CARD = 't_speak-up';
+/** How long who-does-this-touch may take: less than the add-on waits for it (2.5 s, plugin/hooks/register.tsx). */
+const TOUCHING_MS = 2000;
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -239,7 +241,10 @@ export class LineHub {
     try {
       if (!this.lookout || toldSpeakUp(this.home)) return;
       await this.lookout.refresh();
-      if (!this.lookout.ready || this.closed || toldSpeakUp(this.home)) return;
+      if (this.closed || toldSpeakUp(this.home)) return;
+      // The board couldn't be read, or has no heads-ups yet: tried again, so the card still comes once it can.
+      if (!this.lookout.board || this.lookout.board.old) return void setTimeout(() => void this.tellSpeakUp(), this.lookout.board ? 601_000 : 61_000).unref();
+      if (!this.lookout.ready) return;
       fs.rmSync(this.inbox.file(SPEAK_UP_CARD, 'done'), { force: true });
       this.inbox.add({ id: SPEAK_UP_CARD, from: '', from_name: 'Board', kind: 'speak-up', board_line: 'speak-up', text: SPEAK_UP_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
       this.showAll();
@@ -523,11 +528,14 @@ export class LineHub {
       // Claude in this chat changed a file, or ran a command that may have: the teammates that touches, each named once
       // per chat for each thing.
       touching: async x => {
-        const all = !this.lookout ? [] : x.path ? await this.lookout.touches(x.path) : await this.lookout.touchesSince(Array.isArray(x.dirs) ? x.dirs : [], x.since);
+        if (!this.lookout) return { ok: true, touches: [] };
+        const look = x.path ? this.lookout.touches(x.path) : this.lookout.touchesSince(Array.isArray(x.dirs) ? x.dirs : [], x.since);
+        // Sooner than the chat gives up on it: a slow one is left out, and not counted as told.
+        const all = await Promise.race([look, new Promise(r => setTimeout(r, TOUCHING_MS, []).unref())]);
         c.named ??= new Set();
-        const touches = all.filter(t => !c.named.has(`${t.id} ${t.match}`)).slice(0, AT_ONCE);
-        for (const t of touches) c.named.add(`${t.id} ${t.match}`);
-        return { ok: true, touches };
+        const touches = all.filter(t => !c.named.has(t.key)).slice(0, AT_ONCE);
+        for (const t of touches) c.named.add(t.key);
+        return { ok: true, touches: touches.map(({ key, ...t }) => t) };
       },
       turn: () => (keepTurn(this.home, (c.claude ??= chatProcess(c.pid))), { ok: true }),
       reply: async x => {

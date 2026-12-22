@@ -4,7 +4,7 @@
 //   - the team's messaging rules, as for any note; to people only, never a guest or an agent
 //   - its person can switch it off, for their agents too; the owner can switch it off for the whole team
 //   - the teammate can mute heads-ups from someone, or everyone's; notes people ask for still arrive
-//   - 5 a day from one person (the team can change it), 400 characters each
+//   - 5 a day from one person, their agents' included (the team can change it), 400 characters each
 //   - never another teammate's words passed on
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
@@ -31,6 +31,9 @@ async function isOff(ctx: QueryCtx, me: Person) {
   if ((await prefs(ctx, me.pid))?.off) return true;
   return !!me.agentOf && !!(await prefs(ctx, me.agentOf))?.off;
 }
+
+/** Whose count a heads-up is on: its person's, whichever of their laptops or agents sends it. */
+const counted = (me: Person) => me.agentOf ?? me.pid;
 
 /** How many can still go now, and when the next one can if none. */
 async function room(ctx: QueryCtx, pid: string, now: number) {
@@ -72,12 +75,12 @@ export async function takeHeadsUp(ctx: MutationCtx, me: Person, to: Person, m: {
   if (mutes.includes('*') || mutes.includes(me.pid) || (me.agentOf && mutes.includes(me.agentOf)))
     throw refuse('heads-up-muted', `Not sent: ${to.name} has heads-ups from your agent muted. A note you ask for still goes`);
   if (m.text.length > HEADS_UP_CHARS) throw refuse('heads-up-long', `Not sent: a heads-up is short, up to ${HEADS_UP_CHARS} characters`);
-  const { max, left, next_at } = await room(ctx, me.pid, now);
+  const { max, left, next_at } = await room(ctx, counted(me), now);
   if (!max) throw refuse('heads-up-limit', 'Not sent: your team has speaking up first switched off');
   if (!left) throw refuse('heads-up-limit', `Not sent: that’s ${max} heads-up${max === 1 ? '' : 's'} in a day, the team’s limit for one person`, { next_at: next_at! });
   if (await passesOn(ctx, me, to, m.text, now))
     throw refuse('heads-up-quote', 'Not sent: it repeats what another teammate wrote. Say only what you’re changing, in your own words');
-  await ctx.db.insert('headsUps', { from: me.pid, to: to.pid, mid: m.mid, at: now });
+  await ctx.db.insert('headsUps', { from: counted(me), to: to.pid, mid: m.mid, at: now });
 }
 
 /**
@@ -124,7 +127,7 @@ export const look = query({
       .order('desc')
       .take(50);
     const tasks = gave.filter(m => m.to !== me.pid).map(m => ({ id: m.mid, to: m.to, text: m.text.slice(0, 4000), state: stateOf(m), sent_at: m.sentAt }));
-    return { status: 'ok' as const, now, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, me.pid, now)), mutes: mine?.mutes ?? [], muted_by, areas, recent, tasks };
+    return { status: 'ok' as const, now, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, counted(me), now)), mutes: mine?.mutes ?? [], muted_by, areas, recent, tasks };
   },
 });
 
