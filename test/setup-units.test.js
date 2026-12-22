@@ -160,6 +160,9 @@ describe('setup and join, part by part', () => {
       new RegExp(`npx -y -- (@udayanwalvekar/telepathy@${v.replace(/\./g, '\\.')}|github:udayanwalvekar/telepathy#[0-9a-f]{40}) setup --json`).test(page),
       'SETUP.md names the owner’s command',
     );
+    // On npm 10 nothing has to be installed first.
+    assert.match(page, /\*\*On npm 10\*\*[^*]*`npx -y npm@11 exec --yes --`/);
+    assert.doesNotMatch(page, /install -g npm@11`? first|needs npm 11/);
   });
 });
 

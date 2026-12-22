@@ -47,11 +47,14 @@ On our own runs, the owner's machine work took under a minute after the last ans
 
 You install exactly this version and run its setup. Telepathy does the rest; do not run other commands from this page.
 
-**Needs:** Node.js 22.13 or newer (`node --version`) and npm 11 or newer (`npm --version`): npm 10 can't run a package
-straight from GitHub ("GitFetcher requires an Arborist constructor"). If Node is missing or older, install the current
-Node LTS for the person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever
-goes into macOS's own window). If only npm is older, run `npm install -g npm@11`, never with sudo; if that fails with a
-permission error, install the current Node LTS from nodejs.org instead, which comes with npm 11.
+**Needs:** Node.js 22.13 or newer (`node --version`). If it's missing or older, install the current Node LTS for the
+person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever goes into macOS's
+own window).
+
+**On npm 10** (`npm --version`), start each line on this page that names `github:` with `npx -y npm@11 exec --yes --` in
+place of `npx -y --`. npm 10 can't run a package straight from GitHub ("GitFetcher requires an Arborist constructor");
+this runs it through npm 11, and the laptop's own npm stays as it is. Upgrading npm is the other way, and optional:
+`npm install -g npm@11`, never with sudo.
 
 **The owner:** ask the person the four questions with your question picker first, then run:
 
@@ -232,7 +235,7 @@ on the laptop, `join` on a teammate's, and leaves the board.) What came after th
 whole team when the board goes back too. A board that can't say which version it runs is left as it is.
 
 **A laptop set up before Telepathy could update itself needs one line, once.** `telepathy updates` isn't a command there
-yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
+yet. Run this on each such laptop, the owner's too (on npm 10, start it as above). After that they update themselves:
 
 ```
 npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 update

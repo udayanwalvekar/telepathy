@@ -214,8 +214,11 @@ if (cmd === 'login') {
       p.json.people.map(x => x.name),
       ['Udayan'],
     );
-    // A team that installs straight from GitHub: the invite page tells the teammate's agent npm 10 can't.
+    // A team that installs straight from GitHub: npm 10 can't, so the invite page has the same line through npm 11 too.
     const join = await (await fetch(`${backend.site}/join`)).text();
-    assert.ok(join.includes(`npx -y -- "${TEAM_SOURCE}" join`) && join.includes('npm 11 or newer'), join);
+    const [plain, through] = join.split('\n').filter(l => /^\s+npx /.test(l));
+    assert.ok(plain?.startsWith(`  npx -y -- "${TEAM_SOURCE}" join "<the whole line>" --json`), join);
+    assert.equal(through, plain.replace('npx -y --', 'npx -y npm@11 exec --yes --'), join);
+    assert.doesNotMatch(join, /install -g/);
   });
 });

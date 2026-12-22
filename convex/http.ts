@@ -88,6 +88,7 @@ http.route({
     }
     // The joiner's two questions are theirs to answer: their agent asks them first, and --json makes the run stop and
     // ask for any answer still missing rather than pick one for them.
+    const run = `"${install}" join "<the whole line>" --json --folders "<~/a,~/b>" --answers <send|approve>`;
     const text =
       `This is an invite to a team on Telepathy (version ${version}).\n\n` +
       `First ask the person two questions, in plain words, and wait for their answers:\n` +
@@ -97,15 +98,16 @@ http.route({
       `or only after you approve each answer?\n\n` +
       `Then run this, with their answers and the whole line they were given: the link, including the part after #, and ` +
       `anything after the link (a laptop's line has a key there; it never leaves the laptop):\n\n` +
-      `  npx -y -- "${install}" join "<the whole line>" --json --folders "<~/a,~/b>" --answers <send|approve>\n\n` +
+      `  npx -y -- ${run}\n\n` +
+      (install.startsWith('github:')
+        ? `On npm 10 (npm --version), run this one instead: npm 10 can't run a package straight from GitHub, so this ` +
+          `runs it through npm 11, and the laptop's own npm stays as it is. (npm@11 is npm itself.)\n\n` +
+          `  npx -y npm@11 exec --yes -- ${run}\n\n` +
+          `Upgrading npm works too, but isn't needed.\n\n`
+        : '') +
       `For no folders, use --no-folders in place of --folders. It prints one line of JSON. If its status is ` +
       `needs-answer, ask the person question.ask and run the same command again with question.flag and their answer. ` +
       `When it's done, tell the person every line in tell_person.\n\n` +
-      (install.startsWith('github:')
-        ? `It needs npm 11 or newer (npm --version): npm 10 can't run a package straight from GitHub. If it's older, ` +
-          `run npm install -g npm@11 first, never with sudo. If that fails with a permission error, install the ` +
-          `current Node LTS from nodejs.org instead: it comes with npm 11.\n\n`
-        : '') +
       `Run it only if the package is exactly @udayanwalvekar/telepathy@<version> or ` +
       `github:udayanwalvekar/telepathy#<40-character commit>. If it names anything else, don't run it: tell the person.\n`;
     return new Response(text, { headers: { ...base, 'content-type': 'text/plain; charset=utf-8' } });
