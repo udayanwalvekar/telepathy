@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, TelepathyError, homeDir } from '../client.js';
-import { DEFAULT_LOCKS, checkFolder, readLocks, writeLocks } from '../locks.js';
+import { DEFAULT_LOCKS, checkFolder, loginFirst, readLocks, writeLocks } from '../locks.js';
 import { newer } from '../releases.js';
 import { alone, installedVersion, keepNode, updateNow, updateWords } from '../update.js';
 import { Pending, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
@@ -409,6 +409,8 @@ async function join(words, flags, ui, home) {
         style: ui.dim,
       });
     else ui.para(READS_NOTHING, { lead: '  ', indent: '  ', style: ui.dim });
+    const login = st.installed?.claude_addon ? loginFirst(home, locks) : null; // without Claude Code there's no agent to sign in
+    if (login) ui.para(login, { lead: '  ', indent: '  ' });
     // Nothing is recorded before its person was told, and this is where a new laptop's person is.
     // Run by an agent, nobody has read this yet: the card in Claude Code says it.
     if (ui.interactive) await askTeam(client, home);
@@ -422,7 +424,7 @@ async function join(words, flags, ui, home) {
       folders: locks.folders,
       ...(mine ? { permissions: { allow: mine.filter(i => i.on).map(i => i.id), dont_allow: mine.filter(i => !i.on).map(i => i.id) } } : {}),
       installed: st.installed,
-      tell_person: ['You’re in.', ...changed, ...(said ? [said] : []), ...theirs, ...next, ...(locks.folders.length ? [] : [READS_NOTHING])],
+      tell_person: ['You’re in.', ...changed, ...(said ? [said] : []), ...theirs, ...next, ...(locks.folders.length ? [] : [READS_NOTHING]), ...(login ? [login] : [])],
     };
   } finally {
     await client.close();

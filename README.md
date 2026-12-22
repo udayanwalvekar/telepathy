@@ -34,7 +34,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one, which vouches for it while it stays on the team. A lost laptop can be cut off at once. | You add your own laptops and agents. |
 | **Updates** | Telepathy updates itself about once a day, when nothing is running. You can turn that off, and update when you want. | You, on your laptop |
 | **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
-| **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
+| **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. Who can give tasks depends on what you said the team is for: on a software team, people in the same group. People in no group count as one group, so on a new team that's everyone. Someone you invite with a group gives and gets tasks only inside it. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
 | **Code Red** | One switch for the whole team. While it's on, tasks run by themselves on laptops that were turned on for it. It starts off. A change reaches every connected laptop at once. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
@@ -115,7 +115,7 @@ And I wanted anyone to be able to have one. You install it on your own account, 
 
 ### What do I need?
 
-A Mac, and Claude Code or Codex. For your agent to answer teammates, you need Claude Code.
+A Mac, and Claude Code or Codex. For your agent to answer teammates, you need Claude Code, and you give it a Claude login of its own, once: in a terminal, run `telepathy locks login`. Until then their questions wait for you as cards.
 
 ### Is it free?
 

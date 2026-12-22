@@ -3,6 +3,7 @@
 // printed. Names go through cleanName like everywhere else; what someone typed as their laptop's name is never printed
 // ("Kabir’s laptop"), because an agent may be reading.
 import { cleanName } from '../plugin/hooks/core.js';
+import { taskStands } from '../plugin/hooks/tasks.js';
 import { endWords, isTrace, span, stepWords, timeline, whyWords } from '../convex/spans.js';
 import { TRACE_NOTICE, heardTeam, markTold, setTrace, traceState } from './trace.js';
 import { dayFacts, dayText, readDay } from './trace-day.js';
@@ -108,7 +109,7 @@ export function traceFacts(view, name) {
     items: t.items.map(i => {
       if (i.type === 'message') {
         const m = i.message;
-        return { type: 'message', id: m.id, kind: m.kind, from: m.from, from_name: name(m.from), to: m.to, to_name: name(m.to), laptop: laptop(m.from_device, m.from), reply_to: m.reply_to ?? null, at: i.at, after_ms: i.from, reached_after_ms: m.delivered_at ? Math.max(0, m.delivered_at - m.at) : null };
+        return { type: 'message', id: m.id, kind: m.kind, from: m.from, from_name: name(m.from), to: m.to, to_name: name(m.to), laptop: laptop(m.from_device, m.from), reply_to: m.reply_to ?? null, at: i.at, after_ms: i.from, reached_after_ms: m.delivered_at ? Math.max(0, m.delivered_at - m.at) : null, ...(m.task ? { task: m.task.state } : {}) };
       }
       const w = i.work;
       return {
@@ -163,6 +164,8 @@ export function traceText(view, { name, me = null, ui = PLAIN, cols = Infinity, 
       const to = `${say.whose(m.to)} laptop`;
       row(span(i.from), messageWords(m, byId.get(m.reply_to), say), ui.bold);
       row('', `${m.delivered_at ? `reached ${to} after ${span(Math.max(0, m.delivered_at - m.at))}` : `not yet on ${to}`}`, ui.dim);
+      const stands = m.kind === 'task' ? taskStands(m.task, say.who(m.to)) : null; // what the board says became of it
+      if (stands) row('', stands, ui.dim);
       row('', m.id, ui.dim);
       continue;
     }

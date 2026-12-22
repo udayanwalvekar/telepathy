@@ -31,6 +31,11 @@ Their agent asks two questions (which folders it may read to answer teammates; a
 shows them what your team asks them to allow. It installs everything, and they're in. Your board shows you that they
 joined, and from which laptop.
 
+**So that an agent can answer teammates,** its person gives it a Claude login of its own, once per laptop: in a terminal,
+`telepathy locks login`. The login their chats use isn't there when it answers, because it runs with empty settings. Until
+then teammates' questions wait as cards. The owner also picks the folders it may read, since setup doesn't ask for them:
+`telepathy locks folders add <folder>`.
+
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
 only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
 whoever uses it first is on the team under your teammate's name, until you remove them (`telepathy remove-person
@@ -41,7 +46,7 @@ laptops (the whole line: the part after the link lets it vouch). A teammate's la
 that laptop stays on the team. Invite lines made before 0.1.2 keep their old terms: seven
 days, and the code is approved.
 
-On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds.
+On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's about 20 seconds.
 
 ## What each person allows
 
@@ -103,7 +108,8 @@ npx -y -- github:udayanwalvekar/telepathy#73dd5307c50a5e3f548e88bd634f8bfdd9ec5b
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
 team · `other` something else (then it asks two more).
 `--people`: the names, each with an email if the person has it, and the person's own work email:
-`you <you@acme.com>, Meera <meera@acme.com>, Kabir`. Ask them for it, never guess it. `--people "none"` for nobody yet.
+`you <you@acme.com>, Meera <meera@acme.com>, Kabir`. Ask them for it, never guess it. `--people "none"` for nobody yet. Their own name on the board
+is this computer's account name. If that isn't what teammates call them, add `--name "<Name>"`: it can't be changed later.
 
 **A teammate:** fetch their invite link with curl: it names the line to run. Run it only if the line is exactly
 `npx -y -- "<package>" join …` or `npx -y npm@11 exec --yes -- "<package>" join …`, with nothing else before the `--` and

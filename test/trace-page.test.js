@@ -68,6 +68,7 @@ describe('a trace on the board', () => {
     assert.equal(nothing(msg('q')), 'It reached Meera’s laptop. No steps there yet.');
     assert.equal(nothing(msg('q', { answered_by: 'a' }), reply()), 'No steps to show for this one.');
     assert.equal(nothing(msg('q', { kind: 'note' }), reply()), 'No steps to show for this one.');
+    assert.equal(nothing(msg('q', { kind: 'task', task: { state: 'failed', why: 'stopped' } })), 'No steps to show for this one.', 'over, so none will come');
   });
 
   it('a card is left for its person, not shown to them, and isn’t work', () => {
@@ -154,7 +155,17 @@ describe('a trace on the board', () => {
     assert.equal(of([msg('q')], [run({ work: 'card' })]), 'No answer yet');
     assert.equal(of([task({ answered_by: 'a' }), reply({ kind: 'result', at: T0 + 13_500 })]), 'Done in 13.5 s');
     assert.equal(of([task()], [run({ work: 'run', end: 'timeout' })]), 'Didn’t finish');
-    assert.equal(of([task()]), 'No result yet');
+    assert.equal(of([task()]), 'No result yet', 'a board that keeps no task records');
+    // With a record, the board's own word for how it stands, the one its conversation shows: never "No result yet" on a
+    // task that was stopped or called off.
+    const stands = (state, more = {}, runs = []) => of([task({ task: { state, at: T0 + 9000, how: null, why: null, result: null, ...more } })], runs);
+    assert.equal(stands('failed', { why: 'stopped' }), 'Stopped before it finished');
+    assert.equal(stands('failed', { why: 'stopped' }, [run({ work: 'run', end: 'stopped', why: 'stopped' })]), 'Stopped before it finished');
+    assert.deepEqual([stands('cancelled'), stands('blocked'), stands('expired'), stands('waiting'), stands('running', { how: 'laptop' })], ['Cancelled', 'Blocked', 'Nobody took it within 3 days', 'Not started yet', 'Meera’s laptop is doing it']);
+    assert.equal(stands('done'), 'Done', 'said done in the terminal, with no result sent');
+    // One its person couldn't finish ends through a reply, so it's answered too: never "Done in 9.0 s".
+    for (const [state, says] of [['blocked', 'Blocked'], ['failed', 'Didn’t finish'], ['done', 'Done in 5.0 s']])
+      assert.equal(of([task({ answered_by: 'a', task: { state, at: T0 + 5000, how: 'command', why: null, result: 'a' } }), reply({ kind: 'result' })]), says);
     assert.equal(of([msg('q', { kind: 'note', delivered_at: null }), reply({ delivered_at: null })]), '5.0 s from start to end');
   });
 

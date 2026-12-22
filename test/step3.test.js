@@ -15,6 +15,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { scrub } from '../src/scrub.js';
 import { DEFAULT_LOCKS, NEVER_READ, checkFolder, mayAsk, neverRead, readLocks, writeLocks } from '../src/locks.js';
+import * as locks from '../src/locks.js';
 import { Guard, READER_TOOLS, makeTools } from '../src/reader.js';
 import { Answerer, answerText, checkStart, questionPrompt, runArgs, runEnv } from '../src/answerer.js';
 import { answerCard, runLine } from '../src/line.js';
@@ -502,6 +503,33 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.equal(board.sent.length, 0);
     assert.deepEqual(checkStart({ tools: ['Bash', ...READER_TOOLS], mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk' }).length, 1);
     assert.match(checkStart({ tools: READER_TOOLS, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk', apiKeySource: 'ANTHROPIC_API_KEY' }).join(), /API key/);
+  });
+
+  it('a Claude that isn’t signed in: the question comes back with the one command that fixes it', async () => {
+    const w = world();
+    const home = tmp();
+    writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], model: 'haiku' });
+    const stub = path.join(tmp(), 'claude');
+    const says = [
+      { type: 'system', subtype: 'init', tools: READER_TOOLS, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk', apiKeySource: 'none' },
+      { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' },
+    ];
+    fs.writeFileSync(stub, `#!/bin/sh\ncat <<'X'\n${says.map(l => JSON.stringify(l)).join('\n')}\nX\n`, { mode: 0o755 });
+    const error = async claude => {
+      const a = new Answerer({ home, backend: fakeBoard().backend, claude, allowApiKey: true, runBase: tmp() });
+      return (await a.handle(question('When is launch?'))).record.error;
+    };
+    assert.equal(await error([stub]), 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login');
+    fs.writeFileSync(path.join(home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
+    assert.equal(await error([stub]), 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login');
+    // `telepathy locks` says there's no login exactly when that Claude would sign in with one: plain claude, also by its path.
+    const missing = claude => locks.loginFirst(tmp(), { ...DEFAULT_LOCKS, claude }) !== null;
+    assert.deepEqual([missing(null), missing(['/opt/homebrew/bin/claude']), missing(['claude', '--foo']), missing(['ccd'])], [true, true, false, false]);
+    assert.equal(await error([stub, '--foo']), 'the Claude it starts (claude) isn’t signed in');
+    // Started some other way (`telepathy locks claude ...`), that login isn't used, so it isn't what to fix.
+    const other = path.join(path.dirname(stub), 'my-claude');
+    fs.copyFileSync(stub, other);
+    assert.equal(await error([other]), 'the Claude it starts (my-claude) isn’t signed in');
   });
 
   it('when Claude reaches for locked files, the reader refuses each one and the log shows it; the answer names only what it read', async () => {

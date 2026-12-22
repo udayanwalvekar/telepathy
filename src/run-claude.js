@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clean, cleanName } from '../plugin/hooks/core.js';
+import { clean, cleanName, ownLine } from '../plugin/hooks/core.js';
 import { looksSecret } from '../convex/secrets.js';
 import { scrub } from './scrub.js';
 
@@ -338,12 +338,7 @@ export const RESULT_MAX = 8000;
 const CUT = '\n\n(Cut here: the rest was too long to send.)';
 
 /** The first line of a result, in Telepathy's words: whose laptop, that nobody wrote it by hand, and how it ended. */
-const firstWords = (ends, owner) => {
-  const by = `${owner}'s laptop, by itself, while Code Red was on.`;
-  if (ends === 'done') return `Done by ${by} ${owner} didn't write this.`;
-  if (ends === 'blocked') return `Not finished: something is missing. Tried by ${by} ${owner} didn't write this.`;
-  return `This didn't work. Tried by ${by} ${owner} didn't write this.`;
-};
+const firstWords = (ends, owner) => ownLine(ends === 'done' || ends === 'blocked' ? ends : 'failed', owner);
 
 /** The words that go back to the task's sender: Telepathy's first line, then the run's own words with every key taken
  * out, 8,000 characters at most. `removed`: how many were taken out. */
