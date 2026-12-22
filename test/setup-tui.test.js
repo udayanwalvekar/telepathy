@@ -88,8 +88,8 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
   it('four pickers, one sign-in-free server, the board’s code checked here, and a summary that fits in 80 columns', async () => {
     start();
     await until(/What’s your team called\?/);
-    type('Groot');
-    await until(/❯ Groot/);
+    type('Atlas');
+    await until(/❯ Atlas/);
     keys('Enter');
     await until(/What’s it for\?/);
     keys('Down');
@@ -97,7 +97,7 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
     save('02-what-for');
     keys('Enter');
     await until(/Who’s on it\?/);
-    type('Anmol, Pranav');
+    type('Kabir, Vikram');
     save('03-people');
     keys('Enter');
     await until(/should it answer by itself\?/);
@@ -107,9 +107,9 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
     const link = /Your board\s*\n\s*(http\S+)/.exec(s)[1];
     // Answered questions collapsed to one line each.
     for (const l of [
-      '✓ Team · Groot',
+      '✓ Team · Atlas',
       '✓ For · A team that builds software',
-      '✓ People · Anmol, Pranav',
+      '✓ People · Kabir, Vikram',
       '✓ Your agent answers · By itself',
     ])
       assert.ok(s.includes(l), l);
@@ -126,8 +126,8 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
       s = await until(/EXITED \d+/, 30_000);
       save('06-done');
       assert.match(s, /EXITED 0/);
-      assert.match(s, /Groot is set up/);
-      assert.match(s, /Anmol:\s*\n\s*Join my team on Telepathy: http/);
+      assert.match(s, /Atlas is set up/);
+      assert.match(s, /Kabir:\s*\n\s*Join my team on Telepathy: http/);
       await browser.signIn(); // approved: the browser now signs in
     } finally {
       await convex.close();

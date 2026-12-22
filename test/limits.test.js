@@ -118,14 +118,14 @@ describe('rate limits on the doors without a pass', () => {
   });
 
   it('signing in: a laptop’s own key gets 60 sign-ins a minute; other laptops aren’t held up', async () => {
-    const anmol = await team.add('Anmol');
-    clients.push(anmol);
+    const kabir = await team.add('Kabir');
+    clients.push(kabir);
     // Fixed one-minute windows: the run may cross into the next one, so at most two windows' worth get through.
     let ok = 0;
     let refused = null;
     while (ok <= 120 && !refused) {
       try {
-        await anmol.signIn();
+        await kabir.signIn();
         ok++;
       } catch (e) {
         refused = e;
@@ -136,7 +136,7 @@ describe('rate limits on the doors without a pass', () => {
     owner.pass = null;
     await owner.signIn();
     await admin().mutation(anyApi.devtools.clearLimits, {});
-    await anmol.signIn();
+    await kabir.signIn();
   });
 
   it('a laptop keeps its pass between commands (mode 600), so each command doesn’t sign in again', async () => {

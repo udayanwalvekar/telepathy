@@ -4,7 +4,7 @@
 // anything to Claude; that is the add-on's, and only when the person presses Ask Claude.
 //
 // A question a teammate asks goes to the answerer (src/answerer.js), which answers it for the person with a separate,
-// locked Claude run when their locks allow; the person then gets a card "Answered Anmol for you" (or, in approve
+// locked Claude run when their locks allow; the person then gets a card "Answered Kabir for you" (or, in approve
 // mode, a draft with Send / Edit / Don't send). A question the locks don't let it answer shows as an ordinary card.
 //
 // Events out:   { type: 'line', state: 'connecting' | 'live' | 'offline' | 'cut-off' | 'not-joined', me?, why? }

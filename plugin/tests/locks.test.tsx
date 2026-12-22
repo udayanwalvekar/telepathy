@@ -5,7 +5,7 @@
 //     every Claude chat on the laptop), and a chat that was locked before refuses, to be safe
 import { expect, test } from 'claude-code/testing'
 
-const READ_WORDS = 'telepathy read Anmol --text --json'
+const READ_WORDS = 'telepathy read Kabir --text --json'
 // A refused call: `{ deny }` to the test's own call (a session's hooks see it as an errored result, the reason its text).
 type Out = { deny?: string; isError?: boolean; text?: string; result?: unknown }
 const refused = (r: unknown) => ((r as Out).deny ?? ((r as Out).isError ? (r as Out).text : undefined)) as string | undefined

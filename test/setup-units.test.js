@@ -86,10 +86,10 @@ describe('setup and join, part by part', () => {
   });
 
   it('reads the names in “who’s on it”', () => {
-    assert.deepEqual(parsePeople('Anmol, Pranav and Meera'), ['Anmol', 'Pranav', 'Meera']);
+    assert.deepEqual(parsePeople('Kabir, Vikram and Meera'), ['Kabir', 'Vikram', 'Meera']);
     assert.deepEqual(parsePeople('none'), []);
     assert.deepEqual(parsePeople(''), []);
-    assert.deepEqual(parsePeople('Anmol;  Pranav Shah\nGita'), ['Anmol', 'Pranav Shah', 'Gita']);
+    assert.deepEqual(parsePeople('Kabir;  Vikram Shah\nGita'), ['Kabir', 'Vikram Shah', 'Gita']);
   });
 
   it('the invite page names only the official package at an exact version or the official repo at a full commit', () => {
@@ -128,7 +128,7 @@ describe('setup and join, part by part', () => {
     assert.deepEqual(keys('j'), ['j']);
     assert.deepEqual(keys('\x03'), ['ctrl-c']);
     assert.deepEqual(keys('\x1b'), ['esc']);
-    assert.deepEqual(keys('Groot\x7f'), ['text:Groot', 'backspace']);
+    assert.deepEqual(keys('Atlas\x7f'), ['text:Atlas', 'backspace']);
     assert.equal(cutAnsi('\x1b[1mhello\x1b[0m world', 3), '\x1b[1mhel\x1b[0m');
   });
 

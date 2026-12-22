@@ -193,13 +193,13 @@ function listen(client) {
 }
 
 describe('the shared helper: one per laptop, for every open chat', () => {
-  let team, owner, anmol, home;
+  let team, owner, kabir, home;
   before(async () => {
     team = await freshTeam();
     owner = team.owner; // Udayan: his laptop's chats run here
-    anmol = await team.add('Anmol');
+    kabir = await team.add('Kabir');
     await owner.people();
-    await anmol.people();
+    await kabir.people();
     home = owner.dir;
     homes.add(home);
   });
@@ -213,7 +213,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
         if (/^telepathy-answer-\w+$/.test(run ?? '')) fs.rmSync(path.join(os.tmpdir(), run), { recursive: true, force: true });
       }
     } catch {}
-    await team.cleanup([owner, anmol]);
+    await team.cleanup([owner, kabir]);
   });
 
   it('nine chats opening at once get one helper, one Convex connection, and a ~3 MB relay each', async () => {
@@ -254,7 +254,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
   it('a note shows in every chat; the first chat to act takes it, and the others drop it', async () => {
     const three = [chat(home), chat(home), chat(home)];
     await waitFor(() => three.every(c => c.state() === 'live'), 15000);
-    const m = await anmol.send('Udayan', 'Is Groot live?');
+    const m = await kabir.send('Udayan', 'Is Atlas live?');
     await waitFor(() => three.every(c => c.view().some(n => n.id === m.id)));
     // All three press at once: one wins.
     const outs = await Promise.all(three.map(c => c.ask({ op: 'take', id: m.id, how: 'read' })));
@@ -273,7 +273,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     const a = chat(home);
     const b = chat(home);
     await waitFor(() => a.state() === 'live' && b.state() === 'live', 15000);
-    const m = await anmol.send('Udayan', 'Who owns the launch?');
+    const m = await kabir.send('Udayan', 'Who owns the launch?');
     await waitFor(() => a.view().some(n => n.id === m.id) && b.view().some(n => n.id === m.id));
     assert.equal((await a.ask({ op: 'take', id: m.id, how: 'reply' })).ok, true);
     await waitFor(() => !b.view().some(n => n.id === m.id));
@@ -297,7 +297,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
   });
 
   it('a grant to read teammates’ words goes to the chat that asked, and to no other', async () => {
-    await anmol.send('Udayan', 'The launch moved to Friday.');
+    await kabir.send('Udayan', 'The launch moved to Friday.');
     const a = chat(home);
     const b = chat(home);
     await waitFor(() => a.state() === 'live' && b.state() === 'live', 15000);
@@ -306,7 +306,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     assert.equal((await a.ask({ op: 'grant-text' })).ok, true);
     assert.ok(fs.existsSync(path.join(home, 'grants', `${a.pid}.json`)), 'the grant is for chat a’s Claude Code');
     assert.equal(fs.existsSync(path.join(home, 'grants', `${b.pid}.json`)), false);
-    const read = ['/usr/bin/env', 'node', '--no-warnings', CLI, 'read', 'Anmol', '--text', '--json'];
+    const read = ['/usr/bin/env', 'node', '--no-warnings', CLI, 'read', 'Kabir', '--text', '--json'];
     const inB = await b.run(read);
     assert.equal(JSON.parse(inB.stdout).code, 'text-locked', inB.stdout);
     const inA = await a.run(read);
@@ -324,10 +324,10 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     const three = [chat(home, { env: shim.env }), chat(home, { env: shim.env }), chat(home, { env: shim.env })];
     await waitFor(() => three.every(c => c.state() === 'live'), 15000);
     const first = (await ping(home)).pid;
-    const m = await anmol.send('Udayan', 'Keep this one.');
+    const m = await kabir.send('Udayan', 'Keep this one.');
     await waitFor(() => three.every(c => c.view().some(n => n.id === m.id)));
     assert.equal((await three[0].ask({ op: 'take', id: m.id, how: 'read' })).ok, true);
-    const q = await anmol.send('Udayan', 'A slow question?', { kind: 'question' });
+    const q = await kabir.send('Udayan', 'A slow question?', { kind: 'question' });
     await waitFor(() => shim.runs() === 1, 15000); // the helper is answering it
 
     const lives = startedCount(home);
@@ -345,7 +345,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     await waitFor(() => three.every(c => c.view().some(n => n.id === q.id && n.answer_error === HELPER_STOPPED)), 10000);
     assert.equal(shim.runs(), 1);
     // And the line works: a new note reaches all three.
-    const m2 = await anmol.send('Udayan', 'After the crash.');
+    const m2 = await kabir.send('Udayan', 'After the crash.');
     await waitFor(() => three.every(c => c.view().some(n => n.id === m2.id)), 10000);
     for (const c of three) await c.close();
     writeLocks(home, { ...DEFAULT_LOCKS });
@@ -353,7 +353,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
 
   it('a stop lets a running answer finish; a stop that can’t wait kills it, leaves nothing behind, and the question comes back as a card', async () => {
     writeLocks(home, { ...DEFAULT_LOCKS, folders: [tmp()] });
-    const a = listen(anmol);
+    const a = listen(kabir);
     await waitFor(a.ready);
     // `daemon --stop` while an answer runs (3 s): it's finished and sent, then the helper ends.
     let shim = shimClaude(tmp(), { delay: 3000 });
@@ -361,7 +361,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     let c = chat(home, { env: shim.env });
     await waitFor(() => c.state() === 'live', 15000);
     const first = (await ping(home)).pid;
-    const q1 = await anmol.send('Udayan', 'Finish this one?', { kind: 'question' });
+    const q1 = await kabir.send('Udayan', 'Finish this one?', { kind: 'question' });
     await waitFor(() => shim.runs() === 1, 15000);
     assert.equal(await stopDaemon({ home }), true);
     assert.ok(a.got.some(r => r.reply_to === q1.id), 'sent before the helper ended');
@@ -373,7 +373,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     await stopHelper(home);
     c = chat(home, { env: { ...shim.env, TELEPATHY_HELPER_STOP_WAIT_MS: '300' } });
     await waitFor(() => c.state() === 'live', 15000);
-    const q2 = await anmol.send('Udayan', 'A long one?', { kind: 'question' });
+    const q2 = await kabir.send('Udayan', 'A long one?', { kind: 'question' });
     await waitFor(() => shim.runs() === 1 && !!runOf(home, q2.id), 15000);
     const run = path.join(os.tmpdir(), runOf(home, q2.id));
     assert.ok(fs.existsSync(run));
@@ -401,7 +401,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     }, 20000);
     assert.equal(old.relays().length, 1, 'the same relay, never started again');
     await waitFor(() => old.state() === 'live', 10000);
-    const m = await anmol.send('Udayan', 'Still there?');
+    const m = await kabir.send('Udayan', 'Still there?');
     await waitFor(() => old.view().some(n => n.id === m.id), 10000);
     await old.close();
   });
@@ -414,7 +414,7 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     const c = chat(home, { env: { ...shim.env, ...secret } });
     await waitFor(() => c.state() === 'live', 15000);
     const helper = (await ping(home)).pid;
-    const q = await anmol.send('Udayan', 'Which login do you use?', { kind: 'question' });
+    const q = await kabir.send('Udayan', 'Which login do you use?', { kind: 'question' });
     await waitFor(() => c.view().some(n => n.question_id === q.id), 15000);
     const seen = shim.seenEnv();
     for (const k of Object.keys(secret)) assert.equal(seen[k], undefined, k);
@@ -439,20 +439,20 @@ describe('the shared helper: one per laptop, for every open chat', () => {
     await waitFor(() => oldChat.state() === 'live' && newChat.state() === 'live', 15000);
     assert.equal(comm(oldChat.relays()[0]).endsWith('node'), true, 'the old chat runs its own helper');
 
-    const n1 = await anmol.send('Udayan', 'Old takes this one');
+    const n1 = await kabir.send('Udayan', 'Old takes this one');
     await waitFor(() => oldChat.view().some(n => n.id === n1.id) && newChat.view().some(n => n.id === n1.id));
     assert.equal((await oldChat.ask({ op: 'take', id: n1.id, how: 'read' })).ok, true);
     await waitFor(() => !newChat.view().some(n => n.id === n1.id));
     assert.equal((await newChat.ask({ op: 'take', id: n1.id, how: 'read' })).ok, false);
-    const n2 = await anmol.send('Udayan', 'New takes this one');
+    const n2 = await kabir.send('Udayan', 'New takes this one');
     await waitFor(() => oldChat.view().some(n => n.id === n2.id) && newChat.view().some(n => n.id === n2.id));
     assert.equal((await newChat.ask({ op: 'take', id: n2.id, how: 'read' })).ok, true);
     await waitFor(() => !oldChat.view().some(n => n.id === n2.id));
 
-    const a = listen(anmol);
+    const a = listen(kabir);
     await waitFor(a.ready);
     const qs = [];
-    for (let i = 1; i <= 3; i++) qs.push(await anmol.send('Udayan', `Question ${i}?`, { kind: 'question' }));
+    for (let i = 1; i <= 3; i++) qs.push(await kabir.send('Udayan', `Question ${i}?`, { kind: 'question' }));
     await waitFor(() => qs.every(q => a.got.some(r => r.reply_to === q.id)), 30000);
     await sleep(3000); // time for a second answer, if anything sent one
     for (const q of qs) assert.equal(a.got.filter(r => r.reply_to === q.id).length, 1, `question ${q.id} answered once`);
@@ -578,7 +578,7 @@ describe('the shared helper: its life, its line, its door', () => {
     const sent = [];
     const backend = { me: 'Udayan', send: async (to, text, o) => (sent.push({ to, text, ...o }), { id: newId('m_') }) };
     const a = new Answerer({ home, backend });
-    const draft = qid => a.save({ qid, from: 'p_anmol', from_name: 'Anmol', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
+    const draft = qid => a.save({ qid, from: 'p_kabir', from_name: 'Kabir', question: 'Q?', status: 'draft', answer: 'Monday.', files: [], at: Date.now() });
     const gone = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
     const q1 = newId('m_');
     draft(q1);
@@ -600,14 +600,14 @@ describe('the shared helper: its life, its line, its door', () => {
       joined: true,
       me: 'Udayan',
       connect: () => () => {},
-      people: async () => ({ people: [{ id: 'p_anmol', name: 'Anmol' }], devices: [] }),
+      people: async () => ({ people: [{ id: 'p_kabir', name: 'Kabir' }], devices: [] }),
       send: async () => (await gate, { id: newId('m_') }),
     };
     const hub = new LineHub({ home, backend, answerer: new Answerer({ home, backend }) }).start();
     const events = [];
     const c = hub.attach({ session: 'chat-t', pid: process.pid, emit: e => events.push(e) });
     const id = newId('m_');
-    hub.inbox.add({ id, from: 'p_anmol', from_name: 'Anmol', kind: 'note', text: 'hi', reply_to: null, sent_at: Date.now(), verified: true });
+    hub.inbox.add({ id, from: 'p_kabir', from_name: 'Kabir', kind: 'note', text: 'hi', reply_to: null, sent_at: Date.now(), verified: true });
     assert.equal(hub.busy, false);
     const replying = c.onLine(JSON.stringify({ req: 1, op: 'reply', id, text: 'Hello' }));
     await sleep(50);

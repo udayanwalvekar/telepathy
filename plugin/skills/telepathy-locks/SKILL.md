@@ -1,6 +1,6 @@
 ---
 name: telepathy-locks
-description: Set the person's Telepathy locks - which folders their answerer may read when it answers a teammate's question for them, files it must never open, who may ask, and whether answers go by themselves or wait for their Send. Use when the person asks to change, show or switch off what Telepathy answers for them ("let my agent answer from ~/work/groot", "only Anmol may ask", "approve answers first", "stop answering for me").
+description: Set the person's Telepathy locks - which folders their answerer may read when it answers a teammate's question for them, files it must never open, who may ask, and whether answers go by themselves or wait for their Send. Use when the person asks to change, show or switch off what Telepathy answers for them ("let my agent answer from ~/work/atlas", "only Kabir may ask", "approve answers first", "stop answering for me").
 ---
 
 # Telepathy locks
@@ -19,12 +19,12 @@ Run the command (use `telepathy` if it is on the PATH, otherwise `~/.telepathy/b
 | answers go by themselves | `telepathy locks mode send` |
 | I approve each answer first | `telepathy locks mode approve` |
 | anyone may ask | `telepathy locks ask everyone` |
-| only some people or groups | `telepathy locks ask Anmol Pranav group:Design` |
+| only some people or groups | `telepathy locks ask Kabir Vikram group:Design` |
 | stop answering for me | `telepathy locks off` |
 | what did it read or refuse | `telepathy answers log` |
 | what did it answer | `telepathy answers --json` (who asked and what became of it; their words only with `--text`, as in the telepathy skill) |
 
-Before running a change, say it back in one plain line ("Your answerer will be able to read ~/work/groot"). After it,
+Before running a change, say it back in one plain line ("Your answerer will be able to read ~/work/atlas"). After it,
 show the plain-words summary the command prints. The command refuses the whole home folder, the whole disk and any
 folder on the never-read list; say why if it does.
 

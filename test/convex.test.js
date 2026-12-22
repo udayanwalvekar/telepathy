@@ -12,14 +12,14 @@ import { Client } from '../src/client.js';
 import { sha256, signInText, signText } from '../src/crypto.js';
 import { admin, freshTeam, tmpHome, waitFor } from './convex-helpers.js';
 
-let team, owner, anmol, guest, dev, clients;
+let team, owner, kabir, guest, dev, clients;
 before(async () => {
   team = await freshTeam();
   owner = team.owner;
-  anmol = await team.add('Anmol', { group: 'Product' });
+  kabir = await team.add('Kabir', { group: 'Product' });
   guest = await team.add('Gita', { role: 'guest' });
   dev = await team.add('Dev', { group: 'Design' });
-  clients = [owner, anmol, guest, dev];
+  clients = [owner, kabir, guest, dev];
 });
 after(() => team.cleanup(clients));
 
@@ -27,15 +27,15 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
   it('a note reaches the other person live in under a second, with its proof checked', async () => {
     const got = [];
     let ready = false;
-    const stop = anmol.connect(m => got.push(m), { onReady: () => (ready = true) });
+    const stop = kabir.connect(m => got.push(m), { onReady: () => (ready = true) });
     await waitFor(() => ready);
     const t0 = Date.now();
-    await owner.send('Anmol', 'Is the Groot change live?');
+    await owner.send('Kabir', 'Is the Atlas change live?');
     await waitFor(() => got.length === 1);
     const ms = Date.now() - t0;
     stop();
     assert.ok(ms < 1000, `took ${ms} ms`);
-    assert.equal(got[0].text, 'Is the Groot change live?');
+    assert.equal(got[0].text, 'Is the Atlas change live?');
     assert.equal(got[0].verified, true);
   });
 
@@ -61,8 +61,8 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     const passHash = sha256(randomBytes(32).toString('hex'));
     const time = Date.now();
     const nonce = randomBytes(16).toString('hex');
-    const args = { did: anmol.identity.did, passHash, time, nonce };
-    const sig = signText(anmol.identity.privateKey, signInText(args));
+    const args = { did: kabir.identity.did, passHash, time, nonce };
+    const sig = signText(kabir.identity.privateKey, signInText(args));
     await c.action(anyApi.auth.signIn, { ...args, sig });
     await assert.rejects(c.action(anyApi.auth.signIn, { ...args, sig }), e => e.data?.code === 'replay');
     const forged = signText(guest.identity.privateKey, signInText({ ...args, nonce: randomBytes(16).toString('hex') }));
@@ -92,40 +92,40 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
 
   it('messages breaking the rules are refused: a guest sends, a task across groups', async () => {
     await assert.rejects(guest.send('Udayan', 'hi'), e => e.code === 'rules' && /Guests can read but never send/.test(e.message));
-    await assert.rejects(anmol.send('Dev', 'do this', { kind: 'task' }), e => e.code === 'rules');
+    await assert.rejects(kabir.send('Dev', 'do this', { kind: 'task' }), e => e.code === 'rules');
     const { rules } = await owner.settings();
     rules.messaging.push({ from: 'group:Product', to: 'group:Design', kinds: ['task'] });
     await owner.setSettings({ rules });
-    assert.equal((await anmol.send('Dev', 'do this', { kind: 'task' })).kind, 'task');
-    await assert.rejects(anmol.setSettings({ rules }), e => e.code === 'forbidden');
+    assert.equal((await kabir.send('Dev', 'do this', { kind: 'task' })).kind, 'task');
+    await assert.rejects(kabir.setSettings({ rules }), e => e.code === 'forbidden');
   });
 
   it("the team's limit on messages an hour is enforced", async () => {
     const { rules } = await owner.settings();
     await owner.setSettings({ rules: { ...rules, limits: { ...rules.limits, messages_per_hour: 1 } } });
-    await assert.rejects(anmol.send('Udayan', 'over the limit'), e => e.code === 'limit');
+    await assert.rejects(kabir.send('Udayan', 'over the limit'), e => e.code === 'limit');
     await owner.setSettings({ rules });
   });
 
   it('another laptop waits for approval; a lost laptop is cut off at once and its live line hears it', async () => {
-    const code = await anmol.invite({ kind: 'laptop' });
+    const code = await kabir.invite({ kind: 'laptop' });
     const second = new Client(tmpHome());
     clients.push(second);
     const out = await second.join(team.url, code);
     assert.equal(out.status, 'pending');
     assert.match(out.pairCode, /^\d{3}-\d{3}$/);
     await assert.rejects(second.me(), e => e.code === 'pending');
-    // Someone else can't approve Anmol's laptop; Anmol can, from the laptop he already has, by its code.
+    // Someone else can't approve Kabir's laptop; Kabir can, from the laptop he already has, by its code.
     await assert.rejects(guest.approve(out.pairCode), e => e.code === 'forbidden');
-    await anmol.approve(out.pairCode);
-    assert.equal((await second.me()).person.name, 'Anmol');
+    await kabir.approve(out.pairCode);
+    assert.equal((await second.me()).person.name, 'Kabir');
 
     let closed = null;
     let ready = false;
     second.connect(() => {}, { onReady: () => (ready = true), onClose: c => (closed = c) });
     await waitFor(() => ready);
     const t0 = Date.now();
-    await anmol.removeDevice(second.identity.did);
+    await kabir.removeDevice(second.identity.did);
     await waitFor(() => closed !== null);
     assert.ok(Date.now() - t0 < 1000, `cut-off took ${Date.now() - t0} ms`);
     assert.equal(closed, 4003);
@@ -134,10 +134,10 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
   });
 
   it("a message changed on the server fails the receiving laptop's own check", async () => {
-    const m = await owner.send('Anmol', 'Ship it on Friday');
+    const m = await owner.send('Kabir', 'Ship it on Friday');
     await admin().mutation(anyApi.devtools.tamper, { mid: m.id, text: 'Ship it today' });
     const got = [];
-    const stop = anmol.connect(x => got.push(x));
+    const stop = kabir.connect(x => got.push(x));
     await waitFor(() => got.some(x => x.id === m.id));
     stop();
     const changed = got.find(x => x.id === m.id);
@@ -154,7 +154,7 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     await assert.rejects(stranger.me(), e => e.code === 'pending');
     await assert.rejects(stranger.send('Udayan', 'hi'), e => e.code === 'pending');
     // A member can't let a new person in, and a code nobody shows approves nothing.
-    await assert.rejects(anmol.approve(out.pairCode), e => e.code === 'forbidden');
+    await assert.rejects(kabir.approve(out.pairCode), e => e.code === 'forbidden');
     await assert.rejects(owner.approve('000-000' === out.pairCode ? '111-111' : '000-000'), e => e.code === 'not-found');
   });
 
@@ -187,13 +187,13 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     // This test board's passes last 4 seconds (TELEPATHY_PASS_MS); real ones last 12 hours.
     const got = [];
     let ready = false;
-    const stop = anmol.connect(m => got.push(m), { onReady: () => (ready = true) });
+    const stop = kabir.connect(m => got.push(m), { onReady: () => (ready = true) });
     await waitFor(() => ready);
-    const oldPass = anmol.pass;
+    const oldPass = kabir.pass;
     await new Promise(r => setTimeout(r, 6000));
     const c = new ConvexHttpClient(team.url);
     assert.equal((await c.query('team:me', { pass: oldPass })).status, 'no-pass');
-    await owner.send('Anmol', 'Still there after the pass ended?');
+    await owner.send('Kabir', 'Still there after the pass ended?');
     await waitFor(() => got.some(m => m.text === 'Still there after the pass ended?'), 5000);
     stop();
   });
