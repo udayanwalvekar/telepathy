@@ -106,6 +106,7 @@ async function join(words, flags, ui, home) {
     client = new Client(home);
   }
   // Answers given as flags are kept from the first run on, even when that run stops to ask something else.
+  const earlier = { ...(st.given ?? {}) };
   st.given = {
     ...st.given,
     ...(flags.answers ? { answers: flags.answers } : {}),
@@ -208,32 +209,46 @@ async function join(words, flags, ui, home) {
       st.asked = { folders, mode };
       save();
     } else if (flags.answers !== undefined || flags.folders !== undefined || flags['no-folders']) {
-      // Run again with an answer: that answer counts, as with setup's --answers, and it's said. Without one, a rerun
-      // keeps whatever the person changed since (telepathy locks).
+      // Run again with an answer. A different one from last time counts, as with setup's --answers, and it's said. The
+      // same one again (the same line pasted again) keeps whatever the person changed since with telepathy locks, and
+      // says how to change it.
+      const folders = flags['no-folders'] ? '' : flags.folders;
       const change = {};
-      if (flags.folders !== undefined || flags['no-folders']) change.folders = await askFolders(ui, flags, locksNow);
-      if (flags.answers !== undefined)
-        change.mode = await ui.pick({
-          id: 'answers',
-          question: 'When a teammate’s agent asks yours something, should it answer by itself?',
-          short: 'Your agent answers',
-          options: ANSWER_OPTIONS,
-          given: flags.answers,
-          flag: '--answers',
-        });
+      const kept = [];
+      if (folders !== undefined) {
+        if (String(folders) !== String(earlier.folders ?? '\0')) change.folders = await askFolders(ui, flags, locksNow);
+        else if (JSON.stringify(st.asked.folders) !== JSON.stringify(locksNow.folders))
+          kept.push(
+            `Kept the folders you set since: ${locksNow.folders.length ? locksNow.folders.map(tilde).join(', ') : 'none'}. To change them: telepathy locks folders add <folder> (or remove).`,
+          );
+      }
+      if (flags.answers !== undefined) {
+        if (flags.answers !== earlier.answers)
+          change.mode = await ui.pick({
+            id: 'answers',
+            question: 'When a teammate’s agent asks yours something, should it answer by itself?',
+            short: 'Your agent answers',
+            options: ANSWER_OPTIONS,
+            given: flags.answers,
+            flag: '--answers',
+          });
+        else if (flags.answers !== locksNow.mode)
+          kept.push(`Kept what you set since: your agent answers ${modeWords(locksNow.mode)}. To change it: telepathy locks mode ${flags.answers}.`);
+      }
       if (change.folders && JSON.stringify(change.folders) === JSON.stringify(locksNow.folders)) delete change.folders;
       if (change.mode === locksNow.mode) delete change.mode;
       if (Object.keys(change).length) {
         writeLocks(home, { ...DEFAULT_LOCKS, ...locksNow, ...change });
         st.asked = { ...st.asked, ...change };
         save();
-        changed.push(
-          ...(change.folders
-            ? [`Changed: your agent may now read ${change.folders.length ? change.folders.map(tilde).join(', ') : 'no folders'}.`]
-            : []),
-          ...(change.mode ? [`Changed: your agent now answers ${change.mode === 'send' ? 'by itself, and you see each answer after' : 'only after you approve each answer'}.`] : []),
-        );
       }
+      changed.push(
+        ...(change.folders
+          ? [`Changed: your agent may now read ${change.folders.length ? change.folders.map(tilde).join(', ') : 'no folders'}.`]
+          : []),
+        ...(change.mode ? [`Changed: your agent now answers ${modeWords(change.mode)}.`] : []),
+        ...kept,
+      );
     }
 
     // ---------- 5. The command, the add-on and the skill ----------
@@ -345,6 +360,8 @@ async function join(words, flags, ui, home) {
   }
 }
 
+const modeWords = mode => (mode === 'send' ? 'by itself, and you see each answer after' : 'only after you approve each answer');
+
 const ANSWER_OPTIONS = [
   { value: 'send', label: 'By itself, and I see each answer after', note: 'recommended' },
   { value: 'approve', label: 'Only after I approve each answer' },
@@ -352,7 +369,7 @@ const ANSWER_OPTIONS = [
 
 /** Said when a person's agent has no folders to read: it answers nothing by itself until they add some. */
 export const READS_NOTHING =
-  'Your agent reads nothing yet, so teammates’ questions show as cards for you. To let it answer, add the folders it may read: telepathy locks folders add <folder>, or ask your agent.';
+  'Your agent reads nothing yet, so teammates’ questions wait for you. To let it answer, add the folders it may read: telepathy locks folders add <folder>, or ask your agent.';
 
 /** What the person does next, true to what was installed: Claude Code shows notes as cards after a restart; Codex
  * has no cards. The shell profile line, if one was added, is said too. */

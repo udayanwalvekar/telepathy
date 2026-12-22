@@ -23,7 +23,7 @@ const { PKG, sourceSpec } = install;
 const cannotInstall = (...a) => install.cannotInstall(...a);
 const lockEntry = (...a) => install.lockEntry(...a);
 const READS_NOTHING =
-  'Your agent reads nothing yet, so teammates’ questions show as cards for you. To let it answer, add the folders it may read: telepathy locks folders add <folder>, or ask your agent.';
+  'Your agent reads nothing yet, so teammates’ questions wait for you. To let it answer, add the folders it may read: telepathy locks folders add <folder>, or ask your agent.';
 const COMMIT = '9f5dbc1ad274647b8ae5857c17aa95f2f25e0b7d';
 const GH = `github:udayanwalvekar/telepathy#${COMMIT}`;
 
@@ -55,6 +55,8 @@ describe('where this copy came from, with npm’s cache behind a symlink', () =>
     const { tmp, root } = npxFolder({ lockKey: `../../../real/_npx/a1b2c3/node_modules/${PKG.name}` });
     try {
       assert.equal(sourceSpec(undefined, root), GH);
+      // Reached through the symlink itself, the same.
+      assert.equal(sourceSpec(undefined, root.replace(`${path.sep}real${path.sep}`, `${path.sep}link${path.sep}`)), GH);
       assert.equal(lockEntry({ [`../../../real/_npx/a1b2c3/node_modules/${PKG.name}`]: { resolved: 'x' } }, root)?.resolved, 'x');
       // Another package's entry of the same name somewhere else isn't taken for this one.
       assert.equal(lockEntry({ [`../../other/node_modules/${PKG.name}`]: { resolved: 'x' } }, root), null);
@@ -223,9 +225,18 @@ describe('the stranger’s install, on a fresh board', { skip }, () => {
     assert.ok(r.json.tell_person.includes(READS_NOTHING));
     // The same answer again, or none: nothing changes, nothing said.
     r = await kabir.run(['join', '--json', '--answers', 'approve']);
-    assert.ok(!r.json.tell_person.some(t => t.startsWith('Changed')), JSON.stringify(r.json.tell_person));
+    assert.ok(!r.json.tell_person.some(t => /^(Changed|Kept)/.test(t)), JSON.stringify(r.json.tell_person));
     r = await kabir.run(['join', '--json']);
     assert.equal(r.json.answers, 'approve');
+    // Changed since with telepathy locks: the same line pasted again keeps that, and says how to change it.
+    assert.equal((await kabir.installed(['locks', 'mode', 'send'])).code, 0);
+    r = await kabir.run(['join', '--json', '--answers', 'approve']);
+    assert.equal(locks().mode, 'send');
+    assert.equal(r.json.answers, 'send');
+    assert.ok(
+      r.json.tell_person.includes('Kept what you set since: your agent answers by itself, and you see each answer after. To change it: telepathy locks mode approve.'),
+      JSON.stringify(r.json.tell_person),
+    );
   });
 
   it('a pasted private key is refused as a secret, in JSON', async () => {

@@ -377,7 +377,10 @@ export class Client {
       try {
         out = await c.action(api.auth.join, vouching ? { ...args, vouchProof } : args);
       } catch (e) {
-        if (!vouching || !(olderBoard(e, 'vouchProof') || (has === null && hiddenError(e)))) throw e;
+        // Couldn't ask its version before: asked again now. Only a vouch is lost going the old way (teammates then
+        // check the laptop's code by hand), so a board that still can't say is joined the old way too.
+        const older = olderBoard(e, 'vouchProof') || (has === null && hiddenError(e) && boardHas(await readBoardVersion(site ?? siteFor(url)), 'invites') !== true);
+        if (!vouching || !older) throw e;
         out = await c.action(api.auth.join, args);
       }
     } catch (e) {
@@ -641,14 +644,14 @@ export class Client {
   }
 
   /** The board's version, read once per connection (again after ten minutes): src/board-version.js. */
-  boardVersion() {
-    if (!this._boardVersion || this._boardVersion.at < Date.now() - 600_000)
+  boardVersion({ fresh = false } = {}) {
+    if (fresh || !this._boardVersion || this._boardVersion.at < Date.now() - 600_000)
       this._boardVersion = { at: Date.now(), version: readBoardVersion(this.site) };
     return this._boardVersion.version;
   }
   /** Whether the team's board has a feature (FEATURE_SINCE): true, false, or null when it couldn't be asked. */
-  async boardHas(feature) {
-    return boardHas(await this.boardVersion(), feature);
+  async boardHas(feature, opts) {
+    return boardHas(await this.boardVersion(opts), feature);
   }
 
   /** Where a live read of this laptop's (receipts, tasks) reached: the board's time of the last one taken here. */
@@ -880,7 +883,14 @@ export class Client {
       if (has === false) throw Object.assign(new Error('older board'), { older: true });
       out = await this.call('mutation', api.team.invite, { ...args, instant: true, ...(vouch ? { vouch } : {}), ...(replaces ? { replaces } : {}) });
     } catch (e) {
-      if (!e.older && !['instant', 'vouch', 'replaces'].some(f => olderBoard(e, f)) && !(has === null && hiddenError(e))) throw e;
+      // A bare "Server Error" when the version couldn't be asked: asked again. A board that says it's older goes the old
+      // way. One that still can't say does too, unless this line replaces another: the old way can't end that one.
+      let older = e.older || ['instant', 'vouch', 'replaces'].some(f => olderBoard(e, f));
+      if (!older && has === null && hiddenError(e)) {
+        const now = await this.boardHas('invites', { fresh: true });
+        older = now === false || (now === null && !replaces);
+      }
+      if (!older) throw e;
       out = await this.call('mutation', api.team.invite, args);
       secret = null;
     }
