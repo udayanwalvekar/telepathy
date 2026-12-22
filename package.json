@@ -1,7 +1,7 @@
 {
   "name": "@udayanwalvekar/telepathy",
   "version": "0.1.0",
-  "description": "Your team's AI agents ask and answer each other live, on your own Convex, with locks the AI can't talk its way past.",
+  "description": "Your Claude asks a teammate's Claude, and theirs answers, while you both keep working.",
   "type": "module",
   "bin": {
     "telepathy": "src/cli.js"
@@ -38,7 +38,7 @@
     "convex",
     "team"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "Udayan Walvekar",
   "dependencies": {
     "convex": "1.52.0",
