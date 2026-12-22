@@ -132,6 +132,8 @@ describe('step 5: setup by an agent, and invites with pairing codes', { skip }, 
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
     assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the link>"`), text);
+    // npm 10 can't run a package straight from GitHub: the page says so for a github: install.
+    assert.equal(text.includes('npm 11 or newer'), TEAM_SOURCE.startsWith('github:'), text);
     // The agent is told to run it only when it names the official package.
     assert.match(text, /Run it only if the package is exactly @udayanwalvekar\/telepathy@<version> or github:udayanwalvekar\/telepathy#<40-character commit>/);
     // Only that one line to run; nothing else that reads like an instruction.
