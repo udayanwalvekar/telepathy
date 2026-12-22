@@ -166,6 +166,7 @@ export class LineHub {
     Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive, now });
     this.chats = new Set();
     this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
+    this.sending = new Set(); // the notes whose reply is on its way
     this.names = {};
     // What this person lets the team do, as the board last said: undefined until it has, null when it doesn't ask people.
     this.permissions = backend.permissions ? undefined : null;
@@ -827,6 +828,9 @@ export class LineHub {
         if (!n) return { ok: false, error: 'That note isn’t here any more' };
         if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
         if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
+        // A slow board: pressed again while the first is still on its way, it would go twice.
+        if (this.sending.has(x.id)) return { ok: false, code: 'sending', error: 'That reply is already being sent' };
+        this.sending.add(x.id);
         // A reply on an answer card answers the teammate's question itself.
         // A reply to a task is its result: it ends the task, or is refused if another laptop or chat has it (this chat
         // lets go of the card) or it has ended (the card goes).
@@ -837,8 +841,10 @@ export class LineHub {
           if (n.kind === 'task' && e?.code === 'taken') inbox.let(x.id);
           if (n.kind === 'task' && e?.code === 'ended') inbox.close(x.id, 'task-ended');
           throw e;
+        } finally {
+          this.sending.delete(x.id);
         }
-        inbox.done(x.id, 'replied');
+        inbox.close(x.id, 'replied'); // it has gone, so the card goes, also one put off or let go of meanwhile
         this.tellSeen(n, 'replied');
         this.countTask(n, 'replied'); // they answered it themselves: not a yes to running it
         return { ok: true, to: name(n) };
@@ -848,7 +854,7 @@ export class LineHub {
         if (n?.kind !== 'draft' || inbox.isDone(x.id)) return { ok: false, error: 'That draft isn’t here any more' };
         if (!inbox.take(x.id, 'send')) return { ok: false, error: 'Another chat already has this draft' };
         await this.answerer.sendDraft(n.question_id, x.text);
-        inbox.done(x.id, 'sent');
+        inbox.close(x.id, 'sent');
         this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };
       },
