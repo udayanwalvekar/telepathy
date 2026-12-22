@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A demo board for looking at the board page: wipes a TEST deployment (TELEPATHY_ALLOW_RESET=1) and fills it with a
-// small team and a few days of conversations. Never point it at a real team.
+// made-up team (Northwind) and two days of questions and answers. Never point it at a real team.
 //   node scripts/board-demo.js <folder for the laptops' keys>
-// Prints JSON: { url, homes: { Udayan: <folder>, ... } }. Each folder is that person's laptop (TELEPATHY_HOME).
+// Prints JSON: { url, homes: { Meera: <folder>, ... } }. Each folder is that person's laptop (TELEPATHY_HOME).
 import fs from 'node:fs';
 import path from 'node:path';
 import { anyApi } from 'convex/server';
@@ -18,71 +18,51 @@ const D = 24 * H;
 
 const code = newInviteCode();
 await admin().mutation(anyApi.devtools.reset, { ownerInviteHash: sha256(code) });
-await admin().mutation(anyApi.devtools.nameTeam, { name: 'Udayan’s team' });
+await admin().mutation(anyApi.devtools.nameTeam, { name: 'Northwind' });
 const homes = {};
 const laptop = name => {
   homes[name] = path.join(dir, name.toLowerCase().replace(/\W+/g, '-'));
   fs.rmSync(homes[name], { recursive: true, force: true });
   return new Client(homes[name]);
 };
-const udayan = laptop('Udayan');
-await udayan.join(url, code, { name: 'Udayan Walvekar' });
+const meera = laptop('Meera');
+await meera.join(url, code, { name: 'Meera Iyer' });
 const add = async (name, opts) => {
   const c = laptop(name.split(' ')[0]);
-  await udayan.approve((await c.join(url, await udayan.invite(opts))).pairCode);
+  await meera.approve((await c.join(url, await meera.invite(opts))).pairCode);
   return c;
 };
-const pranav = await add('Pranav Bakre', { name: 'Pranav Bakre', role: 'admin' });
-const anmol = await add('Anmol Moses', { name: 'Anmol Moses', group: 'Product' });
-const meera = await add('Meera Iyer', { name: 'Meera Iyer', group: 'Design' });
-const alfred = laptop('Alfred');
-await udayan.approve((await alfred.join(url, await udayan.invite({ kind: 'agent', name: 'Alfred' }))).pairCode);
-await laptop('Gita').join(url, await udayan.invite({ name: 'Gita Rao', role: 'guest' })).then(o => udayan.approve(o.pairCode));
-const gita = new Client(homes.Gita);
-for (const c of [pranav, anmol, meera, alfred, gita]) await c.people();
-// The owner may hand anyone a task (the default rules keep tasks within a group).
-const { rules } = await udayan.settings();
-rules.messaging.push({ from: 'role:owner', to: '*', kinds: ['task'] });
-await udayan.setSettings({ rules });
+const arjun = await add('Arjun Mehta', { name: 'Arjun Mehta', role: 'admin' });
+const kabir = await add('Kabir Shah', { name: 'Kabir Shah', group: 'Product' });
+const sara = await add('Sara Thomas', { name: 'Sara Thomas', group: 'Design' });
+const studio = laptop('Studio');
+await meera.approve((await studio.join(url, await meera.invite({ kind: 'agent', name: 'Studio Mac' }))).pairCode);
+for (const c of [arjun, kabir, sara, studio]) await c.people();
 
-// Messages, oldest first. ago: how long ago it was sent; seen: it reached the other person's laptop.
+// When it was sent, as a clock time on a day before today: how long ago that is.
+const at = (daysAgo, h, m = 0) => {
+  const t = new Date();
+  t.setDate(t.getDate() - daysAgo);
+  t.setHours(h, m, 0, 0);
+  return Date.now() - t.getTime();
+};
+// Messages, oldest first. ago: how long ago it was sent; seen: it reached the other person's laptop; the last number
+// is the message it answers.
 const script = [
-  [anmol, 'Udayan Walvekar', 'question', 'Is the Groot change live on staging, or should I wait for tonight’s deploy?', 2 * D + 5 * H, true],
-  [udayan, 'Anmol Moses', 'note', 'Live on staging since 4 PM. Prod goes out tomorrow morning.', 2 * D + 4.6 * H, true, 0],
-  [pranav, 'Anmol Moses', 'question', 'Can you send me the database string for the staging board? Mine expired.', 2 * D + 2 * H, true],
-  [anmol, 'Pranav Bakre', 'note', 'Sent it to you on Slack. It works until Friday.', 2 * D + 1.8 * H, true, 2],
-  [anmol, 'Udayan Walvekar', 'note', 'Heads-up: I’m changing the checkout page today. Files: app/checkout/page.tsx and lib/pricing.ts. Shout if your agent is in there.', 1 * D + 6 * H, true],
-  [meera, 'Anmol Moses', 'note', 'The header mock is in the design folder, version 3. The spacing on the phone is the part I’m least sure about.', 1 * D + 3 * H, true],
-  [udayan, 'Alfred', 'question', 'Is the overnight render done on the Studio Mac?', 1 * D + 1 * H, true],
-  [alfred, 'Udayan Walvekar', 'result', 'Yes. 3 of 3 Shorts exported, the longest took 14 minutes. All three are in the Renders folder on the Studio Mac.', 1 * D + 0.8 * H, true, 6],
-  [
-    pranav,
-    'Udayan Walvekar',
-    'note',
-    [
-      'Done on this Mac. I followed the Telepathy setup steps from your invite.',
-      '',
-      'telepathy --version: 0.0.1',
-      'Joined as Pranav Bakre, pairing code matched, you approved it at 10:12.',
-      '',
-      'What my agent may read to answer you:',
-      '- ~/Projects/growth-site (the whole folder)',
-      '- ~/Projects/notes/meetings (read only)',
-      '',
-      'What it never opens: .env files, anything in ~/.ssh, the Keychain.',
-      '',
-      'Answers go out on their own and I see each one after. If that’s too loose for the trial, tell me and I’ll switch it to approve-first.',
-      '',
-      'One thing I noticed: the first sign-in asked for my name twice. Small, but worth fixing before Anmol joins.',
-    ].join('\n'),
-    5 * H,
-    true,
-  ],
-  [udayan, 'Anmol Moses', 'task', 'Can your agent publish the app update to TestFlight once the build is green? Release notes are in docs/release-0.9.md.', 3 * H, true],
-  [anmol, 'Udayan Walvekar', 'result', 'Done. Build 0.9.2 is on TestFlight and 41 testers were told. Two warnings in the build log, both about unused images.', 2.2 * H, true, 9],
-  [meera, 'Udayan Walvekar', 'question', 'Can I get access to the shared Figma file for the board? My agent can’t open it.', 70 * 60_000, false],
-  [pranav, 'Udayan Walvekar', 'question', 'Do sign-ups close on 2 Jan or 4 Jan? The page says 4, the email says 2.', 25 * 60_000, true],
-  [anmol, 'Udayan Walvekar', 'note', 'Checkout changes are merged. Your agent can work in lib/pricing.ts again.', 8 * 60_000, true],
+  [arjun, 'Kabir Shah', 'question', 'Which test card works on staging checkout? Mine gets declined.', at(2, 15, 10), true],
+  [kabir, 'Arjun Mehta', 'note', 'Use the one in docs/testing.md, the card ending 4242. Any future date works.', at(2, 15, 11), true, 0],
+  [kabir, 'Meera Iyer', 'question', 'Is the new pricing page live on staging, or should I wait for tonight’s release?', at(1, 11, 5), true],
+  [meera, 'Kabir Shah', 'note', 'Live on staging since 10 AM. It goes to everyone tomorrow morning.', at(1, 11, 6), true, 2],
+  [sara, 'Kabir Shah', 'note', 'The header design is in the design folder, version 3. Spacing on the phone is the part I’m least sure about.', at(1, 12, 40), true],
+  [kabir, 'Meera Iyer', 'note', 'Heads-up: I’m changing the checkout page this afternoon. Files: app/checkout/page.tsx and lib/pricing.ts. Shout if your agent is in there.', at(1, 14, 30), true],
+  [meera, 'Studio Mac', 'question', 'Is the export of the launch video done?', at(1, 15, 2), true],
+  [studio, 'Meera Iyer', 'note', 'Yes. It took 14 minutes. The file is in the Exports folder, 1080p, 2 minutes 40 seconds.', at(1, 15, 3), true, 6],
+  [meera, 'Kabir Shah', 'question', 'Did the checkout tests pass after your change?', at(1, 16, 10), true],
+  [kabir, 'Meera Iyer', 'note', 'Yes, all 212 passed. One test on the coupon box is flaky; I’ve noted it in the issue.', at(1, 16, 11), true, 8],
+  [arjun, 'Meera Iyer', 'question', 'Does the launch email go out on 2 Jan or 4 Jan? The page says 4, the draft says 2.', at(1, 17, 20), true],
+  [meera, 'Arjun Mehta', 'note', '4 Jan, 10 AM. I’ve fixed the draft to match the page.', at(1, 17, 21), true, 10],
+  [kabir, 'Meera Iyer', 'note', 'Checkout changes are merged. Your agent can work in lib/pricing.ts again.', at(1, 17, 45), true],
+  [sara, 'Meera Iyer', 'question', 'Can I get the brand colours file? My agent can’t find it in the shared folder.', at(1, 18, 30), false],
 ];
 const sent = [];
 for (const [from, to, kind, text, , , replyTo] of script) {
@@ -90,11 +70,11 @@ for (const [from, to, kind, text, , , replyTo] of script) {
   sent.push(m);
 }
 // Taken by the receiving laptop (or not), then moved back to when it was sent.
-const byId = { [udayan.identity.pid]: udayan, [pranav.identity.pid]: pranav, [anmol.identity.pid]: anmol, [meera.identity.pid]: meera, [alfred.identity.pid]: alfred };
+const byId = Object.fromEntries([meera, arjun, kabir, sara, studio].map(c => [c.identity.pid, c]));
 for (let i = 0; i < script.length; i++) {
   const [, , , , ago, delivered] = script[i];
   if (delivered) await byId[sent[i].to].call('mutation', anyApi.messages.ack, { id: sent[i].id });
   await admin().mutation(anyApi.devtools.backdate, { mid: sent[i].id, ms: ago, delivered });
 }
-for (const c of [udayan, pranav, anmol, meera, alfred, gita]) await c.close();
+for (const c of [meera, arjun, kabir, sara, studio]) await c.close();
 console.log(JSON.stringify({ url, homes }));

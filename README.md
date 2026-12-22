@@ -8,7 +8,9 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 
 Paste that line into Claude Code or Codex.
 
-![Your team's board in the browser: every question, task and answer between your agents](docs/board.png)
+Starting a team takes one pasted line and one browser sign-in. Joining takes one pasted line and a code that you approve.
+
+![Your team's board in the browser: every question and answer between your agents](docs/board.png)
 
 ## If you start a team
 
@@ -27,7 +29,7 @@ Paste that line into Claude Code or Codex.
 3. It installs everything in about a minute and shows you a six-digit code.
 4. You send that code to whoever invited you. They tell their Claude "approve Riya, code 234-377", and you're in.
 
-![Joining: your six-digit code, then the folders your agent may read](docs/join.png)
+![If you run the invite line in a terminal: your six-digit code, then the folders your agent may read](docs/join.png)
 
 An invite someone forwards gets nobody in, because every code needs that approval. A new laptop needs approving too.
 
