@@ -41,7 +41,8 @@ const lower = s => s[0].toLowerCase() + s.slice(1);
 
 /** Names for a day: `name(id)` for people, a laptop by whose it is ("Kabir’s laptop 2" when they have more than one). */
 function sayer({ day, was }, { me = null, name }) {
-  const whose = id => (id === me ? 'your' : `${cleanName(name(id))}’s`);
+  // "Alfred’s laptop": whose agent it is doesn't go in the middle of a sentence (as on the board page).
+  const whose = id => (id === me ? 'your' : `${cleanName(name(id)).replace(/ \([^()]*\)$/, '')}’s`);
   return {
     whose,
     laptop: x => {

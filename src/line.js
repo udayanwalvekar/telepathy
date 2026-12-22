@@ -271,17 +271,20 @@ export class LineHub {
     const { date } = dayTimes('yesterday', now);
     if (this.dayTold === date || !traceState(this.home).team) return;
     this.askedDay = now;
+    const id = `${DAY_CARD}${date}`;
     try {
+      // The card is here already, or was dealt with: this only started again.
+      if (fs.existsSync(this.inbox.file(id, 'json'))) return void (this.dayTold = date);
       await this.loadNames(); // whoever joined since this started has a name too
       if (!this.isOwner) return;
-      // The day is taken before it's added up: a helper that starts again only hears that it's taken.
-      if (this.dayMine !== date && !(await this.backend.takeTraceDay(date)).mine) return void (this.dayTold = date);
-      this.dayMine = date;
+      // The day is taken before it's added up, so the owner's other laptops needn't. If this stops halfway, it's still its
+      // to take.
+      if (!(await this.backend.takeTraceDay(date)).mine) return void (this.dayTold = date);
       const r = await readDay((from, to) => this.backend.traceDay(from, to), 'yesterday', now);
       this.dayTold = date;
       if (!anyWork(r.day)) return;
       const text = dayCard(r, { name: id => this.names[id] ?? 'someone', me: this.backend.pid });
-      this.inbox.add({ id: `${DAY_CARD}${date}`, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace-day', text, reply_to: null, sent_at: now, verified: false });
+      this.inbox.add({ id, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace-day', text, reply_to: null, sent_at: now, verified: false });
       this.showAll();
     } catch (e) {
       // Asked again later: soon when the board was away, in a few hours when it's older than this.

@@ -46,7 +46,7 @@ const num = n => Number(n).toLocaleString('en-GB');
 export function sayer(view, { me = null, name }) {
   const many = {};
   for (const l of Object.values(view.laptops ?? {})) many[l.person] = (many[l.person] ?? 0) + 1;
-  const whose = id => (id === me ? 'your' : `${name(id)}’s`);
+  const whose = id => (id === me ? 'your' : `${name(id).replace(/ \([^()]*\)$/, '')}’s`); // "Alfred’s laptop", as on the board page
   return {
     who: id => (id === me ? 'You' : name(id)),
     whom: (id, from) => (id !== me ? (id === from ? 'another of their laptops' : name(id)) : id === from ? 'yourself' : 'you'),

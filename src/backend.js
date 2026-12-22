@@ -27,7 +27,7 @@
 //   connected()                  whether the connection to the board is up right now
 //   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //   traceDay(from, to)           what the team's laptops did between two times, added up, for the owner
-//   takeTraceDay(day)            { mine }: whether this laptop is the one to show the owner that day's card
+//   takeTraceDay(day)            { mine }: whether this laptop is the one to show the owner that day's card (asked again, the same)
 //                                connect's onTraces(on) hears whether the team keeps traces, now and at every change
 //                                (null: the board couldn't say)
 //

@@ -10,6 +10,7 @@ import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type QueryCtx } from './_generated/server';
 import { addUp } from './digest';
+import { runReader as readerFor } from './runReader';
 import { callerByPass, canRead, device, getSetting, isAdmin, log, refuse, requireLaptop, setSetting, threadKey, threadPeople, traceOf } from './lib';
 import { checkRecord, isTrace, joinParts } from './spans';
 
@@ -29,26 +30,11 @@ type Me = { pid: string; role: string };
 // PERMISSIONS HOOK: the only two checks of who may read what in this file. When convex/consent.ts is here, delete both
 // and import { mayRead, ownerSeesRuns } from './consent' in their place; every call below already passes what they take.
 // (Recording has no check: the person and whoever they talk with see a run either way. What changes is the owner's view.)
+// ownerSeesRuns is only asked for the owner, about someone else's work (runReader.js).
 const mayRead = async (_ctx: QueryCtx, me: Me, thread: string): Promise<boolean> => canRead(me, thread);
 const ownerSeesRuns = async (_ctx: QueryCtx, _me: Me, _run: { by: string; thread: string }): Promise<boolean> => true;
 
-/**
- * What the caller may see of what laptops did, each answer looked up once:
- *   run(r)      this person's work in this conversation
- *   asOwner(by) what the owner sees of a person beyond what whoever asked them does: that a question was left on a card,
- *               or taken and not answered yet. Asked about no conversation, so one the owner is in doesn't make it a yes.
- */
-function runReader(ctx: QueryCtx, me: Me) {
-  const known = new Map<string, Promise<boolean>>();
-  const once = (key: string, ask: () => Promise<boolean>) => {
-    if (!known.has(key)) known.set(key, ask());
-    return known.get(key)!;
-  };
-  return {
-    run: (r: { by: string; thread: string }) => once(`${r.by} ${r.thread}`, async () => (await mayRead(ctx, me, r.thread)) && (await ownerSeesRuns(ctx, me, r))),
-    asOwner: (by: string) => once(by, async () => me.role === 'owner' && (await ownerSeesRuns(ctx, me, { by, thread: '' }))),
-  };
-}
+const runReader = (ctx: QueryCtx, me: Me) => readerFor(ctx, me, { mayRead, ownerSeesRuns });
 
 /** A person's laptops in the order they joined. The number one goes by ("Kabir’s laptop 2") is its place here, everywhere. */
 const laptopsOf = (ctx: QueryCtx, pid: string) =>
@@ -381,17 +367,19 @@ export const day = query({
   },
 });
 
-/** One card a day for the owner, on whichever of their laptops asks first: true for that one. `day` is the date it's about. */
+/** One card a day for the owner, on whichever of their laptops asks first: true for that one, however often it asks (it may
+ * have stopped before it made the card). `day` is the date it's about. */
 export const takeDay = mutation({
   args: { pass: v.string(), day: v.string() },
   handler: async (ctx, a) => {
-    const { person: me } = await requireLaptop(ctx, a.pass);
+    const { person: me, device: laptop } = await requireLaptop(ctx, a.pass);
     if (me.role !== 'owner' || me.agentOf) throw refuse('forbidden', 'Only the team’s owner gets this');
     const at = /^\d{4}-\d{2}-\d{2}$/.test(a.day) ? Date.parse(`${a.day}T00:00:00Z`) : NaN;
     // A laptop whose clock is far ahead can't use up the days to come.
     if (!(at < Date.now() + 14 * HOUR)) throw refuse('bad-request', 'Not a day that has been');
-    if ((await getSetting<string>(ctx, 'trace_day', '')) >= a.day) return { mine: false };
-    await setSetting(ctx, 'trace_day', a.day);
+    const last = await getSetting<{ day: string; did: string } | null>(ctx, 'trace_day', null);
+    if (last && last.day >= a.day) return { mine: last.day === a.day && last.did === laptop.did };
+    await setSetting(ctx, 'trace_day', { day: a.day, did: laptop.did });
     return { mine: true };
   },
 });
