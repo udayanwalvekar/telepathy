@@ -5,7 +5,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'no
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { codeRedOnText, runsOnText } from '../src/crypto.js';
+import { codeRedOnText, projectText, runsOnText } from '../src/crypto.js';
 import { writeConfig } from '../src/runner.js';
 import { touchProgram } from '../src/touch-id.js';
 
@@ -23,6 +23,7 @@ export const newTouchKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256'
 export const publicOf = key => createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64');
 const signText = (key, text) => sign('sha256', Buffer.from(text), { key, dsaEncoding: 'ieee-p1363' }).toString('base64');
 export const signOn = (key, what) => signText(key, codeRedOnText(what));
+export const signProject = (key, what) => signText(key, projectText(what));
 const signRuns = (key, what) => signText(key, runsOnText(what));
 
 /** Turns a test laptop on for tasks that run by themselves, as `telepathy runs on` leaves it: with a yes signed by a key
@@ -50,16 +51,17 @@ export function finger({ board, status, on, setKey }) {
 }
 
 if (process.argv[1] === HERE) {
-  const [what, dir, board, team, version, activation] = process.argv.slice(2); // for `runs`: what, dir, laptop, tools
+  const [what, dir, board, team, version, activation] = process.argv.slice(2); // for `runs`: what, dir, laptop, tools; for `project`: ..., team, add or remove, address
   const f = path.join(dir, 'key');
   if (!fs.existsSync(f)) fs.writeFileSync(f, newTouchKey().export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
   const key = createPrivateKey(fs.readFileSync(f, 'utf8'));
   if (what === 'key') console.log(JSON.stringify({ public_key: publicOf(key) }));
   else {
     const tools = what === 'runs' ? JSON.parse(team) : null;
-    fs.appendFileSync(path.join(dir, 'shown.txt'), tools ? `let teammates’ tasks run by themselves on this Mac${tools.length ? `, with your ${tools.join(', ')}` : ''}\n` : `switch Code Red ON for ${team}\n`);
+    const project = what === 'project' ? { board, listed: version === 'add', project: activation } : null;
+    fs.appendFileSync(path.join(dir, 'shown.txt'), project ? (project.listed ? `let agents on ${team} speak up about ${activation}\n` : `stop agents on ${team} speaking up about ${activation}\n`) : tools ? `let teammates’ tasks run by themselves on this Mac${tools.length ? `, with your ${tools.join(', ')}` : ''}\n` : `switch Code Red ON for ${team}\n`);
     if (fs.existsSync(path.join(dir, 'no'))) process.exit(3);
     const at = Date.now();
-    console.log(JSON.stringify({ at, sig: tools ? signRuns(key, { did: board, tools, at }) : signOn(key, { board, version, activation, at }) }));
+    console.log(JSON.stringify({ at, sig: project ? signProject(key, { ...project, at }) : tools ? signRuns(key, { did: board, tools, at }) : signOn(key, { board, version, activation, at }) }));
   }
 }

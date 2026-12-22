@@ -15,6 +15,7 @@ import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
+import { SPEAK_UP_HELP, runSpeakUp } from './speak-up-cli.js';
 import { TALKS_HELP, settleCommand, talksCommand } from './talks-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
@@ -198,6 +199,8 @@ Tasks that run by themselves on this laptop, once you turn it on, and only while
   telepathy runs stop [<run>]                            stop what's running now
   A run works as you, with your access. It gets none of your connected tools (MCP servers), like a signed-in browser or
   your email, unless you name them with --tools. At most two at once, ten an hour, and two hours each.
+
+${SPEAK_UP_HELP}
 
 Answering for you (your locks live only on this laptop):
   telepathy locks                                        your locks in plain words
@@ -490,6 +493,9 @@ async function main() {
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
+      case 'heads-up':
+      case 'speak-up':
+        return await runSpeakUp(cmd, { c, pos, out, fail, nameOf, json: !!flags.json });
       case 'send':
       case 'ask': {
         const [who, ...words] = pos;

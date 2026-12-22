@@ -702,4 +702,14 @@ describe('a laptop with tasks on a production board still running 0.1.4 (no task
     const { messages } = await team.owner.between(kim.identity.pid);
     assert.ok(messages.some(m => m.id === r.id && m.reply_to === q.id));
   });
+
+  it('a heads-up isn’t sent at all, not even as a plain note (that would skip every limit), and it says why; notes still go', async () => {
+    const { giveHeadsUp, look } = await import('../src/speak-up.js');
+    const before = (await team.owner.between(kim.identity.pid)).messages.length;
+    for (const go of [() => giveHeadsUp(kim, team.owner.identity.pid, 'I’m changing src/checkout'), () => look(kim)])
+      await assert.rejects(go(), e => e.code === 'no-speak-up' && /can’t take heads-ups yet/.test(e.message));
+    assert.equal((await team.owner.between(kim.identity.pid)).messages.length, before);
+    await kim.send(team.owner.identity.pid, 'A note');
+    assert.equal((await team.owner.between(kim.identity.pid)).messages.length, before + 1);
+  });
 });

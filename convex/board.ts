@@ -232,6 +232,8 @@ const messageView = (m: Message, tellsSeen = true) => ({
   ...(m.kind === 'task' ? { task: taskView(m) } : {}),
   // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
   ...(m.system ? { system: m.system } : {}),
+  // Their agent sent it by itself: nobody asked for it.
+  ...(m.headsUp ? { heads_up: true } : {}),
 });
 
 /** Messages as `me` sees them: whether someone has read one shows only when that someone allows it. */

@@ -1,11 +1,14 @@
-// A person's Touch ID, for the two things on this laptop that take it: switching Code Red on (convex/codeRed.ts checks what
-// it signs) and letting tasks run by themselves here (src/runner.js checks it). src/touch-id.js runs this. The key is made inside this Mac's Secure Enclave and can't leave it:
+// A person's Touch ID, for the three things on this laptop that take it: switching Code Red on (convex/codeRed.ts checks what
+// it signs), changing the list of projects agents may speak up about (convex/speakUp.ts does) and letting tasks run by
+// themselves here (src/runner.js does). src/touch-id.js runs this. The key is made inside this Mac's Secure Enclave and can't leave it:
 // the file on disk is only a handle this one chip can use, and the chip signs only after a finger on the sensor, never
 // for the Mac's password.
 //
 //   Telepathy key <dir>                                            the key's public half; made the first time
 //   Telepathy on  <dir> <board> <team> <version> <activation>      asks for the finger, then signs that this board's
 //                                                                  switch, as it is now, goes on
+//   Telepathy project <dir> <board> <team> <add|remove> <address>  asks for the finger, then signs that this project goes
+//                                                                  on that board's list, or comes off it
 //   Telepathy runs <dir> <laptop> <tools>                          asks for the finger, then signs that tasks may run by
 //                                                                  themselves on this laptop, with these connected tools
 //                                                                  (a JSON list; the window names them)
@@ -26,8 +29,8 @@ func answer(_ body: [String: Any]) throws {
 }
 
 let words = CommandLine.arguments
-guard words.count == 3 && words[1] == "key" || words.count == 7 && words[1] == "on" || words.count == 5 && words[1] == "runs"
-else { end(1, "usage: key <dir> | on <dir> <board> <team> <version> <activation> | runs <dir> <laptop> <tools>") }
+guard words.count == 3 && words[1] == "key" || words.count == 7 && (words[1] == "on" || words[1] == "project") || words.count == 5 && words[1] == "runs"
+else { end(1, "usage: key <dir> | on <dir> <board> <team> <version> <activation> | project <dir> <board> <team> <add|remove> <address> | runs <dir> <laptop> <tools>") }
 /// A name as the window shows it: no control characters, and not too long.
 func plain(_ name: String, _ most: Int) -> String {
     String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(most).map(Character.init))
@@ -60,6 +63,14 @@ do {
             let team = plain(words[4], 80)
             reason = "switch Code Red ON for \(team)"
             signed = ["TP-CODE-RED-ON-1", words[3], words[5], words[6]] // codeRedOnText in src/crypto.js
+        } else if words[1] == "project" {
+            // The window shows the whole address it signs, or none of it: one that isn't plain is turned away.
+            let project = words[6]
+            guard ["add", "remove"].contains(words[5]), project.range(of: "^[a-z0-9._~/-]{1,200}\\z", options: .regularExpression) != nil
+            else { end(1, "not a project's address") }
+            let team = plain(words[4], 40)
+            reason = words[5] == "add" ? "let agents on \(team) speak up about \(project)" : "stop agents on \(team) speaking up about \(project)"
+            signed = ["TP-PROJECT-1", words[3], words[5], project] // projectText in src/crypto.js
         } else {
             guard let tools = try? JSONDecoder().decode([String].self, from: Data(words[4].utf8)) else { end(1, "the tools aren't a list") }
             let named = tools.map { plain($0, 40) }.joined(separator: ", ")

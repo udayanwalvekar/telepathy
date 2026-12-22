@@ -33,6 +33,8 @@ export type CardNote = {
   board_line?: string
   /** An answer that went by itself because the person said yes to that for this teammate: the rule's id. */
   auto?: string
+  /** Its sender's agent sent it by itself, as a heads-up. */
+  heads_up?: boolean
   /** How something this person's agent was settling ended ('settled' cards; `question` is what they asked for): whether it was
    * settled, and the whole talk, oldest first. */
   settled?: boolean

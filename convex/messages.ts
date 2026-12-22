@@ -11,6 +11,7 @@ import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageTe
 import { allows, mayTask, seesReceipts, whyOff } from './consent';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
+import { takeHeadsUp } from './speakUp';
 import { answered, inTalk, talkOf, talkOver } from './talks';
 import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
@@ -26,8 +27,9 @@ const view = (m: {
   replyTo?: string;
   sentAt: number;
   sig: string;
-  system?: 'joined' | 'permissions';
+  system?: 'joined' | 'permissions' | 'projects';
   trace?: string;
+  headsUp?: true;
 }) => ({
   id: m.mid,
   from: m.from,
@@ -40,6 +42,7 @@ const view = (m: {
   sig: m.sig,
   trace: m.trace ?? null,
   ...(m.system ? { system: m.system } : {}),
+  ...(m.headsUp ? { heads_up: true } : {}),
 });
 
 export const send = mutation({
@@ -60,6 +63,9 @@ export const send = mutation({
     ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
     // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
     takeOver: v.optional(v.string()),
+    // A heads-up this person's agent gives by itself: it has limits of its own (speakUp.ts).
+    // It says which of the team's listed projects it's about.
+    headsUp: v.optional(v.object({ project: v.string() })),
     // Part of a talk this laptop started: a question in it, or the note that says how it ended (talks.ts).
     talk: v.optional(v.object({ id: v.string(), ends: v.optional(v.union(v.literal('settled'), v.literal('not-settled'))) })),
   },
@@ -96,6 +102,7 @@ export const send = mutation({
     // The person it's to may not take tasks from teammates at all (consent.ts).
     const no = a.kind === 'task' ? await mayTask(ctx, me, to) : null;
     if (no) throw refuse('not-agreed', no);
+    if (a.headsUp) await takeHeadsUp(ctx, me, to, a, a.headsUp.project);
     const limit = rules.limits?.messages_per_hour;
     if (limit) {
       // One small counter row per sender and hour (not a read of the hour's messages): the free plan's reads stay lean.
@@ -141,6 +148,7 @@ export const send = mutation({
       sig: a.sig,
       trace: mine === trace ? a.trace : trace,
       ...(a.kind === 'task' ? newTask(Date.now()) : {}),
+      ...(a.headsUp ? { headsUp: true as const } : {}),
       ...(talk ? { talk, ...(a.talk?.ends ? { talkEnds: a.talk.ends } : {}) } : {}),
     };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
@@ -155,7 +163,7 @@ export const send = mutation({
   },
 });
 
-type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' | 'permissions'; trace?: string };
+type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' | 'permissions' | 'projects'; trace?: string };
 
 /** Files a message in its trace, for each of its two people. */
 async function toTrace(ctx: MutationCtx, trace: string, m: { mid: string; from: string; to: string }) {
@@ -338,7 +346,7 @@ export const receipts = query({
       const hidden = m.to !== m.from && !!m.seenHow && (m.seenQuiet || !tells.get(m.to));
       if (!hidden) {
         last = m.seenAt!;
-        if (!m.system && m.to !== m.from && m.seenHow) out.push({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow, at: m.seenAt! });
+        if (!m.system && m.to !== m.from && m.seenHow) out.push({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow, at: m.seenAt!, ...(m.headsUp ? { heads_up: true } : {}) });
       }
       if (out.length === 50 || ++looked === 200) {
         more = true;
@@ -367,7 +375,7 @@ export const between = query({
         })
         .order('desc')
         .take(51);
-    const rows = [...(await page(me, a.with)), ...(await page(a.with, me))].sort((x, y) => y.sentAt - x.sentAt);
+    const rows = [...(await page(me, a.with)), ...(a.with === me ? [] : await page(a.with, me))].sort((x, y) => y.sentAt - x.sentAt);
     const more = rows.length > 50;
     return { status: 'ok' as const, messages: rows.slice(0, 50).reverse().map(view), more };
   },

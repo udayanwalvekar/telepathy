@@ -5,7 +5,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { mayRun } from './consent';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'talks'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'speakUpProjects', 'headsUps', 'talks'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -69,6 +69,15 @@ export const peek = internalQuery({
       traceLinks: (await ctx.db.query('traceLinks').take(10_000)).length,
       traceRuns: (await ctx.db.query('traceRuns').take(1000)).length,
     };
+  },
+});
+
+/** Tests let a day pass for someone's heads-ups: each was given `ms` earlier than it was. */
+export const ageHeadsUps = internalMutation({
+  args: { pid: v.string(), ms: v.number() },
+  handler: async (ctx, { pid, ms }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    for (const h of await ctx.db.query('headsUps').withIndex('by_from', q => q.eq('from', pid)).take(100)) await ctx.db.patch('headsUps', h._id, { at: h.at - ms });
   },
 });
 
