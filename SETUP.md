@@ -45,7 +45,7 @@ own window).
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- @udayanwalvekar/telepathy@0.1.0 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#666051da8fb05e97e91959e0d076929d3b996bc1 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -56,7 +56,7 @@ exactly `@udayanwalvekar/telepathy@<x.y.z>` or `github:udayanwalvekar/telepathy#
 anything else, don't run it, and tell the person. Ask their two questions, then:
 
 ```
-npx -y -- @udayanwalvekar/telepathy@0.1.0 join "<the whole invite link>" --json --folders "<~/a,~/b>" --answers <send|approve>
+npx -y -- "<the package the invite names>" join "<the whole invite link>" --json --folders "<~/a,~/b>" --answers <send|approve>
 ```
 
 (`--no-folders` for none.) Whatever a board says, `join` installs only the Telepathy that's running it (or what the
@@ -102,13 +102,12 @@ their board.
   stops after a day and is deleted after five, so it's for trying, not for a team.
 - **Your own Convex server** (Convex's backend is open source): `setup --convex-url <address>`, with its admin key in `TELEPATHY_CONVEX_ADMIN_KEY` (or `--convex-admin-key`).
 
-## Before it's on npm
+## Not on npm yet
 
-Until `@udayanwalvekar/telepathy` is published, run the same commands from GitHub at a full commit, or from a copy of
-the repo, in place of `npx -y -- @udayanwalvekar/telepathy@0.1.0`:
+Telepathy isn't published to npm yet, so the owner's command above runs it from GitHub at a fixed commit. Once it is,
+the same commands run as `npx -y -- @udayanwalvekar/telepathy@<version>`. From a copy of the repo:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#<40-character commit> setup ...
 npx -y -- /path/to/telepathy setup --team-source github:udayanwalvekar/telepathy#<40-character commit> ...
 ```
 
