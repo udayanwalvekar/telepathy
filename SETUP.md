@@ -47,7 +47,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#666051da8fb05e97e91959e0d076929d3b996bc1 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#18a0c1b521f3aec64cca292112a61b5a28eee716 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
