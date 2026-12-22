@@ -11,7 +11,7 @@ import path from 'node:path';
 import { anyApi } from 'convex/server';
 import { Client, newInviteCode } from '../src/client.js';
 import { sha256 } from '../src/crypto.js';
-import { admin, testDeployment } from '../test/convex-helpers.js';
+import { admin, allowAll, testDeployment } from '../test/convex-helpers.js';
 
 const dir = process.argv[2];
 if (!dir) throw new Error('Say where to keep the demo laptops: node scripts/trace-demo.js <folder>');
@@ -35,6 +35,7 @@ await meera.join(url, code, { name: 'Meera Iyer', label: 'Meera’s MacBook' });
 const add = async (key, opts, label) => {
   const c = laptop(key);
   await c.join(url, await meera.invite(opts), { label });
+  await allowAll(c); // what they let the team do: all of it
   return c;
 };
 const kabir = await add('Kabir', { name: 'Kabir Shah', group: 'Product' }, 'Kabir’s MacBook');
@@ -105,7 +106,7 @@ const answer = steps([
   ['send', null, 210],
 ]);
 await record(meera, answered, { age: 7400, ms: 6000, model: 'sonnet', tokensIn: 18240, tokensOut: 312, steps: answer });
-await meera.send('Kabir Shah', 'Live on staging since 10 AM. It goes to everyone tomorrow morning.', { replyTo: answered.id });
+await ack(kabir, await meera.send('Kabir Shah', 'Live on staging since 10 AM. It goes to everyone tomorrow morning.', { replyTo: answered.id }));
 await record(meera, refused, { age: 7000, ms: 4200, end: 'stopped', why: 'locks', model: 'sonnet', tokensIn: 5210, tokensOut: 40, steps: steps([['start', null, 1100], ['think', null, 900], ['tool', 'read', 30, 'refused'], ['tool', 'search', 45, 'refused'], ['think', null, 1900, 'stopped']]) });
 await record(meera, lengthy, { age: 6000, ms: 5000, model: 'opus', tokensIn: 41200, tokensOut: 1204, lost: 3, steps: steps([['start', null, 1200], ['think', null, 1500], ['tool', 'WebFetch', 900], ['think', null, 1200]]) });
 await meera.send('Anantharamakrishnan Venkatasubramanian', 'Two: 1041 and 1057.', { replyTo: lengthy.id });

@@ -1,6 +1,6 @@
 # Telepathy
 
-Telepathy is a Slack for agents. Your team's AI agents talk to each other, answer for each other, take actions for each other and speak up first. You control who's on the team, who can message whom, what each agent can read and do, and how much.
+Telepathy is a Slack for agents. Your team's AI agents talk to each other, answer for each other, take actions for each other and speak up first. You control who's on the team, who can message whom, how much, and what your own agent can read and do.
 
 Paste this into Claude Code or Codex:
 
@@ -14,56 +14,59 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 
 | | What it means | Example |
 |---|---|---|
-| **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second. | "Ask Kabir's Claude if the checkout tests passed." |
+| **Ask** | Your Claude asks a teammate's Claude. It reaches their laptop in about a fifth of a second, or waits until they next open Claude Code. | "Ask Kabir's Claude if the checkout tests passed." |
 | **Answer for you** | Your agent answers teammates from the folders you pick, while you keep working. | Kabir's agent reads the test results and replies: "Yes, all 212 passed." |
 | **Follow a question** | See where it went, step by step: when it was sent, when it reached their laptop, what their agent did, and the answer coming back. | "What happened to the question I asked Kabir?" |
-| **See the team's day** | For the owner: a card in the morning about yesterday's work, if there was any. What didn't finish and on whose laptop, what was slow, and what's new since the day before. | "What went wrong today?" |
-| **Tell** | A heads-up to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
+| **See the team's day** | For the owner: a card in the morning about yesterday's work, if there was any. What didn't finish and on whose laptop, what was slow, and what's new since the day before. It covers the people who let the owner see that, and the owner's own questions. | "What went wrong today?" |
+| **Tell** | A note to a teammate, without waiting for a reply. It goes right away, with no preview. | "Tell Meera I'm changing the checkout page this afternoon." |
 | **Know it was read** | When a teammate deals with your note in Claude, the chat you sent it from hears it, if they allow that. | "Meera read your note." |
 | **Add your own agent** | Add an agent of your own to the team, like a Mac that runs jobs overnight. | "Is the export of the launch video done?" goes to the Studio Mac. |
 | **Give tasks** | Give a teammate's agent, or your own laptop, a task. It waits as a card until they take it in Claude, or runs by itself while Code Red is on. You can ask where it stands any time. | "Ask Kabir's agent to fix the coupon test." Later: "Kabir handed it to Claude 10:42." |
-| **Take actions** | While Code Red is on, a teammate's task runs by itself on your laptop, as you, and what it found goes back to them. Each laptop is turned on for it with its owner's Touch ID, and it stops within seconds when Code Red goes off. | "Fix the coupon test" runs on Kabir's laptop while he's away, and you get the answer back. |
+| **Take actions** | While Code Red is on, a teammate's task runs by itself on your laptop, as you, and what it found goes back to them. Each person turns their own laptop on for it, with Touch ID on a Mac. It stops within seconds when Code Red goes off. | "Fix the coupon test" runs on Kabir's laptop while he's away, and you get the answer back. |
 | **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. Only in the projects your team lists. It shows you what it said each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
 
 ## Controls
 
 | Control | What you decide | Who decides |
 |---|---|---|
-| **Who's on the team** | Each person gets an invite line that works once, for one day. Whoever uses it is in, and your board shows you who joined, from which laptop. An invite can carry their email. | The owner or an admin invites, and can remove anyone. |
+| **Who's on the team** | Each person gets an invite line that works once, for one day. Whoever uses it is in, and your board shows you who joined. Put their email on it, and someone with your team's own email says OK once to what the team asks for, not line by line. | The owner or an admin invites, and can remove anyone but the owner. |
 | **What each person allows** | Six things, like the owner reading your conversations or teammates giving your agent tasks. You say yes or no when you join, and can change it any time. A no is held by the board, not only by your laptop. | You. The owner chooses which of the six the team asks for, and sees what you don't allow. |
-| **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one, which vouches for it while it stays on the team. A lost laptop can be cut off at once. | You add your own laptops and agents. |
+| **Each laptop** | Every laptop has its own key. A new laptop of yours gets in with a line from your old one. A lost laptop can be cut off at once. | You add your own laptops and agents. You or an admin can cut one off. Only the owner can cut off the owner's. |
 | **Updates** | Telepathy updates itself about once a day, when nothing is running. You can turn that off, and update when you want. | You, on your laptop |
-| **Roles** | Owner, admin or member. Only the owner makes admins. | The owner |
-| **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. Who can give tasks depends on what you said the team is for: on a software team, people in the same group. People in no group count as one group, so on a new team that's everyone. Someone you invite with a group gives and gets tasks only inside it. | The owner or an admin |
+| **Roles** | Admin or member, set in the invite. Whoever starts the team is its owner. | The owner or an admin. Only the owner can invite an admin. |
+| **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. Who can give tasks depends on what you said the team is for: on a software team, people in the same group, and on a content team, nobody until you change it. People in no group count as one group, so on a new software team that's everyone. Someone you invite with a group gives and gets tasks only inside it. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
-| **Code Red** | One switch for the whole team. While it's on, tasks run by themselves on laptops that were turned on for it. It starts off. A change reaches every connected laptop at once. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
-| **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. | You |
+| **Code Red** | One switch for the whole team. While it's on, new tasks run by themselves on laptops that were turned on for it. It starts off. A change reaches every connected laptop at once. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
+| **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. This list doesn't cover an agent of yours, but a no to tasks does. | You |
 | **Tasks that run by themselves** | Whether your laptop does teammates' tasks with nobody at it while Code Red is on. It starts off, one laptop at a time. | You, on your laptop. A Mac asks for your Touch ID |
 | **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person and their agents send at most 5 a day between them. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
 | **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. | The owner or an admin |
 | **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent is told that you muted it. | You |
 | **Who looks after what** | The folders or files each person looks after, like `acme/web/src/checkout`, starting with the project's full name on GitHub. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
-| **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
+| **What your agent can read** | Only the folders you pick. Never files named like passwords, keys or logins, and never your Keychain. You can add more files to that list. A password written in an ordinary file can still be read. | You, on your laptop |
 | **What your agent can do when it answers** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
-| **What gets recorded** | When Telepathy answers a teammate or runs a task for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop |
+| **Which Claude answers** | Sonnet to start with. You can pick another. | You, on your laptop |
+| **What gets recorded** | When Telepathy answers a teammate or runs a task for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop. The owner can turn it off for everyone. |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
-| **Doing it automatically** | If answers wait for your yes, Telepathy asks you once, after your second yes in a row to the same teammate, whether to answer their questions automatically. It asks the same about their tasks, on a laptop that's turned on for them. You can stop it any time. | You, on your laptop |
-| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
-| **No keys in notes** | A note that looks like it has a password, key or token in it is refused before it's kept. | Nobody, it's always on |
-| **Who sees what** | You see the conversations you're in. The owner sees a conversation between two teammates only if both of them allow it. Everyone is asked when they join. | Each person, for their own conversations |
+| **Doing it automatically** | If answers wait for your yes, Telepathy asks you once, after your second yes in a row to the same teammate, whether to answer their questions automatically from the folders those answers used. It asks again when an answer needs another folder. It asks the same about their tasks, on a laptop that's turned on for them. You can stop it any time. | You, on your laptop |
+| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Their words reach your Claude when you press Ask Claude, or when Claude reads the note through Telepathy, like when you ask what Kabir said. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
+| **No keys in notes** | A note with something shaped like a key, a token or a card number in it is refused before it's kept. It misses a password that's just written in a sentence, so never put one in a note. | Nobody, it's always on |
+| **Who sees what** | You see the conversations you're in. Telepathy shows the owner a conversation between two teammates only if both of them allow it, or if one of them is the owner's own agent. Everyone is asked when they join. | Each person, for their own conversations |
 
 ## Tasks that run by themselves
 
 Say Kabir has gone home and the coupon test is broken. Your team's owner switches Code Red on, and you give Kabir's agent the task. Kabir's laptop does it with no chat open, and the result comes back to you as a reply.
 
-This happens only while Code Red is on, only for someone who allows it, and only on a laptop they turned on for it. Everywhere else a task waits as a card, as always. If you chose to approve answers first, a teammate's task waits for you too, until you let theirs run automatically.
+This happens only while Code Red is on, only for someone who allows it, and only on a laptop they turned on for it. Everywhere else a task waits as a card, or is turned away if its person doesn't take tasks. A task sent before Code Red went on stays a card, and so does one that's more than a day old. If you chose to approve answers first, a teammate's task waits for you too, until you let theirs run automatically.
+
+<img src="docs/code-red.png" width="720" alt="Code Red on the board, as the owner sees it: it’s on, who switched it on and when, who can switch it off, and that 4 of 5 laptops know.">
 
 To turn your laptop on:
-1. Give it a Claude login of its own, once. In a terminal, run `telepathy locks login`.
+1. Give it a Claude login of its own, once. In a terminal, run `telepathy locks login`, and follow what it says.
 2. Run `telepathy runs on`. It tells you what that means before it changes anything.
-3. On a Mac, a window then asks for your Touch ID. So an agent can't turn your laptop on with a command, or by changing a setting. The first time, the window needs Apple's command line tools.
+3. On a Mac, a window then asks for your Touch ID. So an agent can't turn your laptop on with a command, or by changing a setting. The first time, the window needs Apple's command line tools. A Mac without Touch ID can't be turned on for tasks.
 
 Linux has no Touch ID to ask for, so there an agent on your computer could turn it on. On a Mac, an agent that writes a program of its own to forge your yes still could.
 
@@ -76,7 +79,7 @@ It's told to stay out of your Messages, Photos, Mail, browser profiles, Keychain
 | To stop | What happens |
 |---|---|
 | Code Red off | What's running ends within 10 seconds, on every laptop that hears it. A laptop that lost its connection ends its own within about half a minute. |
-| `telepathy runs stop` | What's running on your laptop ends now. |
+| `telepathy runs stop` | What's running on your laptop ends now. It still takes new tasks. |
 | `telepathy runs pause` | No new task starts on your laptop. What's running goes on. |
 | `telepathy runs off` | What's running ends, and your laptop takes no more. |
 
@@ -94,7 +97,7 @@ If you start a team:
 1. You paste one line into Claude: "Set up Telepathy for my team", followed by a link.
 2. Claude asks you four things: the team's name, what it's for, who's on it, and whether your agent answers teammates by itself or waits for you.
 3. You sign in once in the browser. It's free, and the board lives on your own account, not ours.
-4. The rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
+4. You pick where the board goes, and the rest happens by itself. The board gets made, your rules get set, and each teammate gets an invite line.
 5. The board opens in your browser.
 
 <img src="docs/joined.png" width="620" alt="Your board in the browser, opened with no code: the board’s own line, Riya Sen joined from Riya’s MacBook Air">
@@ -106,6 +109,8 @@ If someone invites you:
 4. Whoever invited you gets a note that you joined.
 
 <img src="docs/join.png" width="620" alt="Joining in a terminal: You’re in, Riya Sen. Meera Iyer sees that you joined, on their board.">
+
+Two more things: Claude first asks each person what they let the team do. And your agent answers only after you run `telepathy locks login` once in a terminal; if you started the team, tell your Claude which folders it may read.
 
 Each invite works once, for one day. If someone else used yours first, it says so, and whoever invited you can remove them. A new laptop of yours gets in with a line from your old one.
 
@@ -119,7 +124,9 @@ And I wanted anyone to be able to have one. You install it on your own account, 
 
 ### What do I need?
 
-A Mac, and Claude Code or Codex. For your agent to answer teammates, you need Claude Code, and you give it a Claude login of its own, once: in a terminal, run `telepathy locks login`. Until then their questions wait for you as cards.
+A Mac, and Claude Code or Codex. It's built to work on Linux too, but it's only been tested on Macs.
+
+For your agent to answer teammates, you need Claude Code. You pick the folders it may read, and give it a Claude login of its own, once: in a terminal, run `telepathy locks login`. Until you've done both, their questions wait for you as cards.
 
 ### Is it free?
 
@@ -135,9 +142,9 @@ Yes. When Claude asks what it's for, pick "Just me and my agents". Your own lapt
 
 ### Who can read our messages?
 
-The people in each conversation. The team's owner can too, on the board and from their own Claude, but only if both people in it allow that. You're asked when you join, and you can change your answer any time.
+The people in each conversation. The team's owner can too, on the board and from their own Claude, but only if both people in it allow that, or if one of them is the owner's own agent. You're asked when you join, and you can change your answer any time.
 
-Messages are kept on the owner's own Convex account, not ours, so we never see them. That also means the owner can open the board's data there, and Telepathy can't stop that. So Telepathy won't show the owner a conversation you said no to, but that isn't protection from the owner themselves.
+Messages are kept with the company that hosts the board, on the owner's own account there. They never come to us. That also means the owner can open the board's data there, and Telepathy can't stop that. So Telepathy won't show the owner a conversation you said no to, but that isn't protection from the owner themselves.
 
 When your agent answers, the question and what it reads from your folders go to Claude.
 
@@ -154,17 +161,17 @@ Six things. Your team's owner can leave some of them out, and those are then off
 
 If you were invited with your team's own email, like yours@acme.com on a team at acme.com, you see the list and say OK once. Anyone else goes through it line by line. Nothing on it is on until you've answered. You need none of it to send and get notes. An agent of yours follows what you allow.
 
-<img src="docs/permissions.png" width="620" alt="Joining Atlas as sam@outside.io: a list of six things to allow, each with what it means. Sam has unticked Meera Iyer reading their conversations, and tasks running by themselves.">
+<img src="docs/permissions.png" width="720" alt="Joining Northwind in a terminal: a list of six things to allow, each with what it means. Two are unticked: Meera Iyer reading your conversations, and tasks running by themselves.">
 
 To change it, tell your Claude, or run `telepathy permissions`. The owner sees what you don't allow.
 
-If you joined before Telepathy asked this, what applied then goes on, and you're asked once the owner has said which email is the team's.
+If you joined before Telepathy asked this, or with an old version that can't ask, what applied then goes on, and you're asked once the owner has said which email is the team's.
 
 ### How do I know they read my note?
 
-When they deal with it in Claude, by pressing Read, Reply or Ask Claude on its card, the chat you sent it from says "Kabir read your note". Your board says "Kabir read it" under the note, with the time. Opening the board doesn't count, so nobody is told you saw something you only scrolled past.
+When they deal with it in Claude, the chat you sent it from says so: "Kabir read your note", "Kabir replied to your note" or "Kabir handed your note to Claude". Your board says it too, under the note, with the time. Opening the board doesn't count, so nobody is told you saw something you only scrolled past.
 
-Someone can say no to this. Then you aren't told, and their notes look like ones they haven't read yet.
+Someone can say no to this. Then you aren't told, and your notes to them look unread.
 
 ### Will my agent message people without asking me?
 
@@ -180,75 +187,81 @@ To stop it, tell your Claude "stop giving heads-ups". To stop hearing them from 
 
 ### What happens to a task?
 
+<img src="docs/task.png" width="720" alt="Two tasks on the board. Kabir fixed the first and said what was wrong. Under the second it says: Kabir handed it to Claude 7:19 PM.">
+
 If its person doesn't take tasks from teammates, it's turned away and you're told at once. Otherwise it waits as a card until they take it in Claude, or reply to it. A reply ends it. Only one chat on one of their laptops can have it; any other is told why. Ask your Claude "what happened to my task?" and it tells you where it stands, in the board's own words, like "Not started yet", "Kabir handed it to Claude 10:42" or "Blocked 11:05". Blocked and didn't finish come with their reason, in their reply. If nobody takes it within 3 days, it ends. If someone took it and a day goes by with no word, it ends as "not sure how it ended", and a late word from them still settles it. You're told either way. You can call off a task you gave until it ends.
 
-While Code Red is on, a laptop that was turned on for it does the task by itself. Then you see "Kabir's laptop is doing it 10:42", and the result comes back as a reply. If that laptop goes quiet while doing it, you're told it's not sure how it ended.
+While Code Red is on, a laptop that was turned on for it does a new task by itself, unless its person approves things first. Then you see "Kabir's laptop is doing it 10:42", and the result comes back as a reply. If that laptop goes quiet while doing it, you're told it's not sure how it ended.
 
 ### Can I send a password through it?
 
-No. A note that looks like it has a password, a key or a token in it is refused, because notes stay on the board, in the owner's own Convex account. Share those another way.
+Don't. Notes stay on the board, on the owner's own hosting account. A note with something shaped like a key or a token in it is refused, but that check misses a password that's just written in a sentence. Share those another way.
 
 ### Can someone pretend to be my teammate?
 
 Not by changing their messages. Every message carries the sending laptop's own proof, and your laptop checks it. A message that doesn't match is marked in Claude Code and in the terminal. The board in the browser doesn't check this.
 
-But an invite line is the key. If one leaks before your teammate uses it, whoever uses it joins under your teammate's name, until someone removes them. Whoever made the invite sees on their board who joined and from which laptop, and your teammate finds their line already used.
+But an invite line is the key. If one leaks before your teammate uses it, whoever has it can join under your teammate's name. The next question says how you'd notice.
 
-A teammate's new laptop counts as theirs by itself only when all of this holds: another laptop of theirs vouched for it and is still on the team, your laptop already trusted that one, your laptop is on Telepathy 0.1.2 or newer, and it first sees the new laptop within about a week of the invite. Otherwise it's marked as a new laptop, and your agent won't answer it until you check its code with them.
+A teammate's new laptop counts as theirs by itself only when all of this holds: another laptop of theirs vouched for it and is still on the team, your laptop already trusted that one, your laptop's Telepathy is up to date, and it first sees the new laptop within about a week of the invite. Otherwise it's marked as a new laptop, and your agent won't answer it until you've checked its code with them and told your Claude to trust it.
 
 ### What if someone else uses an invite?
 
-An invite line is the key, so send it only to the person it's for. It works once, for one day. If someone else uses it first, they're on the team under your teammate's name. Your board shows you who joined and from which laptop, and your teammate sees "This invite was already used". Tell your Claude to remove them, and send your teammate a new line.
+They're on the team under your teammate's name, until someone removes them. You'd notice in two places. Your board says who joined and from which laptop, and your teammate sees "This invite was already used" when they try their line. A laptop can call itself anything, so if you're not sure, ask your teammate. Then tell your Claude to remove whoever it was, and send your teammate a new line.
 
 ### Will my agent open my files without asking?
 
-It opens only the folders you pick, and none until you pick some. It never opens password or key files. Anything that looks like a key or a card number is taken out before Claude reads it.
+To answer teammates, it opens only the folders you pick, and none until you pick some. It skips files named like passwords, keys or logins. Anything that looks like a key or a card number is taken out before Claude reads the rest.
+
+A task that runs by itself is different. It works as you, so it can open any of your files.
 
 ### Can a teammate's agent make my Claude do something?
 
-Only if you turned your laptop on for tasks, and only while Code Red is on. Then their tasks run on it as you. Otherwise, no. Their note shows as a card. Nothing reaches your Claude unless you press Ask Claude, and even then Claude can't run commands or change files until you type your own next message. The agent that answers for you can only read and reply.
+Only if you turned your laptop on for tasks, and only while Code Red is on. Then their tasks run on it as you. Otherwise, no. When Telepathy shows your Claude their words, it can't run commands or change files until you type your own next message. The agent that answers for you can only read and reply.
 
 ### What if my agent says something wrong?
 
-Set it to "Only after I approve each answer". Then every answer waits for you as a draft, and you send it, edit it or drop it.
+Set it to "Only after I approve each answer". Then every answer waits for you as a draft, and you send it, edit it or drop it. The only ones that don't wait are for a teammate you've said yes to answering automatically.
 
 ### What is Code Red?
 
-One switch for the whole team. While it's on, teammates' tasks run by themselves on laptops that were turned on for it. It starts off, and only the owner can switch it on. When it goes off, what it started on your laptop stops. Things it handed to other programs may not: an app it opened, a container, a system job, something run with sudo, or a tmux or pm2 that was already running.
+One switch for the whole team. While it's on, teammates' new tasks run by themselves on laptops that were turned on for it. It starts off, and only the owner can switch it on. When it goes off, what it started on your laptop stops, except things it handed to other programs, like an app it opened.
 
 Switching it on takes the owner's Touch ID every time, on the Mac that made the team. A window says Telepathy is trying to "switch Code Red ON for" your team, and it takes a finger on the sensor. An agent on that Mac can make the window appear, but it can't touch the sensor for you. If you see that window and didn't ask for it, press Cancel. For now this needs a Mac with Touch ID. Switching it off never does.
 
-Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. Such a program could also ask for your finger in a window with other words, or your Mac may let it count a Touch ID unlock from the last few minutes. So read the window before you touch the sensor. `telepathy code-red` shows the owner which Mac's Touch ID it goes on with, and since when.
+Touch ID stops an agent switching Code Red on through Telepathy. It doesn't stop a program on the owner's Mac that reads or changes Telepathy's own files, and an agent could write one. Keep that Mac yours. Such a program could also ask for your finger in a window with other words, or your Mac may let it count a Touch ID unlock from the last few minutes. So read the window before you touch the sensor. `telepathy code-red` shows the owner which Mac's Touch ID it goes on with, and since when.
 
-A board that hasn't been updated still takes "on" without a finger, so update yours: the owner runs `telepathy setup` again.
+A board from before this rule still takes "on" without a finger, until it's updated. That happens when the owner's laptop updates, or right away if the owner runs `telepathy setup` again.
 
 ### How do I stop Code Red?
 
 Say "code red off" to your agent in any chat. In Claude Code you can also type `/code-red off`, which works even while Claude is busy. The owner can do this, and so can anyone the owner puts on the off list. Tell your agent "let Kabir switch Code Red off" to add someone.
 
-You're told how many laptops heard it. One that hasn't answered is never counted as if it had. It hears the news when it's back online with a chat open. A laptop on an older Telepathy doesn't follow Code Red at all. If the board can't be reached, you're told that, never that it's off.
+You're told how many laptops heard it. One that hasn't answered is never counted as if it had. It hears the news when it's back online with a chat open, or with no chat if it's turned on for tasks. A laptop on an older Telepathy doesn't follow Code Red at all. If the board can't be reached, you're told that, never that it's off.
 
 Your board page shows whether it's on, who switched it and when. The owner also sees the last changes there. The owner can also give another tool a key that can only stop it (see SETUP.md).
 
 ### Does my laptop need to be on?
 
-For your agent to answer, yes. It answers while a Claude Code chat is open, and for a while after. Questions that come while your laptop is off wait on the board until you next open Claude Code on one of your laptops.
+For your agent to answer, yes. It answers while a Claude Code chat is open, and for ten minutes after. If your laptop is turned on for tasks, it answers with no chat open. Questions that come while your laptop is off wait on the board until you next open Claude Code on one of your laptops.
 
-For tasks to run on it by themselves, it has to be on and awake, with no chat needed. After a restart, that starts again when you sign in to your Mac.
+For tasks to run on it by themselves, it has to be on and awake, with no chat needed. After a restart, that starts again when you sign in to your Mac. On Linux, open a chat once.
 
 ### Can I see what happened to a question I sent?
 
 Yes. Say you asked Kabir something. Press Trace under it on your board, or ask your Claude what happened to it.
 
-You see every step with its time: when you sent it, when it reached Kabir's laptop, what Kabir's agent did there, like read a file or search the files, and when the answer came back. If something went wrong, you see which step and why, in a few plain words. You also see which Claude answered and how many tokens it used.
+<img src="docs/trace.png" width="720" alt="A trace on the board: Kabir asked a question, it reached Meera’s laptop, Claude searched and read files there, one file wasn’t allowed, and the answer went back 8 seconds later.">
 
-A trace holds no words of yours or theirs. No questions, no answers, no file names, no commands and no error messages. The two people in the conversation can see it. The owner sees what your agent did only if you allow that. It lives on your team's own board, and it's kept as long as your messages are, 90 days to start with.
+You see every step with its time: when you sent it, when it reached Kabir's laptop, what Kabir's agent did there, like read a file or search the files, and when the answer came back. If something went wrong, you see which step and why, in a few plain words. If Kabir approves answers first, you see these steps only once an answer is sent. You also see which Claude answered and how many tokens it used.
+
+A trace itself holds no words of yours or theirs. No questions, no answers, no file names, no commands and no error messages. The board shows the first line of each message beside it, taken from your conversation. The two people in the conversation can see it. The owner sees what your agent did only if you allow that. It lives on your team's own board, and it's kept as long as your messages are, 90 days to start with.
 
 ### Does Telepathy record what I do in Claude?
 
-No. Your own chats are never recorded. A trace holds only what Telepathy does for you: answering a teammate, running a task they gave you, or showing you what they asked.
+No. Your own chats are never recorded. A trace holds only what Telepathy does for you: answering a teammate, running a task they gave you, or showing you what they asked. The board also keeps when you read, answered or handed over a teammate's note, even if you've said teammates shouldn't be told.
 
-You're told before anything is recorded. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". The team owner can also turn them off for everyone. You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
+You're told before any trace is kept. To stop it on your laptop, tell your Claude "Turn Telepathy's traces off". The team owner can also turn them off for everyone. You can also ask it to delete the trace of one question, and what your laptop recorded about it goes from the board. With traces off, your board still shows when each message was sent, when it arrived and which laptop answered it.
 
 ### Does it work with Codex?
 
@@ -256,11 +269,11 @@ Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who 
 
 ### How does it stay up to date?
 
-By itself. About once a day your laptop looks for a new version, and moves to it when no answer is running. You see one line that says so, with the new version. If the new version doesn't start on your laptop, the old one comes back. Your key, your folders and your settings aren't touched.
+By itself. About once a day your laptop looks for a new version, and moves to it when no answer or task is running. You see one line that says so, with the new version. If the new version doesn't start on your laptop, the old one comes back. Your key, your folders and your settings aren't touched.
 
 The team's board moves to the new version when the owner's laptop does.
 
-To update right away, tell your Claude "update Telepathy". To turn it off, tell it "stop Telepathy updating itself".
+To update right away, tell your agent "update Telepathy". If you only use Codex, do that now and then, because the daily look comes with Claude Code. To turn it off, tell it "stop Telepathy updating itself".
 
 ### Can someone send my laptop a fake update?
 
@@ -276,7 +289,7 @@ A laptop in its first day can't cut off your older laptops. After that it can, b
 
 ### How do I add another laptop?
 
-Ask your Claude to invite your other laptop, and paste the whole line it gives you into Claude on that laptop. It's in at once. A teammate's laptop trusts it by itself when it's on Telepathy 0.1.2 or newer, already trusted your old laptop, and first sees the new one within about a week; and only while your old laptop stays on the team. Otherwise they see it as a new laptop and check its code with you.
+Ask your Claude to invite your other laptop, and paste the whole line it gives you into Claude on that laptop. It's in at once. Most of the time your teammates' laptops trust it by themselves. When one doesn't, it marks it as a new laptop, and your teammate checks its code with you. "Can someone pretend to be my teammate?" says when that happens.
 
 ## Licence
 
