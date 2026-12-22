@@ -167,15 +167,16 @@ async function handle($: $, raw: string) {
   }
 }
 
-/** The line a heads-up that went leaves in the command's output: `said` in its JSON, or the line itself. */
+/** The line a heads-up that went leaves in the command's output: `said` in its JSON, or the line itself. Whole: the
+ * person is promised its exact words (400 characters at most, and a name). */
 function saidIn(stdout: string | undefined) {
   const text = stdout ?? ''
   try {
     const said = JSON.parse(text.slice(text.indexOf('{'))).said
-    if (typeof said === 'string') return oneLine(said, 160)
+    if (typeof said === 'string') return oneLine(said, 500)
   } catch {}
   const line = text.split('\n').find(l => /^Told .+: “/.test(l))
-  return line ? oneLine(line, 160) : undefined
+  return line ? oneLine(line, 500) : undefined
 }
 
 /** In a copy of the repo (or the copy setup installed), its own command; otherwise empty: the one setup put in
@@ -676,8 +677,8 @@ export const register: Register = on => {
       )
     }
 
-    // Telepathy's own words about traces (src/trace.js) or heads-ups (speak-up.js), whole. Nothing starts until they were on screen, and this
-    // is where that's known, so the helper is told (again at the next drawing, if it couldn't be).
+    // Telepathy's own words about traces (src/trace.js) or heads-ups (speak-up.js), whole. Neither starts until they were
+    // on screen, and this is where that's known, so the helper is told (again at the next drawing, if it couldn't be).
     const traceCard = (n: CardNote) => {
       if (!noticesShown.has(n.id)) {
         noticesShown.add(n.id)

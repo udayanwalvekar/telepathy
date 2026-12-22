@@ -149,9 +149,10 @@ test('a heads-up went: the person sees its exact words; a refused one, and other
   expect(s.toasts).toEqual([said])
   await call($, s, { ...cmd, agentId: 'a1' })
   expect(s.toasts.length).toBe(2)
-  stdout = said + '\n' // without --json
+  const long = saidWords('Meera Rao', 'I’m changing pay.ts. '.repeat(19).trim()) // the longest that can go
+  stdout = long + '\n' // without --json
   await call($, s, cmd)
-  expect(s.toasts.length).toBe(3)
+  expect(s.toasts[2]).toBe(long)
   stdout = JSON.stringify({ status: 'error', code: 'heads-up-muted', message: 'Not sent' })
   await call($, s, cmd)
   stdout = said
