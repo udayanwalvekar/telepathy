@@ -37,7 +37,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
-| **What gets recorded** | When Telepathy answers a teammate for you, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop |
+| **What gets recorded** | When Telepathy answers a teammate for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
 | **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Nothing reaches your Claude unless you press Ask Claude. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
 | **No keys in notes** | A note that looks like it has a password, key or token in it is refused before it's kept. | Nobody, it's always on |

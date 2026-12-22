@@ -83,12 +83,13 @@ export function markTold(home, now = Date.now()) {
   if (!Number.isFinite(s.told)) writePrivate(stateFile(home), { ...s, told: now });
 }
 
-/** Turns traces on or off on this laptop. Off also deletes every record still waiting to go. Someone who turns it on
+/** Turns traces on or off on this laptop. Off also deletes every record still waiting to go, and which chat turn is which.
+ * Someone who turns it on
  * knows about it: they count as told. */
 export function setTrace(home, on, now = Date.now()) {
   const { told } = traceState(home);
   writePrivate(stateFile(home), on ? { told: told ?? now } : { off: true, ...(told !== null ? { told } : {}) });
-  if (!on) fs.rmSync(outDir(home), { recursive: true, force: true });
+  if (!on) for (const dir of [outDir(home), turnDir(home)]) fs.rmSync(dir, { recursive: true, force: true });
   return traceState(home);
 }
 
@@ -97,16 +98,19 @@ export function setTrace(home, on, now = Date.now()) {
 const turnDir = home => path.join(home, 'turns');
 
 /** A turn starts in a chat (its Claude Code process): what Claude sends in it shares one trace. The id is made here and
- * says nothing about the chat; it goes nowhere unless a message is sent. */
+ * says nothing about the chat; it goes nowhere unless a message is sent. While this laptop keeps no traces, nothing says
+ * which messages one turn sent either. */
 export function keepTurn(home, pid) {
+  if (!traceState(home).recording) return;
   const dir = turnDir(home);
   writePrivate(path.join(dir, `${Number(pid)}.json`), { trace: randomBytes(16).toString('hex'), at: Date.now() });
   for (const f of fs.readdirSync(dir)) if (/^\d+\.json$/.test(f) && !alive(parseInt(f, 10))) fs.rmSync(path.join(dir, f), { force: true });
 }
 
 /** The trace a message sent by this command belongs to: the run it's in (TRACEPARENT), else the turn of the chat it's in,
- * else null: the message starts its own. */
+ * else null: the message starts its own, as every one does while this laptop keeps no traces. */
 export function traceForSend(home, env = process.env, parents) {
+  if (!traceState(home).recording) return null;
   const run = readTraceparent(env.TRACEPARENT);
   if (run) return run.trace;
   return quietly(() => {

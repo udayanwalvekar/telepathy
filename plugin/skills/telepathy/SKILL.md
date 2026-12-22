@@ -105,7 +105,8 @@ happened, and say only that:
 
 - A message with `reached_after_ms: null` hasn't reached their laptop yet. It waits on the board until they next open
   Claude Code.
-- `work: "card"`: their laptop left it for them, not for their agent. They may not have looked yet.
+- `work: "card"`: a laptop left it for its person, not for their agent. They may not have looked yet. Only that person and
+  the owner see this one; to whoever asked, it reads like the next line.
 - It reached their laptop and there is nothing after that: their agent may still be answering, the answer may be waiting
   for their OK, or traces may be off there. The person it went to, and the owner, also see that their laptop took it
   (`recorded: false`).

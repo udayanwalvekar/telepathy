@@ -73,9 +73,11 @@ describe('a trace on the board', () => {
   it('a card is left for its person, not shown to them, and isn’t work', () => {
     const v = view([msg('q')], [run({ work: 'card', ms: 0 })]);
     const card = me => rows(layout(v, { now: NOW, say: sayAs(me) })).find(r => r.type === 'work');
-    assert.deepEqual([card('p_kabir').title, card('p_kabir').detail], ['Left for Meera', ['on Meera’s laptop']]);
     assert.deepEqual([card('p_meera').title, card('p_meera').detail], ['Left for you', ['on your laptop']]);
-    assert.equal(layout(v, { now: NOW, say: sayAs('p_kabir') }).nothing, 'It reached Meera’s laptop. No steps there yet.');
+    assert.deepEqual([card('p_owner').title, card('p_owner').detail], ['Left for Meera', ['on Meera’s laptop']], 'the team’s owner');
+    // The board leaves the card out for whoever asked: to them it reached the laptop, and that's all.
+    const asker = layout(view([msg('q')]), { now: NOW, say: sayAs('p_kabir') });
+    assert.deepEqual([rows(asker).map(r => r.type), asker.nothing], [['message', 'reached'], 'It reached Meera’s laptop. No steps there yet.']);
   });
 
   it('who asked isn’t told a laptop took it until there’s an answer: the board leaves that out for them', () => {

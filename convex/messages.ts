@@ -104,11 +104,11 @@ export const send = mutation({
     const trace = parent ? await traceOf(parent) : (mine ?? (await traceOf({ mid: a.mid })));
     const row = { mid: a.mid, from: me.pid, fromDevice: device.did, to: to.pid, kind: a.kind, text: a.text, replyTo: a.replyTo, sentAt: a.sentAt, sig: a.sig, trace: mine === trace ? a.trace : trace };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
-    await ctx.db.insert('traceLinks', { trace, mid: a.mid });
+    await toTrace(ctx, trace, row);
     // The message it answers is from before traces: it joins its own trace now.
     if (parent && !parent.trace) {
       await ctx.db.patch('messages', parent._id, { trace });
-      await ctx.db.insert('traceLinks', { trace, mid: parent.mid });
+      await toTrace(ctx, trace, parent);
     }
     await log(ctx, me.pid, 'message.sent', { mid: a.mid, to: to.pid, kind: a.kind, trace });
     return view(row);
@@ -116,6 +116,11 @@ export const send = mutation({
 });
 
 type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined'; trace?: string };
+
+/** Files a message in its trace, for each of its two people. */
+async function toTrace(ctx: MutationCtx, trace: string, m: { mid: string; from: string; to: string }) {
+  for (const person of new Set([m.from, m.to])) await ctx.db.insert('traceLinks', { trace, person, mid: m.mid });
+}
 
 /** Files a message in its conversation and in its recipient's inbox (its place, rseq), so every laptop of theirs is
  * sent it. Used by send and by the board's own lines (auth.joinTx). */

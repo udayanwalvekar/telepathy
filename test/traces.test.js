@@ -147,7 +147,7 @@ describe('traces: one question followed across two laptops', NEEDS_CLAUDE, () =>
     assert.equal(trace.trace, id);
     const logged = board.log.filter(l => l.event === 'message.sent').map(l => JSON.parse(l.data));
     assert.deepEqual(logged.filter(l => l.trace === id).map(l => l.mid), [asked.id, reply.mid]);
-    assert.deepEqual(board.traceLinks.filter(l => l.trace === id).map(l => l.mid), [asked.id, reply.mid]);
+    assert.deepEqual([...new Set(board.traceLinks.filter(l => l.trace === id).map(l => l.mid))], [asked.id, reply.mid]);
   });
 
   it('`telepathy trace` shows it to both people and the owner, and the board page reads and lays out the same', async () => {
@@ -204,7 +204,7 @@ describe('traces: one question followed across two laptops', NEEDS_CLAUDE, () =>
     // And nothing it could be hiding in: each value kept is a number, an id, or a word from the lists in spans.js.
     const words = new Set([...WORK, ...STEPS, ...TOOLS, ...ENDS, ...WHYS, ...MODELS]);
     const fixed = /^(m_[0-9a-f]{24}|[pd]_[0-9a-f]{24}|p_[0-9a-f]{24}\|p_[0-9a-f]{24}|[0-9a-f]{16}|[0-9a-f]{32})$/;
-    const known = new Set(['_id', '_creationTime', 'trace', 'mid', 'thread', 'by', 'device', 'run', 'part', 'at', 'work', 'ms', 'end', 'why', 'model', 'tokensIn', 'tokensOut', 'steps', 'lost']);
+    const known = new Set(['_id', '_creationTime', 'trace', 'person', 'mid', 'thread', 'by', 'device', 'run', 'part', 'at', 'work', 'ms', 'end', 'why', 'model', 'tokensIn', 'tokensOut', 'steps', 'lost']);
     for (const r of [...board.traceRuns, ...board.traceLinks])
       for (const [k, v] of Object.entries(r)) {
         assert.ok(known.has(k), `a field nobody expects: ${k}`);
@@ -230,14 +230,15 @@ describe('traces: one question followed across two laptops', NEEDS_CLAUDE, () =>
     assert.deepEqual(planted((await cli(w.kabir.dir, ['trace', q.id])).stdout), []);
   });
 
-  it('a question her locks don’t let it answer: shown to her, and no reason leaves the laptop', async () => {
+  it('a question her locks don’t let it answer: shown to her, and whoever asked isn’t told that it was', async () => {
     assert.equal((await cli(w.riya.dir, ['locks', 'ask', 'Dev'])).code, 0);
     const q = await ask();
     await waitFor(() => chat.view().some(n => n.id === q.id), SLOW);
     assert.equal((await cli(w.riya.dir, ['locks', 'ask', 'everyone'])).code, 0);
-    const t = await settledTrace(w.kabir, q.id);
+    const t = await settledTrace(w.riya, q.id);
     assert.deepEqual(t.runs.map(r => [r.work, r.end, r.why ?? null, r.steps]), [['card', 'ok', null, []]]);
-    assert.doesNotMatch((await cli(w.kabir.dir, ['trace', q.id])).stdout, /lock|allow/i);
+    assert.deepEqual((await w.kabir.trace(q.id)).runs, []);
+    assert.doesNotMatch((await cli(w.kabir.dir, ['trace', q.id])).stdout, /lock|allow|left for/i);
   });
 
   it('approve mode: nothing about the draft goes to the board until Riya sends it, and nothing at all if she doesn’t', async () => {

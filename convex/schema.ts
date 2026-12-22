@@ -132,9 +132,12 @@ export default defineSchema({
     // A sender's receipts: their messages by when they were first dealt with.
     .index('by_from_seenAt', ['from', 'seenAt']),
 
-  // Which messages are in a trace. A small table of its own: an index costs another copy of its whole table, and
-  // messages carry their words.
-  traceLinks: defineTable({ trace: v.string(), mid: v.string() }).index('by_trace', ['trace']),
+  // Which messages are in a trace, once for each of the two people: anyone who has a trace's id can send in it, so each
+  // person's own are found without reading past everyone else's. A small table of its own: an index costs another copy of
+  // its whole table, and messages carry their words.
+  traceLinks: defineTable({ trace: v.string(), person: v.string(), mid: v.string() })
+    .index('by_trace', ['trace'])
+    .index('by_person', ['trace', 'person']),
 
   // What a laptop did about a message (answered it, showed it to its person): one row per piece of work, or one per 100
   // steps of a long one. Structure only: ids, numbers and words from the lists in spans.js, never anything anyone wrote.
@@ -156,7 +159,11 @@ export default defineSchema({
     tokensOut: v.optional(v.number()),
     steps: v.string(), // JSON, each step as spans.js checkStep makes it
     lost: v.number(), // steps left out because they weren't in a shape the board keeps
-  }).index('by_trace', ['trace', 'run', 'part']),
+  })
+    .index('by_trace', ['trace', 'run', 'part'])
+    // What one person's laptops did in one conversation, so nobody's records can crowd out another's. `work` is in it
+    // because a card's record is read for its own person and the owner only.
+    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),

@@ -35,7 +35,7 @@ export const sweep = internalMutation({
     for (const l of await ctx.db.query('log').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
       await ctx.db.delete('log', l._id);
     // Traces go with the messages they're about.
-    for (const l of await ctx.db.query('traceLinks').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
+    for (const l of await ctx.db.query('traceLinks').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(1000))
       await ctx.db.delete('traceLinks', l._id);
     for (const r of await ctx.db.query('traceRuns').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
       await ctx.db.delete('traceRuns', r._id);

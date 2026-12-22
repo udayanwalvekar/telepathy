@@ -934,8 +934,13 @@ export class Client {
     return this.callTraces('mutation', api.traces.record, { mid, record: JSON.stringify(record) });
   }
   /** Deletes the records this person's laptops made in a trace (the owner: everyone's in it). */
-  forgetTrace(id) {
-    return this.callTraces('mutation', api.traces.forget, { id });
+  async forgetTrace(id) {
+    let deleted = 0;
+    for (;;) {
+      const r = await this.callTraces('mutation', api.traces.forget, { id });
+      deleted += r.deleted;
+      if (!r.more) return { ok: true, deleted };
+    }
   }
   /** A board from before traces can't find these, and in production doesn't say so. */
   async callTraces(kind, fn, args) {

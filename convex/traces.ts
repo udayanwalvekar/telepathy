@@ -9,14 +9,15 @@
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { mutation, query, type QueryCtx } from './_generated/server';
-import { callerByPass, canRead, device, isAdmin, log, refuse, requireLaptop, threadKey, traceOf } from './lib';
+import { callerByPass, canRead, device, isAdmin, log, refuse, requireLaptop, threadKey, threadPeople, traceOf } from './lib';
 import { checkRecord, isTrace, joinParts } from './spans';
 
 const MAX_RECORD = 20_000; // characters, as it's sent
 const HOUR = 3600_000;
 const RECORDS_AN_HOUR = 600; // stored rows from one laptop
 const MAX_MESSAGES = 100; // of one trace, on a page
-const MAX_ROWS = 100;
+const MAX_ROWS = 200; // stored rows, shared out evenly between who did the work and in which conversation
+const FORGET = 500; // rows at a time
 const MID = /^m_[0-9a-f]{24}$/;
 
 const byMid = (ctx: QueryCtx, mid: string) =>
@@ -93,8 +94,11 @@ async function find(ctx: QueryCtx, me: { pid: string; role: string }, id: string
 
 /**
  * One trace: its messages (who, what kind, when; never their words) and what each laptop did about them. Asked for by
- * the trace's id or any message in it. The caller gets what's in conversations they may read, and nothing says there is
- * more; a trace with nothing for them looks like one that doesn't exist.
+ * the trace's id or any message in it. The caller gets what's in conversations they may read, and `more` is about those
+ * only; a trace with nothing for them looks like one that doesn't exist.
+ *
+ * Anyone who has a trace's id can send in it, so what others put there never takes the place of what's the caller's: their
+ * messages are found by person, and each person's work in each conversation has its own share of the page.
  */
 export const one = query({
   args: { pass: v.string(), id: v.string() },
@@ -106,24 +110,50 @@ export const one = query({
     const found = await find(ctx, me, a.id);
     if (!found) return none('not-found');
     const { trace, asked } = found;
-    const links = await ctx.db.query('traceLinks').withIndex('by_trace', q => q.eq('trace', trace)).take(MAX_MESSAGES + 1);
-    const mids = new Set(links.slice(0, MAX_MESSAGES).map(l => l.mid));
-    if (asked) mids.delete(asked.mid);
-    const messages = asked ? [asked] : [];
-    for (const mid of mids) {
+    // The message asked about and its answer always show. Three past the page's end: with those two among them, one is
+    // left that says there's more.
+    const first = asked ? [asked.mid, ...(asked.answeredBy ? [asked.answeredBy] : [])] : [];
+    const past = MAX_MESSAGES + 3;
+    const links =
+      me.role === 'owner'
+        ? await ctx.db.query('traceLinks').withIndex('by_trace', q => q.eq('trace', trace)).take(2 * past)
+        : await ctx.db.query('traceLinks').withIndex('by_person', q => q.eq('trace', trace).eq('person', me.pid)).take(past);
+    const filed = [...new Set(links.map(l => l.mid))];
+    const mids = new Set([...first, ...filed.slice(0, MAX_MESSAGES)]);
+    const readable = async (mid: string) => {
       const m = await byMid(ctx, mid);
-      if (m && !m.system && canRead(me, threadOf(m))) messages.push(m);
+      return m && !m.system && canRead(me, threadOf(m)) ? m : null;
+    };
+    const messages: Doc<'messages'>[] = [];
+    for (const mid of mids) {
+      const m = await readable(mid);
+      if (m) messages.push(m);
     }
+    let more = false;
+    for (const mid of filed.slice(MAX_MESSAGES)) more ||= !mids.has(mid) && !!(await readable(mid));
     if (!messages.length) return none('not-found');
     // That a laptop took a question to answer is its person's to know (and the owner's) until there is an answer: they may
     // have it wait for their OK, and decide against it.
     const took = (m: Doc<'messages'>) => (m.claimedBy && (m.answeredBy || m.to === me.pid || me.role === 'owner') ? { by: m.claimedBy, at: m.claimedAt ?? m._creationTime } : null);
     messages.sort((x, y) => x._creationTime - y._creationTime);
-    const rows = await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', trace)).take(MAX_ROWS + 1);
-    // Only what they may read counts as more.
-    const beyond = links[MAX_MESSAGES] && (await byMid(ctx, links[MAX_MESSAGES].mid));
-    const more = (!!beyond && !beyond.system && canRead(me, threadOf(beyond))) || (!!rows[MAX_ROWS] && canRead(me, rows[MAX_ROWS].thread));
-    const runs = joinParts(rows.slice(0, MAX_ROWS).filter(r => canRead(me, r.thread)));
+    // Who did work, and in which conversation. A card says its person's agent didn't take the question: like `took`, that's
+    // theirs to know, and the owner's.
+    const lanes = [...new Set(messages.map(threadOf))].flatMap(thread => (threadPeople(thread) ?? []).map(by => ({ thread, by })));
+    const share = Math.max(1, Math.floor(MAX_ROWS / lanes.length));
+    const rows: Doc<'traceRuns'>[] = [];
+    for (const { thread, by } of lanes) {
+      const theirs = ctx.db.query('traceRuns');
+      const got =
+        by === me.pid || me.role === 'owner'
+          ? await theirs.withIndex('by_person', q => q.eq('trace', trace).eq('by', by).eq('thread', thread)).take(share + 1)
+          : [
+              ...(await theirs.withIndex('by_person', q => q.eq('trace', trace).eq('by', by).eq('thread', thread).lt('work', 'card')).take(share + 1)),
+              ...(await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', trace).eq('by', by).eq('thread', thread).gt('work', 'card')).take(share + 1)),
+            ];
+      rows.push(...got.slice(0, share));
+      more ||= got.length > share;
+    }
+    const runs = joinParts(rows);
 
     // Whose laptop each one is, and which of theirs in this trace (1, 2 ... in the order they came in). Its name was
     // typed by its person: only they, and the team's owner and admins, see it (as in `telepathy devices`).
@@ -181,20 +211,21 @@ export const one = query({
   },
 });
 
-/** Takes what my laptops recorded in a trace off the board; for the owner, what anyone's did. The messages stay. */
+/** Takes what my laptops recorded in a trace off the board; for the owner, what anyone's did. The messages stay. `more`: a
+ * very long one, ask again for the rest. */
 export const forget = mutation({
   args: { pass: v.string(), id: v.string() },
   handler: async (ctx, a) => {
     const { person: me } = await requireLaptop(ctx, a.pass);
     const found = await find(ctx, me, a.id);
     if (!found) throw refuse('not-found', 'No trace of yours with that id');
-    let deleted = 0;
-    for (const r of await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', found.trace)).take(500)) {
-      if (r.by !== me.pid && me.role !== 'owner') continue;
-      await ctx.db.delete('traceRuns', r._id);
-      deleted++;
-    }
+    const rows =
+      me.role === 'owner'
+        ? await ctx.db.query('traceRuns').withIndex('by_trace', q => q.eq('trace', found.trace)).take(FORGET)
+        : await ctx.db.query('traceRuns').withIndex('by_person', q => q.eq('trace', found.trace).eq('by', me.pid)).take(FORGET);
+    for (const r of rows) await ctx.db.delete('traceRuns', r._id);
+    const deleted = rows.length;
     if (deleted) await log(ctx, me.pid, 'trace.forgotten', { trace: found.trace, deleted });
-    return { ok: true, deleted };
+    return { ok: true, deleted, more: deleted === FORGET };
   },
 });

@@ -219,6 +219,7 @@ describe('the command on a real board', () => {
 
   it('ask, answer and the work between them are one trace, from either end; someone else sees nothing', async () => {
     const trace = 'c0de'.repeat(8);
+    traceNotice(team.owner.dir); // a laptop whose person hasn't been told starts a trace per message
     const asked = await cli(team.owner.dir, ['ask', 'Kabir', 'When is the MARKED-QUESTION launch?', '--json'], { TRACEPARENT: `00-${trace}-00f067aa0ba902b7-01` });
     assert.equal(asked.json?.trace, trace, asked.stdout + asked.stderr);
 

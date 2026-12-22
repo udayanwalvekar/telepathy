@@ -5,6 +5,8 @@
 //   - a reply stays in its parent's trace, even a parent from before traces
 //   - who may read is the rule for messages: the two people in the conversation, and the team's owner; anyone else can't
 //     tell a trace from one that doesn't exist
+//   - nobody in a trace can crowd out what's in another conversation of it; "there is more" is said when there is, and only
+//     then; that a card was left is for its person and the owner
 //   - a record with words anywhere in it leaves none of them on the board
 //   - a laptop records only its own work, on its own person's conversations, and can't replace another laptop's
 //   - records run out with the messages (90 days), and their maker or the owner can take them off
@@ -134,7 +136,7 @@ describe('a message’s trace', () => {
     assert.deepEqual(t.messages.map(x => x.id), [m.id, r.id]);
     await send(kabir, riya, 'again', { replyTo: m.id });
     const { traceLinks } = await dump();
-    assert.equal(traceLinks.filter(l => l.mid === m.id).length, 1, 'filed once');
+    assert.deepEqual(traceLinks.filter(l => l.mid === m.id).map(l => l.person).sort(), [kabir, riya].map(c => c.identity.pid).sort(), 'filed once for each of them');
   });
 });
 
@@ -221,6 +223,56 @@ describe('who may read a trace', () => {
       [riya.identity.pid, 1, undefined],
       [riya.identity.pid, 2, undefined],
     ]);
+  });
+});
+
+describe('someone in a trace who puts a lot in it', () => {
+  // Kabir asks two people in one turn. Riya, who has the trace's id from his question, fills it from a conversation he
+  // isn't in, with ids that sort first.
+  let trace, toRiya, toSara, sara, dev, answer, saras;
+  const early = () => `00${hex(7)}`;
+  before(async () => {
+    [sara, dev] = [await team.add('Sara Rao', { group: 'Product' }), await team.add('Dev Nair', { group: 'Product' })];
+    clients.push(sara, dev);
+    await admin().mutation(anyApi.devtools.clearLimits, {});
+    trace = hex(16);
+    toRiya = await send(kabir, riya, 'one', { kind: 'question', tp: newParent(trace) });
+    toSara = await send(kabir, sara, 'two', { kind: 'question', tp: newParent(trace) });
+    let last;
+    for (let i = 0; i < 101; i++) last = await send(riya, dev, `more ${i}`, { tp: newParent(trace) });
+    for (let i = 0; i < 101; i++) await record(riya, last.id, work({ run: early(), steps: [] }));
+    saras = work({ run: `ff${hex(7)}` });
+    await record(sara, toSara.id, saras);
+    answer = await send(sara, kabir, 'yes', { kind: 'result', replyTo: toSara.id });
+  });
+
+  it('takes nothing out of another conversation: its messages and its work all show, and nothing says there’s more', async () => {
+    for (const id of [trace, toSara.id]) {
+      const t = await one(kabir, id);
+      assert.deepEqual([t.messages.map(m => m.id), t.runs.map(r => r.run), t.more], [[toRiya.id, toSara.id, answer.id], [saras.run], false], id);
+    }
+    const t = await one(sara, trace);
+    assert.deepEqual([t.messages.map(m => m.id), t.runs.map(r => r.run), t.more], [[toSara.id, answer.id], [saras.run], false]);
+  });
+
+  it('the owner is told there’s more, and a question they ask about shows with its answer and its work', async () => {
+    const t = await one(owner, toSara.id);
+    assert.equal(t.more, true);
+    for (const id of [toSara.id, answer.id]) assert.ok(t.messages.some(m => m.id === id), id);
+    assert.ok(t.runs.some(r => r.run === saras.run));
+  });
+
+  it('in a conversation of his too: he’s told there’s more, and the other one stays whole', async () => {
+    for (let i = 0; i < 101; i++) await record(riya, toRiya.id, work({ run: early(), steps: [] }));
+    const t = await one(kabir, trace);
+    assert.equal(t.more, true);
+    assert.ok(t.runs.some(r => r.run === saras.run));
+    assert.equal((await one(sara, trace)).more, false);
+  });
+
+  it('nor can she keep someone else from deleting what theirs recorded', async () => {
+    assert.deepEqual(await forget(sara, trace), { ok: true, deleted: 1, more: false });
+    assert.equal((await one(sara, trace)).runs.length, 0);
   });
 });
 
@@ -326,10 +378,10 @@ describe('a record of work', () => {
     await record(riya, q.id, work());
     await record(riya, q.id, work({ work: 'card', steps: [] }));
     await record(kabir, q.id, work());
-    assert.deepEqual(await forget(riya, q.id), { ok: true, deleted: 2 });
+    assert.deepEqual(await forget(riya, q.id), { ok: true, deleted: 2, more: false });
     let t = await one(riya, q.id);
     assert.deepEqual(t.runs.map(r => r.by), [kabir.identity.pid]);
-    assert.deepEqual(await forget(owner, t.trace), { ok: true, deleted: 1 });
+    assert.deepEqual(await forget(owner, t.trace), { ok: true, deleted: 1, more: false });
     t = await one(riya, q.id);
     assert.deepEqual([t.status, t.runs.length, t.messages.length], ['ok', 0, 1]);
   });
@@ -345,6 +397,24 @@ describe('a record of work', () => {
     for (const c of [riya, owner]) assert.deepEqual(await took(c), [riya.identity.did, true, true]);
     await send(riya, kabir, 'yes', { kind: 'result', replyTo: asked.id });
     assert.deepEqual(await took(kabir), [riya.identity.did, true, true]);
+  });
+
+  it('that a card was left for someone is theirs and the owner’s to know, before an answer and after', async () => {
+    const asked = await send(kabir, riya, 'may I ask?', { kind: 'question', tp: newParent() });
+    await record(riya, asked.id, work({ work: 'card', steps: [] }));
+    const cards = async c => {
+      const t = await one(c, asked.id);
+      return [t.runs.filter(r => r.work === 'card').length, riya.identity.did in t.laptops, t.more];
+    };
+    assert.deepEqual(await cards(kabir), [0, false, false]);
+    for (const c of [riya, owner]) assert.deepEqual(await cards(c), [1, true, false]);
+    // Work that sorts after a card still shows, and the answer changes nothing about the card.
+    await record(riya, asked.id, work({ work: 'run' }));
+    await send(riya, kabir, 'yes', { kind: 'result', replyTo: asked.id });
+    assert.deepEqual((await one(kabir, asked.id)).runs.map(r => r.work), ['run']);
+    // However many there are, nothing says so.
+    for (let i = 0; i < 101; i++) await record(riya, asked.id, work({ work: 'card', steps: [] }));
+    assert.deepEqual([await cards(kabir), (await cards(riya))[2]], [[0, true, false], true]);
   });
 
   it('six hundred an hour from one laptop, then no more until the hour is over', async () => {

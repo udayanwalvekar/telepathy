@@ -148,7 +148,7 @@ describe('traces: the id a message carries', () => {
   });
 
   it('a message sent from a run joins the run’s trace, else its chat’s turn, else starts its own', () => {
-    const home = tmp();
+    const home = toldHome();
     const tp = newTraceparent();
     assert.equal(traceForSend(home, {}, [process.pid]), null);
     keepTurn(home, process.pid);
@@ -170,6 +170,23 @@ describe('traces: the id a message carries', () => {
 });
 
 describe('traces: what is recorded, and when', () => {
+  it('while this laptop keeps no traces, nothing says which messages one chat turn sent: each send is on its own', () => {
+    const tp = newTraceparent();
+    const turns = home => (fs.existsSync(path.join(home, 'turns')) ? fs.readdirSync(path.join(home, 'turns')) : []);
+    const alone = home => {
+      keepTurn(home, process.pid);
+      for (const env of [{}, { TRACEPARENT: tp }]) assert.equal(traceForSend(home, env, [process.pid]), null);
+      assert.deepEqual(turns(home), []);
+    };
+    const home = tmp();
+    alone(home); // not told yet
+    markTold(home);
+    keepTurn(home, process.pid);
+    assert.ok(isTrace(traceForSend(home, {}, [process.pid])));
+    setTrace(home, false); // in the middle of that turn
+    alone(home);
+  });
+
   it('nothing before the person was told, nothing once it’s off; the run still carries its id', async () => {
     const home = tmp();
     const b = madeUpBoard();
