@@ -123,7 +123,7 @@ describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
   });
 });
 
-describe('0.1.1 and 0.1.2 laptops on today’s board (0.1.3: receipts, no keys in notes)', { skip }, () => {
+describe('0.1.1 and 0.1.2 laptops on today’s board (receipts, no keys in notes)', { skip }, () => {
   let team, owner;
   const clients = [];
   before(async () => {
