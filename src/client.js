@@ -1010,6 +1010,33 @@ export class Client {
       if (!r.more) return { ok: true, deleted };
     }
   }
+  /** The team's switch for traces: { on, changed_at, by }. */
+  traceTeam() {
+    return this.callTraces('query', api.traces.team, {});
+  }
+  /** Turns traces on or off for the whole team (the owner only). */
+  setTraceTeam(on) {
+    return this.callTraces('mutation', api.traces.setTeam, { on });
+  }
+  /** Hears the team's switch now and whenever it changes: onState(on). A board that couldn't say (older ones have none):
+   * onState(null), which changes nothing this laptop heard before. */
+  followTraces(onState) {
+    let open = true;
+    const say = on => open && onState(on);
+    const stop = this.convex.onUpdate(api.traces.team, { pass: this.pass }, r => r?.status === 'ok' && say(r.on !== false), () => say(null));
+    return () => {
+      open = false;
+      stop();
+    };
+  }
+  /** What the team's laptops did between two times, added up (the owner only). */
+  traceDay(from, to) {
+    return this.callTraces('query', api.traces.day, { from, to, fresh: Math.random() });
+  }
+  /** Whether this laptop is the one that shows the owner the card about a day ('2026-12-21'). */
+  takeTraceDay(day) {
+    return this.callTraces('mutation', api.traces.takeDay, { day });
+  }
   /** A board from before traces can't find these, and in production doesn't say so. */
   async callTraces(kind, fn, args) {
     try {

@@ -19,8 +19,8 @@ import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
-import { traceForSend } from './trace.js';
-import { isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
+import { heardTeam, traceForSend } from './trace.js';
+import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
 import { traceOf } from './crypto.js';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -198,6 +198,8 @@ Answering for you (your locks live only on this laptop):
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
   telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
+  telepathy trace today | yesterday                      the owner's day: what didn't finish, the slowest steps, what's new
+  telepathy trace team on | off | status                 whether the whole team keeps traces (the owner changes it)
 
 Keeping up to date (it updates itself, about once a day, when nothing is running):
   telepathy update                                       update now
@@ -508,7 +510,7 @@ async function main() {
         return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName, trace: m.trace }, `Replied to ${toName}.`);
       }
       case 'trace':
-        return await traceCommand(c, { pos, out, fail, nameOf, when, terminal: TERMINAL });
+        return await traceCommand(c, { pos, out, fail, nameOf, when, home: homeDir(), terminal: TERMINAL });
       case 'inbox': {
         const name = await nameOf();
         if (flags.everyone) {
@@ -638,6 +640,7 @@ async function main() {
           },
         });
         // Steps are kept only once the person has been told: here, in the terminal they read (an agent's output isn't).
+        if (words && !JSON_OUT) await askTeam(c, homeDir());
         const notice = words && !JSON_OUT ? traceNotice(homeDir()) : null;
         answerer.tracer.recover();
         if (notice) say(notice);
@@ -680,15 +683,18 @@ async function main() {
               void answerer.tracer.flush();
             },
             onReceipt: receipt,
-            also: () =>
-              followCodeRed(c, state => {
+            also: () => {
+              const quiet = c.followTraces(on => on !== null && heardTeam(homeDir(), on));
+              const stop = followCodeRed(c, state => {
                 // The switch as it is when this starts only when it's on; every change after that.
                 const news = codeRed === undefined ? state.on : state.changed_at !== codeRed;
                 codeRed = state.changed_at;
                 if (!news) return;
                 const s = asCodeRed({ state }, { me: c.identity.pid, name });
                 say(JSON_OUT ? JSON.stringify({ type: 'code-red', on: s.on, changed_at: s.changed_at, by: s.by, key: s.key }) : `\n${codeRedWords(s, Date.now())}`);
-              }),
+              });
+              return () => (quiet(), stop());
+            },
             // A task you gave changed: where it stands, in the board's own words.
             onTask: t => {
               if (t.from !== c.identity.pid || t.to === t.from || t.state === 'waiting') return;

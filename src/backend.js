@@ -28,6 +28,10 @@
 //   claimAnswer(id)              true for exactly one of this person's laptops: that one answers the question
 //   connected()                  whether the connection to the board is up right now
 //   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
+//   traceDay(from, to)           what the team's laptops did between two times, added up, for the owner
+//   takeTraceDay(day)            { mine }: whether this laptop is the one to show the owner that day's card (asked again, the same)
+//                                connect's onTraces(on) hears whether the team keeps traces, now and at every change
+//                                (null: the board couldn't say)
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { anyApi as api } from 'convex/server';
@@ -43,12 +47,15 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     joined: c.joined,
     me: c.identity?.name ?? null,
     pid: c.identity?.pid ?? null,
-    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed } = {}) =>
+    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces } = {}) =>
       c.connect(onMessage, {
         onReady,
         onReceipt,
         onTask,
-        ...(onCodeRed ? { also: () => followCodeRed(c, onCodeRed) } : {}),
+        also: () => {
+          const stops = [onCodeRed && followCodeRed(c, onCodeRed), onTraces && c.followTraces(onTraces)].filter(Boolean);
+          return () => stops.forEach(stop => stop());
+        },
         onClose: code => onClose?.({ cutOff: code === 4003, ...(typeof code === 'string' ? { why: code } : {}) }),
       }),
     send: (to, text, opts) => c.send(to, text, opts),
@@ -74,6 +81,8 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     claimAnswer: id => c.claimAnswer(id),
     connected: () => c.connected(),
     recordTrace: (mid, record) => c.recordTrace(mid, record),
+    traceDay: (from, to) => c.traceDay(from, to),
+    takeTraceDay: day => c.takeTraceDay(day),
     close: () => c.close(),
   };
 }

@@ -54,12 +54,16 @@ import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
 import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Runner } from './runner.js';
-import { TRACE_NOTICE, Tracer, keepTurn, markTold, traceState } from './trace.js';
+import { anyWork } from '../convex/digest.js';
+import { TRACE_NOTICE, Tracer, heardTeam, keepTurn, markTold, traceState } from './trace.js';
+import { CARD_FROM_HOUR, dayCard, dayTimes, readDay } from './trace-day.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
+/** The owner's card about yesterday's traces, one a day: its id carries the date it's about. */
+const DAY_CARD = 't_day_';
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -86,6 +90,7 @@ export function answerCard(rec, m) {
 export function receiptFor(n, how) {
   if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
   if (n.board_line === 'trace') return null; // said by this laptop, not by the board: it knows no such message
+  if (n.board_line === 'trace-day') return null; // the same
   if (n.board_line === 'task-ended') return null; // this laptop's own card about a task, not a message
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
@@ -109,8 +114,8 @@ export function isAlive(pid) {
  * adds a chat (a session name, its Claude Code process, and how to talk to it) and returns { onLine, detach }.
  */
 export class LineHub {
-  constructor({ home = homeDir(), backend = openBackend(home), answerer, runner, runnerOptions, tickMs = 10_000, isChatAlive = isAlive } = {}) {
-    Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive });
+  constructor({ home = homeDir(), backend = openBackend(home), answerer, runner, runnerOptions, tickMs = 10_000, isChatAlive = isAlive, now = Date.now } = {}) {
+    Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive, now });
     this.chats = new Set();
     this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
     this.names = {};
@@ -146,7 +151,8 @@ export class LineHub {
     const answerer = (this.answerer ??= new Answerer({ home, backend }));
     this.tracer = answerer.tracer ?? new Tracer({ home, backend });
     this.tracer.recover();
-    this.tellTraces();
+    // A board that can say whether the team keeps traces is asked first (onTraces below).
+    if (!backend.traceDay) this.tellTraces();
     // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
     answerer.onResult = (out, m) => {
@@ -205,6 +211,7 @@ export class LineHub {
         },
         onReceipt: r => void this.onReceipt(r),
         onCodeRed: state => this.setCodeRed(state),
+        onTraces: on => this.heardTraces(on),
         onTask: t => void this.onTask(t),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
       },
@@ -215,11 +222,14 @@ export class LineHub {
     this.watcher = fs.watch(this.inbox.dir, () => this.showSoon());
     // Notes put off come back, a chat that closed without letting go stops holding its notes, and a chat whose
     // Claude Code ended is let go.
+    this.dropOldDay();
     this.tick = setInterval(() => {
       this.reap();
+      this.dropOldDay();
       this.showAll();
       if (this.lineEvent.state === 'live') void this.tracer.flush();
       void this.flushReceipts();
+      void this.tellDay();
     }, this.tickMs);
     this.tick.unref?.();
     this.loadNames().then(() => this.showAll());
@@ -230,6 +240,7 @@ export class LineHub {
     try {
       const { people } = await this.backend.people();
       this.names = displayNames(people);
+      this.isOwner = people.some(p => p.id === this.backend.pid && p.role === 'owner' && !p.agent_of);
     } catch {}
   }
 
@@ -244,11 +255,67 @@ export class LineHub {
    * An add-on from before traces doesn't say so: the card comes back the next time the helper starts. */
   tellTraces() {
     try {
-      const { on, told } = traceState(this.home);
-      if (!on || told !== null) return;
+      const { on, team, told } = traceState(this.home);
+      if (!on || !team || told !== null) return;
       fs.rmSync(this.inbox.file(TOLD_CARD, 'done'), { force: true });
       this.inbox.add({ id: TOLD_CARD, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace', text: TRACE_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
     } catch {}
+  }
+
+  /** Whether the team keeps traces, now and whenever its owner changes it (null: the board couldn't say, so what it said
+   * before holds). Off: this laptop keeps none, and nobody is told that it does. */
+  heardTraces(on) {
+    try {
+      if (on !== null) heardTeam(this.home, on);
+      if (on !== false) this.tellTraces();
+      else if (traceState(this.home).told === null) this.dropCard(TOLD_CARD);
+    } catch {}
+    this.showAll();
+  }
+
+  /** A card this laptop wrote itself goes, from every chat. */
+  dropCard(id) {
+    for (const ext of ['json', 'taken', 'later', 'done']) fs.rmSync(this.inbox.file(id, ext), { force: true });
+  }
+
+  /** Yesterday's card says "yesterday", so it goes when that day is over. */
+  dropOldDay() {
+    const { date } = dayTimes('yesterday', this.now());
+    if (this.dayNow === date) return;
+    try {
+      for (const f of fs.readdirSync(this.inbox.dir)) if (f.startsWith(DAY_CARD) && f.endsWith('.json') && f !== `${DAY_CARD}${date}.json`) this.dropCard(f.slice(0, -5));
+      this.dayNow = date;
+    } catch {}
+  }
+
+  /** Once a day, in the morning, the owner gets a card about yesterday's traces, on the first of their laptops with a chat
+   * open. A day with no work has none. */
+  async tellDay() {
+    if (this.isOwner === false || !this.backend.traceDay || this.lineEvent.state !== 'live' || !this.chats.size || this.closed) return;
+    const now = this.now();
+    if (new Date(now).getHours() < CARD_FROM_HOUR || this.askedDay > now - 15 * 60_000) return;
+    const { date } = dayTimes('yesterday', now);
+    if (this.dayTold === date || !traceState(this.home).team) return;
+    this.askedDay = now;
+    const id = `${DAY_CARD}${date}`;
+    try {
+      // The card is here already, or was dealt with: this only started again.
+      if (fs.existsSync(this.inbox.file(id, 'json'))) return void (this.dayTold = date);
+      await this.loadNames(); // whoever joined since this started has a name too
+      if (!this.isOwner) return;
+      // The day is taken before it's added up, so the owner's other laptops needn't. If this stops halfway, it's still its
+      // to take.
+      if (!(await this.backend.takeTraceDay(date)).mine) return void (this.dayTold = date);
+      const r = await readDay((from, to) => this.backend.traceDay(from, to), 'yesterday', now);
+      this.dayTold = date;
+      if (!anyWork(r.day)) return;
+      const text = dayCard(r, { name: id => this.names[id] ?? 'someone', me: this.backend.pid });
+      this.inbox.add({ id, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace-day', text, reply_to: null, sent_at: now, verified: false });
+      this.showAll();
+    } catch (e) {
+      // Asked again later: soon when the board was away, in a few hours when it's older than this.
+      if (e?.code === 'old-board') this.askedDay = now + 6 * 3600_000;
+    }
   }
 
   /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */

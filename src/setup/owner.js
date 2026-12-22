@@ -64,7 +64,7 @@ import { READS_NOTHING, nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
-import { traceNotice } from '../trace-cli.js';
+import { askTeam, traceNotice } from '../trace-cli.js';
 
 const STATE = 'setup.json';
 const people = s =>
@@ -358,6 +358,7 @@ async function setup(flags, ui, home) {
     save();
     const { folders, mode } = readLocks(home).locks;
     if (back) showOlder(home);
+    if (ui.interactive) await askTeam(client, home);
     const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null });
     return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {

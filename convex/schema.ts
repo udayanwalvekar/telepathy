@@ -221,7 +221,9 @@ export default defineSchema({
     .index('by_trace', ['trace', 'run', 'part'])
     // What one person's laptops did in one conversation, so nobody's records can crowd out another's. `work` is in it
     // because a card's record is read for its own person and the owner only.
-    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part']),
+    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part'])
+    // One person's over time, for the owner's day: theirs are read apart, so a busy agent doesn't crowd out the others.
+    .index('by_who', ['by']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),

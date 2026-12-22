@@ -27,7 +27,7 @@ export type CardNote = {
   /** A task that could have run by itself: why it's a card although Code Red is on, or that this laptop tried it. */
   run_note?: string
   /** A line the board wrote itself ('joined': someone joined with an invite you made), not a message from anyone; or
-   * 'trace': Telepathy's own words on this laptop about the traces it keeps. */
+   * 'trace' and 'trace-day': Telepathy's own words on this laptop about the traces it keeps, and the owner's day of them. */
   board_line?: string
   /** A task on a board that keeps task records (a reply ends it there; Ask Claude takes it for this chat). */
   task_records?: boolean

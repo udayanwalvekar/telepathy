@@ -46,8 +46,11 @@ async function send(c, to, text, { kind = 'note', replyTo = null, tp, mid, trace
 }
 /** What the board says to this laptop, word for word (a client turns anything but "ok" into an error). */
 async function one(c, id) {
-  await c.me(); // its pass, renewed where it has run out
-  return admin().query('traces:one', { pass: c.pass, id });
+  for (let i = 0; ; i++) {
+    await c.me(); // its pass, renewed where it has run out
+    const t = await admin().query('traces:one', { pass: c.pass, id });
+    if (t.status !== 'no-pass' || i === 2) return t; // a pass here lasts 4 s, and this one ran out in between
+  }
 }
 const record = (c, mid, r) => c.call('mutation', anyApi.traces.record, { mid, record: typeof r === 'string' ? r : JSON.stringify(r) });
 const forget = (c, id) => c.call('mutation', anyApi.traces.forget, { id });
@@ -325,7 +328,7 @@ describe('a record of work', () => {
       work({ steps: nested, why: nested, model: [W], work: { toString: W } }),
       work({ steps: [[2, 1, 'tool', nested, 0, 5, 'ok'], [3, 1, nested, 0, 0, 5, 'ok']] }),
     ];
-    for (const r of tries) assert.deepEqual(await record(riya, q.id, r), { ok: true });
+    for (const r of tries) assert.deepEqual(await record(riya, q.id, r), { ok: true, kept: true });
     // Not a record at all: refused, and nothing kept.
     for (const r of [W, JSON.stringify(W), 'null', '[]', '{', work({ run: W }), work({ run: hex(16) }), work({ part: W }), work({ part: -1 }), work({ part: 100 }), work({ age: W }), work({ end: W }), work({ end: nested }), JSON.stringify(work({ pad: 'x'.repeat(20_000) }))])
       await assert.rejects(record(riya, q.id, r), code('bad-request'));
