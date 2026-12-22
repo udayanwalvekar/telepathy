@@ -669,6 +669,38 @@ describe('telepathy settle and telepathy talks', () => {
 });
 
 describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn’t installed here' }, () => {
+  const OLD = 'v0.1.13'; // the last release that knows nothing of talks
+  const git = (...a) => spawnSync('git', ['-C', ROOT, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  it('a teammate still on the release before this answers with their agent, and gets how it ended as a note', { timeout: 60_000, ...(git('cat-file', '-e', `${OLD}^{commit}`).status ? { skip: `${OLD} isn’t in this copy’s history` } : {}) }, async () => {
+    await quiet();
+    const old = tmp();
+    spawnSync('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', ROOT, OLD, old]);
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(old, 'node_modules'));
+    const was = async f => import(path.join(old, 'src', f));
+    const [oldAnswerer, oldBackend, oldClient, oldLine] = [await was('answerer.js'), await was('backend.js'), await was('client.js'), await was('line.js')];
+    const standin = await startStandin(body => (toolResults(body).length ? { text: 'Kabir owns it.' } : { tool: 'mcp__telepathy__search', input: { query: 'login' } }));
+    try {
+      const me = laptop(udayan, (x, n) => ['ASK\nWho owns the login test?', 'SETTLED\nKabir fixes it.'][n - 1]);
+      const folder = tmp();
+      fs.writeFileSync(path.join(folder, 'owners.md'), 'login test: Kabir\n');
+      writeLocks(kabir.dir, { ...DEFAULT_LOCKS, folders: [folder], mode: 'send', ask: { everyone: true, people: [], groups: [] } });
+      const line = new oldClient.Client(kabir.dir);
+      const backend = oldBackend.openBackend(kabir.dir, line);
+      const hub = new oldLine.LineHub({ home: kabir.dir, backend, answerer: new oldAnswerer.Answerer({ home: kabir.dir, backend, claude: ['claude'], extraEnv: standin.env, allowApiKey: true }), tickMs: 50, isChatAlive: () => true }).start();
+      open.push(async () => (await hub.close(), await line.close()));
+      await settle(udayan, kabir);
+      const card = await until(() => me.cards().find(n => n.kind === 'settled'), 'the end', 50_000);
+      assert.deepEqual([card.settled, card.text], [true, 'Kabir fixes it.']);
+      assert.match(me.runs[1].prompt, /│ Kabir owns it\./);
+      const cards = await until(() => hub.inbox.view().length === 2 && hub.inbox.view(), 'their two cards');
+      assert.deepEqual(cards.map(n => n.kind).sort(), ['answered', 'note']);
+      assert.match(cards.find(n => n.kind === 'note').text, /^Settled, as Udayan's agent understood it/);
+    } finally {
+      await quiet();
+      await standin.close();
+    }
+  });
+
   it('both agents have the reader’s three tools and nothing else', { timeout: 60_000 }, async () => {
     await quiet();
     const standin = await startStandin(body => {
