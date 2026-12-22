@@ -43,6 +43,7 @@ import {
   CANT_TELL,
   CODE_RED_USAGE,
   NOTHING_RUNS,
+  TOUCH_ID,
   TYPE_IT_YOURSELF,
   codeRedAnswer,
   codeRedArgv,
@@ -389,15 +390,22 @@ async function heardCodeRed($: $, s: CodeRed) {
 }
 
 /**
- * Asks the laptop's helper; when it can't say (it isn't running, it's older, it didn't answer), the command itself. An
- * on is asked once, of the helper only: it may have gone through and been switched off by someone since, so a second try
- * would undo their off. The command then only looks.
+ * Asks the laptop's helper; when it can't say (it isn't running, it's older, it didn't answer), the command itself. On
+ * goes only through the command, which shows the Touch ID window. It's asked once: an on that got no answer may have gone
+ * through and been switched off by someone since, so this then only looks.
  */
 async function askCodeRed($: $, what: 'status' | 'on' | 'off'): Promise<CodeRedAnswer> {
+  if (what === 'on') {
+    const r = await runCodeRed($, 'on', 180_000)
+    return codeRedSettled(r) ? r : askCodeRed($, 'status')
+  }
   const r = await helper($, { op: 'code-red', do: what }, 6000)
-  if (codeRedSettled(r)) return r
+  return codeRedSettled(r) ? r : runCodeRed($, what, 30_000)
+}
+
+async function runCodeRed($: $, what: 'status' | 'on' | 'off', timeoutMs: number): Promise<CodeRedAnswer> {
   try {
-    return codeRedAnswer((await $.process.run(codeRedArgv(await ownCli($), what === 'on' ? 'status' : what), { timeoutMs: 30_000 })).stdout)
+    return codeRedAnswer((await $.process.run(codeRedArgv(await ownCli($), what), { timeoutMs })).stdout)
   } catch {
     return { ok: false, code: 'no-answer' }
   }
@@ -407,7 +415,8 @@ async function askCodeRed($: $, what: 'status' | 'on' | 'off'): Promise<CodeRedA
 async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
   codeReds++
   try {
-    if (what !== 'status') sayCodeRed($, `Switching Code Red ${what}…`, 2500)
+    if (what === 'on') sayCodeRed($, TOUCH_ID)
+    else if (what === 'off') sayCodeRed($, 'Switching Code Red off…', 2500)
     const r = await askCodeRed($, what)
     const s = r.ok ? r.code_red : undefined
     if (!s) return sayCodeRed($, codeRedSettled(r) && r.error ? clean(r.error).text : CANT_TELL)
@@ -454,12 +463,12 @@ export const register: Register = on => {
     return started
   })
 
-  // Typed in any chat, at any time, tools off or Claude in the middle of something. Off always goes; on only when the
-  // person typed it here or on their phone, never from another add-on, a schedule or a message.
+  // Typed in any chat, at any time, tools off or Claude in the middle of something. Off always goes. On takes the
+  // owner's Touch ID whoever asks; asked by another add-on, a schedule or a message, not even the window shows.
   on('command.run', { command: 'code-red' }, ($, e) => {
     const what = e.args.trim().toLowerCase().replace(/[.!]+$/, '') || 'status'
     if (what !== 'status' && what !== 'on' && what !== 'off') sayCodeRed($, CODE_RED_USAGE)
-    else if (what === 'on' && e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') sayCodeRed($, TYPE_IT_YOURSELF)
+    else if (what === 'on' && !['composer', 'bridge', 'sdk'].includes(e.origin.kind)) sayCodeRed($, TYPE_IT_YOURSELF)
     else void codeRedCommand($, what).catch(() => sayCodeRed($, CANT_TELL))
     return {}
   })

@@ -93,6 +93,18 @@ export const readDeployKey = home => {
   }
 };
 
+/** The board this laptop's setup made, with its own key, or null on any other laptop. */
+export function savedTarget(home) {
+  const { kind, url } = readJson(path.join(home, 'setup.json'))?.convex ?? {};
+  if (!url) return null;
+  if (kind !== 'self-hosted') return readDeployKey(home) && { kind, url, deployKey: readDeployKey(home) };
+  try {
+    return { kind, url, adminKey: fs.readFileSync(path.join(ownerDir(home), 'admin-key'), 'utf8').trim() };
+  } catch {
+    return null;
+  }
+}
+
 /** Only what the Convex command needs from this laptop's environment: never another Convex login or deployment. */
 function cliEnv(home, extra = {}) {
   const keep = [

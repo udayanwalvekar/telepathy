@@ -30,7 +30,7 @@
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
 //               { req, op: 'send-draft', id, text? } | { req, op: 'drop-draft', id }
-//               { req, op: 'code-red', do: 'status' | 'on' | 'off' | 'heard' }
+//               { req, op: 'code-red', do: 'status' | 'off' | 'heard' }
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
 //               { req, op: 'shown', id }: the card that tells the person about traces is on their screen
@@ -479,12 +479,14 @@ export class LineHub {
       release: () => (inbox.release(), { ok: true }),
       'code-red': async x => {
         const { codeRed } = this.backend;
-        if (x.do === 'on' || x.do === 'off') {
-          const r = await codeRed.switch(x.do === 'on');
+        // Any program on this laptop can write here, so nothing here switches it on (an older add-on still asks).
+        if (x.do === 'on') return { ok: false, code: 'touch-id', error: 'Nothing changed. On takes the owner’s Touch ID. In a new chat type /code-red on, or run telepathy code-red on' };
+        if (x.do === 'off') {
+          const r = await codeRed.off();
           const code_red = this.codeRedOf(r);
-          return x.do === 'off' && r.state.on ? { ok: false, code: 'newer-on', error: 'Code Red was switched on again after your off, so it’s still on. Say it again to stop this one.', code_red } : { ok: true, code_red };
+          return r.state.on ? { ok: false, code: 'newer-on', error: 'Code Red was switched on again after your off, so it’s still on. Say it again to stop this one.', code_red } : { ok: true, code_red };
         }
-        if (x.do !== 'status' && x.do !== 'heard') return { ok: false, code: 'usage', error: 'Nothing changed: ask for status, on, off or heard' };
+        if (x.do !== 'status' && x.do !== 'heard') return { ok: false, code: 'usage', error: 'Nothing changed: ask for status, off or heard' };
         const now = await codeRed.read();
         return { ok: true, code_red: this.codeRedOf(x.do === 'heard' ? await codeRed.heard(now.state.version) : now) };
       },

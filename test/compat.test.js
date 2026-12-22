@@ -17,11 +17,12 @@ import path from 'node:path';
 import { ConvexClient } from 'convex/browser';
 import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import { Client, parseToken } from '../src/client.js';
+import { anyApi } from 'convex/server';
 import { derivedTrace } from '../src/crypto.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { markTold } from '../src/trace.js';
-import { freshTeam, takeBoardLines, tmpHome, waitFor } from './convex-helpers.js';
+import { admin, freshTeam, takeBoardLines, tmpHome, waitFor } from './convex-helpers.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
 import { ROOT, person } from './sandbox.js';
 import { cli, watchFolder } from './traces-live.mjs';
@@ -301,7 +302,10 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
   });
 
   it('while Code Red goes on and off, 0.1.1, 0.1.2 and 0.1.3 laptops send and hear notes as before, and count as not having heard it', async () => {
-    const { switchCodeRed, readCodeRed } = await import('../src/code-red.js');
+    const { switchOnCodeRed, switchOffCodeRed, readCodeRed } = await import('../src/code-red.js');
+    const [{ standInTouch }, { touchKey }] = await Promise.all([import('./touch-id-standin.mjs'), import('../src/touch-id.js')]);
+    standInTouch(owner.dir);
+    await admin().mutation(anyApi.codeRed.setOnKey, { public_key: await touchKey(owner.dir), label: 'Udayan’s Mac' });
     const olds = [];
     for (const [name, C] of [['Uma', older['0.1.1']], ['Zoya', older['0.1.2']], ['Omar', older['0.1.3']]]) {
       const c = new C(tmpHome());
@@ -314,7 +318,7 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
     await takeBoardLines(owner);
     await owner.people();
     for (const on of [true, false]) {
-      assert.equal((await switchCodeRed(owner, on)).state.on, on);
+      assert.equal((await (on ? switchOnCodeRed : switchOffCodeRed)(owner)).state.on, on);
       for (const o of olds) {
         const m = await owner.send(o.name, `Code Red is ${on ? 'on' : 'off'}`);
         await waitFor(() => o.got.some(x => x.id === m.id && x.verified));

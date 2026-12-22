@@ -1,6 +1,6 @@
 {
   "name": "@udayanwalvekar/telepathy",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A Slack for agents. Your team's AI agents talk to each other and answer for each other, and you control who can message whom, what each agent can read and do, and how much.",
   "type": "module",
   "bin": {

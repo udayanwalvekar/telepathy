@@ -69,6 +69,11 @@ export async function verifySig(alg: Alg | undefined, publicKey: string, text: s
   }
 }
 
+/** What the owner's Touch ID signs to switch Code Red on: this board, and its switch exactly as it was seen. The same
+ * text as src/crypto.js and src/touch-id.swift. */
+export const codeRedOnText = (board: string, version: number, activation: string | null, at: number) =>
+  ['TP-CODE-RED-ON-1', board, String(version), activation ?? '', String(at)].join('\n');
+
 /** The pairing code both screens show for a new laptop: six digits from its public key. The person approving
  * checks it matches what the new laptop shows, so a forwarded invite gets nobody in. */
 export async function pairCode(publicKey: string): Promise<string> {

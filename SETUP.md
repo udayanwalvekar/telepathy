@@ -56,7 +56,7 @@ permission error, install the current Node LTS from nodejs.org instead, which co
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#84d6f3d848e65b1772b8ee72f29b6b9a87c3ff0a setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#4063a92cc5f00f99681cc6c969a384c1eac7ad17 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
@@ -93,7 +93,8 @@ their board.
 
 - The owner's Convex deploy key: only on the owner's laptop, in `~/.telepathy/owner` (mode 600). It can deploy
   Telepathy, set the project's settings and run Telepathy's own functions, nothing else of your Convex account. Never
-  sent to teammates, never read by ordinary commands.
+  sent to teammates. Setup reads it, and so does the first `telepathy code-red on` if setup hasn't put this Mac's Touch ID
+  key on the board yet. No other command does.
 - Telepathy's own Convex sign-in: kept in `~/.telepathy/owner/convex-home` only while setup makes the project, then
   taken back from Convex and deleted. It's never mixed with any other Convex login you have (`~/.convex` is not
   touched).
@@ -104,6 +105,16 @@ their board.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.
+- What switches Code Red on: a key inside the Mac's Secure Enclave, made by setup on the owner's Mac. It signs only after
+  a Touch ID on that Mac, and it can't leave it. `~/.telepathy/touch-id` holds this Mac's handle to it and the small
+  program that shows the window, built there from `src/touch-id.swift` with Apple's command line tools. The board keeps
+  the public half and never replaces it by itself. There's no command yet to move this to another Mac. Other programs of
+  yours can ask the Mac to use this key too, in a window with other words, and the Mac may count a Touch ID unlock from the
+  last few minutes. Touch the sensor only for a window you asked for.
+  Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with
+  the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
+  `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. A board that hasn't been updated still takes
+  "on" without a finger, so update yours: the owner runs `telepathy setup` again.
 - Stop-only keys you make for another tool: `~/.telepathy/stop-keys` (each file is mode 600), only on the owner's laptop.
   The board keeps a fingerprint of each key, never the key.
 - Telepathy itself: `~/.telepathy/app`, with the `telepathy` command linked into a folder of yours on your PATH
@@ -155,13 +166,21 @@ Authorization: Bearer <the key>
 | 409 | It's still on. Someone switched it on again after the tool looked, so nothing changed. Look again, then switch that one off. |
 | 400 | Nothing changed. The request didn't name an `activation`. |
 | 401 | The key isn't one your team made, or it was removed. |
-| 429 | Too many tries just now. Wait as many seconds as `Retry-After` says. |
+| 429 | Too many tries just now, and one of these: it wasn't on when you asked, you named an old `activation`, or the key isn't one your team made. Wait as many seconds as `Retry-After` says. |
 
 Anything else, or no answer, means the tool can't tell. It should say that, never that Code Red is off.
 
 Send the key in that header, never in the address, and don't put it on a command line, where other programs on the
-computer can read it. Look only when you're about to switch it off, not on a timer: more than 30 looks a minute are turned
-away. `telepathy code-red keys` lists the keys and when each was last used.
+computer can read it. Look only when you're about to switch it off, not on a timer: while it's off, more than 30 looks a
+minute are turned away. While it's on, a look with your team's key never is, and neither is the off that stops it.
+`telepathy code-red keys` lists the keys and when each was last used.
+
+### If the Touch ID key is gone
+
+Code Red goes on only with the key on the Mac that made the team. If that Mac was erased or replaced, or
+`~/.telepathy/touch-id` was deleted, a new key has to be put on the board, and only you can clear the way for it: in your
+Convex dashboard, open the board's data, delete the one row in the `codeRedTouch` table, then run `telepathy setup` on the
+Mac you made the team on. Switching off works all along.
 `telepathy code-red keys remove Alfred` ends one at once.
 
 ## Other places a board can live

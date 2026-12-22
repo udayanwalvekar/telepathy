@@ -260,6 +260,9 @@ export default defineSchema({
     changedByKey: v.optional(v.string()), // or the name of the stop-only key that did
     changes: v.array(v.object({ on: v.boolean(), at: v.number(), by: v.optional(v.string()), key: v.optional(v.string()) })), // the last 20
   }),
+  // The one key that switches it on: made in the owner's Mac, where it signs only after their Touch ID. At most one row,
+  // put here with the deployment's own key (setOnKey).
+  codeRedTouch: defineTable({ publicKey: v.string(), label: v.string(), at: v.number() }),
   // Who may switch it off besides the owner. The owner keeps this list.
   codeRedOff: defineTable({ pid: v.string(), at: v.number() }).index('by_pid', ['pid']),
   // Keys for another tool of the owner's: each can look at the switch and turn it off, never on. Only the hash is kept.

@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client, homeDir, newInviteCode, parseToken } from '../client.js';
 import { sha256 } from '../crypto.js';
+import { registerTouch } from '../touch-id.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectName, finish, laptopName, loadState, moveAside, saveState } from './common.js';
 import {
@@ -278,6 +279,10 @@ async function setup(flags, ui, home) {
       );
     }
 
+    // Telepathy switches Code Red on with the owner's Touch ID: this Mac's key goes on the board now, beside the rest.
+    // No window shows.
+    const touch = registerTouch(home, target, laptopName()).then(() => null, e => e);
+
     // ---------- 4. Rules, your answers, invites ----------
     const point = settingsFor(A.use, { tasks: A.tasks, guideline: A.guideline });
     if (st.done.settingsFor !== JSON.stringify([A.team, A.use, A.tasks, A.guideline])) {
@@ -310,6 +315,11 @@ async function setup(flags, ui, home) {
 
     // ---------- 5. The command, the add-on and the skill ----------
     const installed = await installAll(ui, home, spec, st, save);
+
+    const noTouch = await touch;
+    if (!noTouch) ui.ok('Telepathy asks for your Touch ID on this Mac each time it switches Code Red on. SETUP.md says what that doesn’t stop');
+    else if (noTouch.code === 'exists') ui.warn(`${noTouch.message} If that key is gone, see “If the Touch ID key is gone” in SETUP.md.`);
+    else ui.warn(`Code Red can’t be switched on from here yet. ${noTouch.code === 'touch-id' ? noTouch.message.replace('Nothing changed. ', '') : 'Run setup again to try once more.'}`);
 
     // ---------- 6. The board ----------
     let board = null;

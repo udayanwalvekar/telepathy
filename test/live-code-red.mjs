@@ -5,7 +5,9 @@
 // started through a link named `claude`, on the relay the add-on starts). Then, for real:
 //   1. someone on the off list runs `telepathy code-red off`: how long until every laptop's chat hears it, five times,
 //      from the moment the command starts, and the same through the chat's own helper (what /code-red off does)
-//   2. on from anyone but the owner is refused, and so is on from the owner's agent (they type it themselves)
+//   2. on from anyone but the owner is refused, and so is every way in without the owner's Touch ID: the helper's
+//      socket, a make-believe terminal, the owner's pass straight to the board, and an old yes sent again
+// The finger here is a stand-in's (test/touch-id-standin.mjs): no window shows, and no real Touch ID is asked for.
 //   3. a stop-only key can stop it and can't switch it on
 //   4. a delayed old "off", sent again after a newer "on", changes nothing on the board or on any laptop
 // Everything goes to code-red-live.txt in the results folder; only this run's own processes and folders are removed.
@@ -15,8 +17,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { anyApi } from 'convex/server';
-import { freshTeam, waitFor } from './convex-helpers.js';
+import { admin, freshTeam, waitFor } from './convex-helpers.js';
+import { newTouchKey, publicOf, signOn, standInTouch } from './touch-id-standin.mjs';
 import { ping, stopDaemon } from '../src/relay.js';
+import { touchKey } from '../src/touch-id.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'src', 'cli.js');
@@ -90,13 +94,12 @@ const command = (home, words) =>
     });
   });
 
-/** What `/code-red on`, typed in the owner's chat, does: an agent's shell can't switch it on. */
+/** What `/code-red on` does in the owner's chat: the command, and their finger. */
 const typeOn = async laptop => {
   const began = Date.now();
-  const req = `on-${began}`;
-  laptop.tell({ req, op: 'code-red', do: 'on' });
-  await waitFor(() => laptop.events.some(e => e.type === 'result' && e.req === req));
-  return { began, r: laptop.events.find(e => e.type === 'result' && e.req === req) };
+  const r = await command(laptop.home, ['code-red', 'on']);
+  if (r.r?.code_red !== 'on') throw new Error(`on didn't go on: ${r.out}`);
+  return { began, r };
 };
 
 let team;
@@ -109,6 +112,8 @@ try {
   const riya = await team.add('Riya', { role: 'admin' });
   clients.push(owner, kabir, meera, riya);
   const status = () => owner.call('query', anyApi.codeRed.status);
+  const finger = standInTouch(owner.dir);
+  await admin().mutation(anyApi.codeRed.setOnKey, { public_key: await touchKey(owner.dir), label: 'Udayan’s Mac' });
 
   say(`Code Red, live on a local board, ${new Date().toISOString()}, Node ${process.version}`);
   const laptops = [open('Udayan', owner.dir), open('Kabir', kabir.dir), open('Meera', meera.dir), open('Riya', riya.dir)];
@@ -169,8 +174,32 @@ try {
   }
 
   {
-    const r = await command(owner.dir, ['code-red', 'on']);
-    check(r.code !== 0 && r.r?.code === 'by-hand' && !(await status()).state.on, 'nor from the owner’s own agent (a shell with no terminal)', r.r?.message ?? r.out.trim());
+    // The owner's own agent, on the owner's Mac, with nobody's finger.
+    const off = async () => !(await status()).state.on;
+    fs.writeFileSync(path.join(finger, 'no'), '');
+    const shell = await command(owner.dir, ['code-red', 'on']);
+    check(shell.code !== 0 && shell.r?.code === 'touch-id' && (await off()), 'nor from the owner’s own agent, in a shell', shell.r?.message ?? shell.out.trim());
+    const tty = await new Promise(resolve => {
+      const line = [process.execPath, '--no-warnings', CLI, 'code-red', 'on', '--json'];
+      const p = spawn('script', process.platform === 'darwin' ? ['-q', '/dev/null', ...line] : ['-qec', line.map(w => `'${w}'`).join(' '), '/dev/null'], { env: { ...process.env, TELEPATHY_HOME: owner.dir }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = '';
+      p.stdout.on('data', d => (out += d));
+      p.on('close', () => resolve(out));
+    });
+    check(/"code":"touch-id"/.test(tty) && (await off()), 'nor in a make-believe terminal (script)', /"message":"([^"]*)"/.exec(tty)?.[1] ?? tty.trim());
+    fs.rmSync(path.join(finger, 'no'));
+    laptops[0].tell({ req: 'socket', op: 'code-red', do: 'on' });
+    await waitFor(() => laptops[0].events.some(e => e.type === 'result' && e.req === 'socket'));
+    const socket = laptops[0].events.find(e => e.type === 'result' && e.req === 'socket');
+    check(socket.ok === false && socket.code === 'touch-id' && (await off()), 'nor on the helper’s socket', socket.error);
+    const now = await status();
+    const direct = async args => owner.call('mutation', anyApi.codeRed.on, args).then(r => (r.changed ? 'SWITCHED ON' : 'unchanged'), e => e.code);
+    const at = Date.now();
+    const what = { board: now.on_with.board, version: now.state.version, activation: now.state.activation, at };
+    const bare = await direct({ seen: what.version, at });
+    const own = await direct({ seen: what.version, at, sig: signOn(newTouchKey(), what) });
+    const put = await owner.call('mutation', anyApi.codeRed.setOnKey, { public_key: publicOf(newTouchKey()), label: 'x' }).then(() => 'TAKEN', () => 'refused');
+    check(bare === 'touch-id' && own === 'touch-id' && put === 'refused' && (await off()), 'nor with the owner’s pass straight to the board', `no yes: ${bare}, signed with a key of its own: ${own}, putting that key on the board: ${put}`);
   }
 
   say('\n3. The stop-only key can’t switch it on');
