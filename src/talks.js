@@ -419,6 +419,7 @@ export class Talker {
     this.unread.delete(t.id);
     for (const m of late) this.onLate(m);
     if (quiet) return false;
+    const asks = `${ownLine('asks', cleanName(this.backend.me))}\n\n`;
     this.onEnd({
       id: `s_${t.id}`,
       from: t.to,
@@ -427,7 +428,8 @@ export class Talker {
       settled: how === 'settled',
       text: text ?? WHY[how]?.(them) ?? 'It ended without being settled.',
       question: t.goal,
-      said: said.map(m => ({ mine: m.from === this.backend.meId, text: m.text })),
+      // Their own agent's questions without the line that tells the teammate who asks.
+      said: said.map(m => (m.from === this.backend.meId ? { mine: true, text: m.text.startsWith(asks) ? m.text.slice(asks.length) : m.text } : { mine: false, text: m.text })),
       files: t.files ?? [],
       ...(last ? { question_id: last.id, trace: traceOf(last) } : {}),
       reply_to: null,

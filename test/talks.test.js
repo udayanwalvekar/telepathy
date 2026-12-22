@@ -127,6 +127,7 @@ describe('two agents settle something', () => {
     assert.equal(mine.text, 'Kabir fixes the login test by Friday.');
     assert.equal(mine.question, GOAL);
     assert.deepEqual(mine.said.map(m => m.mine), [true, false, true, false]);
+    assert.equal(mine.said[0].text, 'Who owns the login test?', 'my agent’s question, without the line that says who asks');
     assert.match(theirs.text, /^Settled, as Udayan's agent understood it\. Udayan didn't write this\.\n\nKabir fixes the login test by Friday\.$/);
     assert.equal(me.cards().length, 1, 'no card for each answer on the way');
     assert.deepEqual([me.most(), them.most()], [1, 1], 'nor a pile of cards for the answers their agent gave');
