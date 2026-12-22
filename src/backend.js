@@ -18,7 +18,7 @@
 //   takeTask(id, how, chat), releaseTask(id, chat)   one chat takes a task, or gives it back (src/tasks.js)
 //   people()                     { people: [{ id, name, group, agent_of }], devices: [{ id, person_id }] }
 //   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
-//   codeRed                      the team's Code Red switch: read() asks the board afresh, switch(on) changes it,
+//   codeRed                      the team's Code Red switch: read() asks the board afresh, off() stops it,
 //                                heard(version) waits a moment for the laptops to say they heard. connect's
 //                                onCodeRed(state) hears it live. Each resolves with what the board said, or throws
 //                                with a code ('no-answer' when it can't tell).
@@ -26,7 +26,7 @@
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';
-import { followCodeRed, heardBy, readCodeRed, switchCodeRed } from './code-red.js';
+import { followCodeRed, heardBy, readCodeRed, switchOffCodeRed } from './code-red.js';
 import { releaseTask, sendTaking, takeOrTakeOver } from './tasks.js';
 
 // A chat waiting on the helper falls back to the command after about 6 s, so the helper gives up a little sooner.
@@ -57,7 +57,7 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     people: () => c.people(),
     // This laptop's own check of a message, against its pins as they are now (after a look at the team).
     verify: m => c.verify(m),
-    codeRed: { read: () => readCodeRed(c, CHAT_MS), switch: on => switchCodeRed(c, on, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
+    codeRed: { read: () => readCodeRed(c, CHAT_MS), off: () => switchOffCodeRed(c, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
     settings: () => c.settings(),
     claimAnswer: id => c.claimAnswer(id),
     close: () => c.close(),

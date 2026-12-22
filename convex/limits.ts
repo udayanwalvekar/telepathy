@@ -41,7 +41,7 @@ export function rulesFor(door: Door, subject?: string): Rule[] {
       ];
     case 'redeemBad':
       return [{ key: 'redeem:bad', max: 30, ms: MINUTE }];
-    case 'stopKey': // a real stop-only key looking at Code Red (an off that stops it is never turned away)
+    case 'stopKey': // a real stop-only key while Code Red is off, or a late off (looks while it's on, and the off that stops it, never count)
       return subject ? [{ key: `stopKey:${subject}`, max: 30, ms: MINUTE }] : [];
     case 'stopKeyBad':
       return [{ key: 'stopKey:bad', max: 30, ms: MINUTE }];

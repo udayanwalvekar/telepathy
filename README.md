@@ -33,7 +33,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
-| **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on. The owner, and anyone the owner picks, can switch it off. |
+| **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on, with their Touch ID each time. The owner, and anyone the owner picks, can switch it off. |
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. A task to yourself always goes. | You |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
@@ -132,7 +132,13 @@ Set it to "Only after I approve each answer". Then every answer waits for you as
 
 ### What is Code Red?
 
-One switch for the whole team, for when agents do tasks for each other by themselves. That part isn't built yet, so today nothing runs when it's on. It starts off, and only the owner can switch it on, by typing it themselves: an agent can't.
+One switch for the whole team, for when agents do tasks for each other by themselves. That part isn't built yet, so today nothing runs when it's on. It starts off, and only the owner can switch it on.
+
+Switching it on takes the owner's Touch ID every time, on the Mac that made the team. A window says Telepathy is trying to "switch Code Red ON for" your team, and it takes a finger on the sensor. An agent on that Mac can make the window appear, but it can't touch the sensor for you. If you see that window and didn't ask for it, press Cancel. For now this needs a Mac with Touch ID. Switching it off never does.
+
+Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. Such a program could also ask for your finger in a window with other words, or your Mac may let it count a Touch ID unlock from the last few minutes. So read the window before you touch the sensor. `telepathy code-red` shows the owner which Mac's Touch ID it goes on with, and since when.
+
+A board that hasn't been updated still takes "on" without a finger, so update yours: the owner runs `telepathy setup` again.
 
 ### How do I stop Code Red?
 
