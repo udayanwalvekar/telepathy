@@ -115,7 +115,10 @@ describe('the release before this one, on this copy’s board', { skip }, () => 
     const kabir = person('behind');
     people.push(kabir);
     const cli = args => kabir.run(['--no-warnings', path.join(old, 'src', 'cli.js'), ...args, '--json'], { bin: process.execPath });
-    const j = await cli(['join', line, '--no-folders', '--answers', 'send', '--source', old]);
+    const joining = ['join', line, '--no-folders', '--answers', 'send', '--source', old];
+    let j = await cli(joining);
+    // A release that asks what they let the team do: this person allows all of it.
+    if (j.json?.question?.id === 'permissions') j = await cli([...joining, '--allow', j.json.question.items.map(i => i.id).join(','), '--dont-allow', '']);
     assert.equal(j.json?.status, 'done', j.stdout + j.stderr);
 
     // Live, with the old version's own client; the owner's side with this copy's.
