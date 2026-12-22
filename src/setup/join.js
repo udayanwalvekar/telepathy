@@ -4,8 +4,11 @@
 //   2. Makes this laptop's key (it never leaves the laptop) and joins with the invite.
 //   3. The invite is the key: the laptop is in at once (since 0.1.2; a board older than that still shows a pairing code
 //      that whoever invited them approves). An invite works once, for a day.
-//   4. Asks their two questions: which folders their agent may read to answer teammates, and whether answers go by
-//      themselves or wait for them. Saved as their locks (~/.telepathy/locks.json, mode 600).
+//   4. Asks what they let the team do (permissions.js), on a board that asks people: one screen and OK for the team's own
+//      people, the whole list for anyone else. Another laptop of someone who has answered isn't asked again.
+//      Then their two questions: which folders their agent may read to answer teammates, and whether answers go by
+//      themselves or wait for them (not asked when they don't let their agent answer by itself). Saved as their locks
+//      (~/.telepathy/locks.json, mode 600).
 //   5. Installs the `telepathy` command, the Claude Code add-on and the Telepathy skills (Claude and Codex): the copy
 //      that's running, or what they passed with --source. Never what the team's board names.
 //   6. Says that whoever invited them sees they joined: the board writes that line itself, with the admission (another
@@ -33,8 +36,9 @@ import {
   readMarker,
   sourceFor,
 } from './install.js';
+import { OWNER_READS, allowedWords, answersWait, askPermissions, askedOf, heard } from './permissions.js';
 import { Need, UI, tilde } from './ui.js';
-import { traceNotice } from '../trace-cli.js';
+import { askTeam, traceNotice } from '../trace-cli.js';
 
 const STATE = 'join.json';
 
@@ -122,11 +126,19 @@ async function join(words, flags, ui, home) {
     ...(flags.answers ? { answers: flags.answers } : {}),
     ...(flags.folders !== undefined ? { folders: flags.folders } : {}),
     ...(flags['no-folders'] ? { folders: '' } : {}),
+    permissions: heard(st.given?.permissions, {
+      ok: flags.agree,
+      yes: flags.allow,
+      no: flags['dont-allow'],
+      emailOk: flags['email-ok'],
+      notMine: flags['not-my-email'],
+    }),
   };
   st.given = {
     ...st.given,
     ...(now.answers !== undefined && ANSWER_OPTIONS.some(o => o.value === now.answers) ? { answers: now.answers } : {}),
     ...(now.folders !== undefined && foldersTaken(now.folders, readLocks(home).locks) ? { folders: now.folders } : {}),
+    permissions: now.permissions,
   };
   save();
   const given = { ...st.given, ...now };
@@ -155,6 +167,7 @@ async function join(words, flags, ui, home) {
         label,
         site: info.site || inv.site,
         version: info.version ?? null,
+        can: Array.isArray(info.can) ? info.can : [],
       });
       Object.assign(st, {
         site: info.site || inv.site,
@@ -194,7 +207,16 @@ async function join(words, flags, ui, home) {
     if (status === 'pending' && (ui.interactive || flags.wait))
       approval = client.waitForApproval(() => {}, flags.wait ? 30 * 60_000 : 30 * 60_000);
 
-    // ---------- 4. Their two questions (while they wait) ----------
+    // ---------- 4. What they let the team do, then their two questions (while they wait) ----------
+    const askAllowed = () =>
+      askPermissions(ui, client, {
+        said: given.permissions,
+        keep: said => {
+          given.permissions = st.given.permissions = said;
+          save();
+        },
+      });
+    let allowed = status === 'active' ? await askAllowed() : null;
     const locksNow = readLocks(home).locks;
     if (!st.asked) {
       let folders;
@@ -205,20 +227,26 @@ async function join(words, flags, ui, home) {
         throw e;
       }
       let mode;
-      try {
-        mode = await ui.pick({
-          id: 'answers',
-          question: 'When a teammate’s agent asks yours something, should it answer by itself?',
-          short: 'Your agent answers',
-          hint: 'Only from the folders you picked. It never opens password or key files.',
-          options: ANSWER_OPTIONS,
-          given: given.answers,
-          flag: '--answers',
-        });
-      } catch (e) {
-        if (e instanceof Need) e.tell = status === 'pending' ? tell : undefined;
-        throw e;
-      }
+      // Someone who doesn't let their agent answer by itself has answered this one.
+      const waits = answersWait(allowed);
+      if (waits) {
+        mode = 'approve';
+        ui.para(waits, { lead: `${ui.teal('✓')} `, indent: '  ' });
+      } else
+        try {
+          mode = await ui.pick({
+            id: 'answers',
+            question: 'When a teammate’s agent asks yours something, should it answer by itself?',
+            short: 'Your agent answers',
+            hint: 'Only from the folders you picked. It never opens password or key files.',
+            options: ANSWER_OPTIONS,
+            given: given.answers,
+            flag: '--answers',
+          });
+        } catch (e) {
+          if (e instanceof Need) e.tell = status === 'pending' ? tell : undefined;
+          throw e;
+        }
       writeLocks(home, { ...DEFAULT_LOCKS, ...locksNow, folders, mode });
       st.asked = { folders, mode };
       save();
@@ -236,7 +264,7 @@ async function join(words, flags, ui, home) {
             `Kept the folders you set since: ${locksNow.folders.length ? locksNow.folders.map(tilde).join(', ') : 'none'}. To change them: telepathy locks folders add <folder> (or remove).`,
           );
       }
-      if (flags.answers !== undefined) {
+      if (flags.answers !== undefined && !(flags.answers === 'send' && answersWait(allowed))) {
         if (flags.answers !== earlier.answers)
           change.mode = await ui.pick({
             id: 'answers',
@@ -338,6 +366,7 @@ async function join(words, flags, ui, home) {
       }
       s.done('Approved');
       status = 'active';
+      allowed = await askAllowed();
     }
     if (status !== 'active')
       throw new ConvexStepError(
@@ -359,9 +388,17 @@ async function join(words, flags, ui, home) {
           : null;
     for (const c of changed) ui.para(c, { lead: '  ', indent: '  ' });
     if (said) ui.para(said, { lead: '  ', indent: '  ', style: ui.dim });
-    // Said to everyone who joins (the board's own rule: the team's owner reads every conversation).
-    const readsAll = await ownerReadsAll(client, me.person);
-    ui.para(readsAll, { lead: '  ', indent: '  ', style: ui.dim });
+    // Said to everyone who joins: what they allow and who sees it, or, on a board that doesn't ask people, its own rule
+    // that the team's owner reads every conversation.
+    const mine = allowed && !allowed.agent_of ? askedOf(allowed) : null;
+    const theirs = !allowed
+      ? [await ownerReadsAll(client, me.person)]
+      : allowed.agent_of
+        ? [`What the team may do with this agent is what ${cleanName(allowed.agent_of)} allows.`]
+        : [allowed.is_owner ? OWNER_READS : allowedWords(allowed)];
+    const waits = answersWait(allowed);
+    if (waits) theirs.push(waits);
+    for (const t of theirs) ui.para(t, { lead: '  ', indent: '  ', style: ui.dim });
     const next = nextSteps(st.installed);
     for (const n of next) ui.para(n, { lead: '  ', indent: '  ', style: ui.dim });
     const locks = readLocks(home).locks;
@@ -374,6 +411,7 @@ async function join(words, flags, ui, home) {
     else ui.para(READS_NOTHING, { lead: '  ', indent: '  ', style: ui.dim });
     // Nothing is recorded before its person was told, and this is where a new laptop's person is.
     // Run by an agent, nobody has read this yet: the card in Claude Code says it.
+    if (ui.interactive) await askTeam(client, home);
     const traces = ui.interactive ? traceNotice(home) : null;
     if (traces) ui.para(traces, { lead: '  ', indent: '  ', style: ui.dim });
     return {
@@ -382,8 +420,9 @@ async function join(words, flags, ui, home) {
       team_site: client.site,
       answers: locks.mode,
       folders: locks.folders,
+      ...(mine ? { permissions: { allow: mine.filter(i => i.on).map(i => i.id), dont_allow: mine.filter(i => !i.on).map(i => i.id) } } : {}),
       installed: st.installed,
-      tell_person: ['You’re in.', ...changed, ...(said ? [said] : []), readsAll, ...next, ...(locks.folders.length ? [] : [READS_NOTHING])],
+      tell_person: ['You’re in.', ...changed, ...(said ? [said] : []), ...theirs, ...next, ...(locks.folders.length ? [] : [READS_NOTHING])],
     };
   } finally {
     await client.close();
@@ -505,7 +544,8 @@ async function askFolders(ui, flags, locksNow) {
   return chosen.map(f => checkFolder(f, locksNow.never_read));
 }
 
-/** The line every teammate is told when they join: the team's owner can read every note on the board, theirs too. */
+/** The line every teammate is told when they join a board that doesn't ask people: the team's owner can read every note on
+ * it, theirs too. */
 export async function ownerReadsAll(client, me) {
   if (me?.role === 'owner') return 'As the team’s owner, you can read every note on the board.';
   let owner = null;

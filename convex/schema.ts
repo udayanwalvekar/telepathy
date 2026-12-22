@@ -13,6 +13,30 @@ export const taskState = v.union(
   v.literal('expired'),
 );
 
+/** Where a run is: a task one laptop does by itself while Code Red is on (convex/runs.ts). */
+export const runState = v.union(
+  v.literal('running'),
+  v.literal('stopping'), // told to stop; the laptop hasn't said yet that nothing of it is left
+  v.literal('done'),
+  v.literal('blocked'),
+  v.literal('failed'),
+  v.literal('stopped'),
+  v.literal('unknown'), // nobody knows how it ended, or whether all of it ended
+);
+/** Why a run stopped, in fixed words. */
+export const runWhy = v.union(
+  v.literal('code-red-off'),
+  v.literal('cancelled'),
+  v.literal('person'),
+  v.literal('lease'),
+  v.literal('time'),
+  v.literal('helper-stopped'),
+  v.literal('not-agreed'),
+  v.literal('team-off'),
+  v.literal('run-lost'),
+  v.literal('other'),
+);
+
 // One Convex project = one team's board. Ids are Telepathy's own (p_, d_, m_), because each message's proof
 // covers them and laptops pin keys by them.
 export default defineSchema({
@@ -85,6 +109,8 @@ export default defineSchema({
     name: v.optional(v.string()),
     role: v.optional(v.union(v.literal('owner'), v.literal('admin'), v.literal('member'), v.literal('guest'))),
     group: v.optional(v.string()),
+    // The email its maker says this person has (consent.ts): it decides which screen they get, never who they are.
+    email: v.optional(v.string()),
     forPid: v.optional(v.string()),
     createdBy: v.optional(v.string()),
     // The laptop that made it: an invite from a laptop that's been cut off since lets nobody in.
@@ -132,12 +158,14 @@ export default defineSchema({
     open: v.optional(v.boolean()),
     answeredAt: v.optional(v.number()),
     answeredBy: v.optional(v.string()),
-    // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it.
-    system: v.optional(v.literal('joined')),
+    // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it;
+    // "permissions" when what someone allows changed, to the team's owner.
+    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'))),
     // When its person first dealt with it in Claude, and how: read it (Read on its card), replied (Reply), or handed it
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),
     seenHow: v.optional(v.union(v.literal('read'), v.literal('replied'), v.literal('claude'))),
+    seenQuiet: v.optional(v.boolean()), // read while its person didn't allow read receipts: its sender never hears it
     // A task's record (kind 'task' only; tasks sent before records existed get one from the sweep). It waits until one of its person's chats takes it (Ask Claude, or
     // the command) or they reply, runs while one has it, and ends: done, blocked, failed, cancelled by its sender,
     // unknown (no end heard within a day of being taken) or expired (nobody took it within three days). Every change is
@@ -146,8 +174,10 @@ export default defineSchema({
     taskAt: v.optional(v.number()), // when it last changed
     taskBy: v.optional(v.string()), // the laptop that has it, or ended it
     taskChat: v.optional(v.string()), // which chat on that laptop has it (never shown to the sender)
-    taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'))),
-    taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'))), // an end nobody wrote
+    // 'laptop': its person's laptop runs it by itself (runs.ts), and taskChat is the run's id.
+    taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'), v.literal('laptop'))),
+    // An end nobody wrote. 'stopped': the laptop's run was stopped before it finished; 'run-lost': nobody knows how it ended.
+    taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'), v.literal('stopped'), v.literal('run-lost'))),
     taskResult: v.optional(v.string()), // the message that ended it
     // A heads-up its sender's agent gave by itself: nobody asked for it, and its card says so (speakUp.ts).
     headsUp: v.optional(v.literal(true)),
@@ -198,7 +228,9 @@ export default defineSchema({
     .index('by_trace', ['trace', 'run', 'part'])
     // What one person's laptops did in one conversation, so nobody's records can crowd out another's. `work` is in it
     // because a card's record is read for its own person and the owner only.
-    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part']),
+    .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part'])
+    // One person's over time, for the owner's day: theirs are read apart, so a busy agent doesn't crowd out the others.
+    .index('by_who', ['by']),
 
   // Speaking up first (speakUp.ts). One row per person who changed something: switched off, whose heads-ups they muted
   // (people's ids, or "*"), and the folders and files they look after (byAdmin: those the owner or an admin put there).
@@ -254,6 +286,26 @@ export default defineSchema({
   // Rules, guidelines and goals: one row each. Checked by every function that sends.
   settings: defineTable({ key: v.string(), value: v.string() }).index('by_key', ['key']),
 
+  // What each person lets the team do with them (consent.ts; permissions.js has the list). One row a person; none for
+  // someone who joined before people were asked. `choices` holds only what they said themselves: true yes, false no.
+  consents: defineTable({
+    pid: v.string(),
+    email: v.optional(v.string()),
+    // The person's own word on that email: true it's theirs, false it isn't.
+    emailOk: v.optional(v.boolean()),
+    // before: joined before anyone was asked · waiting: joined, hasn't answered yet · agreed: answered
+    state: v.union(v.literal('before'), v.literal('waiting'), v.literal('agreed')),
+    // They went through the whole list: only what they ticked is on, also when the team asks for more later.
+    own: v.boolean(),
+    choices: v.record(v.string(), v.boolean()),
+    // Every permission they've been asked about or told of, so only what's new is asked next time.
+    asked: v.array(v.string()),
+    // The version of the team's ticks they answered.
+    terms: v.number(),
+    at: v.number(),
+    changedAt: v.optional(v.number()),
+  }).index('by_pid', ['pid']),
+
   log: defineTable({ actor: v.optional(v.string()), event: v.string(), data: v.string() }),
 
   // Code Red: the team's one switch for agents doing work by themselves (convex/codeRed.ts). At most one row, so every
@@ -279,6 +331,30 @@ export default defineSchema({
     .index('by_hash', ['hash']),
   // Which change each laptop last said it heard: one row per laptop, so laptops answering at once never wait on each other.
   codeRedHeard: defineTable({ did: v.string(), version: v.number(), at: v.number() }).index('by_did', ['did']),
+
+  // Tasks a laptop ran by itself while Code Red was on, one row per run (convex/runs.ts). No one's words: ids, states and
+  // times only.
+  runs: defineTable({
+    rid: v.string(), // 'r_' + 24 hex, made by the laptop
+    mid: v.string(), // the task
+    from: v.string(), // who sent it
+    pid: v.string(), // whose laptop runs it, and which
+    did: v.string(),
+    activation: v.string(), // the Code Red it started under; it goes on only while that one is on
+    state: runState,
+    startedAt: v.number(),
+    leaseUntil: v.number(), // the board's yes lasts until then, unless the laptop asks again
+    renewedAt: v.number(),
+    endedAt: v.optional(v.number()),
+    why: v.optional(runWhy),
+  })
+    .index('by_rid', ['rid'])
+    // One laptop's own limits: how many it started lately, and how many it has now.
+    .index('by_did_startedAt', ['did', 'startedAt'])
+    .index('by_did_state', ['did', 'state'])
+    // What an off has to stop.
+    .index('by_activation_state', ['activation', 'state'])
+    .index('by_pid_startedAt', ['pid', 'startedAt']),
 
   // Rate limits on the doors that need no pass (join, sign-in, board-link redemption): one counter per door (and per
   // laptop or link where that matters) per fixed window. Anyone on the internet can knock on these doors, so a flood

@@ -13,7 +13,11 @@
 //              against what Claude Code reports at its start, and killed if anything else is there.
 //   - out:     the answer is scrubbed of keys, tokens and card numbers, names the files it used (from the reader's
 //              log, not from Claude's word), and goes back as a reply to the question, marked as answered for you.
-//              In approve mode it waits as a draft until you press Send.
+//              In approve mode it waits as a draft until you press Send, unless you made a rule for its asker
+//              (src/auto.js) that covers every folder it used files from.
+//   - your say: if you don't let your agent answer by itself (your permissions, kept on the team's board), every answer
+//              is a draft, whatever the mode and the rules. A board that can't say counts as a no. Looked up before a
+//              run and again just before an answer goes; a yes or a rule that's gone by then leaves a draft.
 //   - changes: a run is stopped the moment your locks change (folders, who may ask, the mode, anything), and the locks
 //              are read again just before an answer goes: if they changed, nothing is sent.
 //   - order:   each question is kept on disk the moment it arrives (before the board is told it's here), then
@@ -25,7 +29,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clean, cleanName } from '../plugin/hooks/core.js';
+import { clean, cleanName, oneLine } from '../plugin/hooks/core.js';
+import { byItself, no, yes } from './auto.js';
 import { mayAsk, readLocks } from './locks.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
@@ -258,12 +263,22 @@ export function questionPrompt({ id, asker, text }) {
   ].join('\n');
 }
 
-/** Everything in the locks that decides what an answer may read and where it goes: any change stops a run. */
+/** Everything in the locks that decides what an answer may read and where it goes: any change stops a run. The rules
+ * (`auto`) aren't in it: a rule for someone else has nothing to do with this answer, and one for its asker is looked at
+ * again when the answer is about to go. */
 export const locksSig = l => JSON.stringify([l.folders, l.never_read, l.ask, l.mode, l.model, l.claude]);
 const LOCKS_CHANGED = 'Your locks changed while it was answering, so it stopped and nothing was sent.';
 /** Why an answer stopped when the program running it (Telepathy's helper) stopped first. */
 export const HELPER_STOPPED = 'Telepathy’s helper stopped before it finished.';
 const STOPPING = 'telepathy-stopping'; // the abort reason close() gives a run
+/** Why an answer waits for its person when they didn't choose that on this laptop (convex/messages.ts claimAnswer says it
+ * the same way). Nobody is told they turned off what the team did. */
+const WAITS = {
+  team: 'Your team doesn’t let agents answer by themselves, so this one waits for you.',
+  no: 'You don’t let your agent answer by itself, so this one waits for you.',
+  'not-asked': 'You haven’t said yet whether your agent may answer by itself, so this one waits for you.',
+  'cant-say': 'Your team’s board couldn’t say whether your agent may answer by itself, so this one waits for you.',
+};
 
 /** How a run that sent nothing ended, for its trace: words from fixed lists, never the error itself. */
 function traceEnd(out, signal) {
@@ -278,11 +293,37 @@ export function answerText({ owner, body, files, how = 'send' }) {
   const mark =
     how === 'send'
       ? `Answered for ${owner} by Telepathy's answerer, not by ${owner} in person. ${owner} sees every answer after it's sent.`
-      : how === 'edited'
-        ? `Answered for ${owner} by Telepathy's answerer; ${owner} edited it before it was sent.`
-        : `Answered for ${owner} by Telepathy's answerer; ${owner} read it before it was sent.`;
+      : how === 'auto'
+        ? `Answered for ${owner} by Telepathy's answerer, not by ${owner} in person. ${owner} lets it answer you without checking first, and sees every answer after it's sent.`
+        : how === 'edited'
+          ? `Answered for ${owner} by Telepathy's answerer; ${owner} edited it before it was sent.`
+          : `Answered for ${owner} by Telepathy's answerer; ${owner} read it before it was sent.`;
   const text = [mark, '', String(body ?? '').trim() || '(no answer)', '', `Files used: ${files.length ? files.join(', ') : 'none'}`].join('\n');
   return scrub(text);
+}
+
+/**
+ * Which of the folders the answerer may read this answer looked in (full paths), from the reader's log: files it used,
+ * folders it listed, and a folder it searched by name. Null when that can't be told: for a search of them all, only the
+ * name shown is logged, which starts with its folder's own, and two folders can share one; or the log has fewer lines
+ * than the `calls` Claude made. No rule covers such an answer.
+ */
+export function foldersUsed(reads, folders, calls = 0) {
+  if (reads.length < calls) return null;
+  const used = new Set();
+  for (const r of reads)
+    for (const name of r.ok ? (r.real ? [r.real] : [r.used ?? []].flat()) : []) {
+      let from;
+      if (r.real) from = folders.filter(f => r.real === f || r.real.startsWith(`${f}/`)).slice(0, 1);
+      else {
+        const [top, ...rest] = String(name).split('/');
+        from = folders.filter(f => path.basename(f) === top);
+        if (from.length > 1) from = from.filter(f => fs.existsSync(path.join(f, ...rest)));
+      }
+      if (from.length !== 1) return null;
+      used.add(from[0]);
+    }
+  return [...used];
 }
 
 /**
@@ -508,9 +549,33 @@ export class Answerer {
     return null;
   }
 
+  /** Why this person's agent may not answer by itself, in plain words, asked of the board now; null when it may. A board
+   * that can't say is a no; one that doesn't ask people is a yes, as it always was. */
+  async whyNot() {
+    if (!this.backend.permissions) return null;
+    try {
+      const p = await this.backend.permissions();
+      if (!p) return null;
+      const item = p.items.find(i => i.id === 'answers');
+      return item.on === true ? null : WAITS[item.team === false ? 'team' : item.no === true ? 'no' : 'not-asked'];
+    } catch {
+      return WAITS['cant-say'];
+    }
+  }
+
+  /** What an answer is meant to be, before it's written: `go` is 'send' (by itself), 'rule' (by itself, if the person's
+   * rule for its asker covers what it uses) or 'draft' (it waits for their Send; `note` says why, when it isn't this
+   * laptop's own setting). */
+  async plan(m, locks) {
+    const note = await this.whyNot();
+    if (note) return { go: 'draft', note };
+    if (locks.mode === 'send') return { go: 'send' };
+    return { go: (locks.auto ?? []).some(r => r.kind === 'answer' && r.from === m.from) ? 'rule' : 'draft' };
+  }
+
   /**
    * Answers one question here, if it may be. Returns what happened:
-   *   { handled: false, why }               not answered here: show it as a card
+   *   { handled: false, why, note? }        not answered here: show it as a card (`note`: why, in plain words)
    *   { handled: false, wait: true }        two answers already run on this laptop: try again soon
    *   { handled: true, by: 'another' }      another chat on this laptop has it
    *   { handled: true, by: 'other-laptop' } another laptop of this person claimed it on the board and answers it
@@ -530,8 +595,20 @@ export class Answerer {
       const rec = this.claim(m, asker);
       if (!rec) return { handled: true, by: 'another' };
       try {
-        // One of this person's laptops answers: the board gives each question to the first that claims it.
-        if (this.backend.claimAnswer && !(await this.backend.claimAnswer(m.id))) {
+        const plan = await this.plan(m, d.locks);
+        // One of this person's laptops answers: the board gives each question to the first that claims it. It refuses one
+        // that would go by itself when its person has said no to that since: the question is theirs, a card.
+        let mine;
+        try {
+          mine = !this.backend.claimAnswer || (await this.backend.claimAnswer(m.id, { draft: plan.go === 'draft' }));
+        } catch (e) {
+          if (e?.code !== 'not-agreed') throw e;
+          Object.assign(rec, { status: 'card' });
+          this.save(rec);
+          this.log('not-answered', { qid: m.id, from: m.from, why: 'not-agreed' });
+          return { handled: false, why: 'not-agreed', note: `${oneLine(e.message, 200).replace(/\.$/, '')}.` };
+        }
+        if (!mine) {
           Object.assign(rec, { status: 'other-laptop' });
           this.save(rec);
           this.log('other-laptop', { qid: m.id });
@@ -539,9 +616,9 @@ export class Answerer {
         }
         // Nothing of the record goes up before the answer ends; with drafts, nothing ever does unless one is sent.
         const since = m.queued_at ?? Date.now();
-        trace = this.tracer.start({ mid: m.id, trace: m.trace, work: 'answer', since, hold: true, onlySent: d.locks.mode === 'approve' });
+        trace = this.tracer.start({ mid: m.id, trace: m.trace, work: 'answer', since, hold: true, onlySent: plan.go !== 'send' });
         trace.step('wait', { at: since }).end();
-        return { handled: true, record: await this.run(m, rec, d.locks, trace) };
+        return { handled: true, record: await this.run(m, rec, d.locks, trace, plan) };
       } catch (e) {
         trace?.finish('error', { why: 'other' });
         Object.assign(rec, { status: 'failed', error: e.message });
@@ -587,7 +664,7 @@ export class Answerer {
     this.watching.unref?.();
   }
 
-  async run(m, rec, locks, trace) {
+  async run(m, rec, locks, trace, plan) {
     Object.assign(rec, { trace: trace.trace, trace_run: trace.id });
     let settings = { guidelines: '', goals: [] };
     try {
@@ -642,7 +719,9 @@ export class Answerer {
       .filter(c => c.type === 'tool_use')
       .map(c => ({ tool: c.name, input: c.input }));
     const denied = (out.result?.permission_denials ?? []).map(d => ({ tool: d.tool_name, input: d.tool_input }));
-    Object.assign(rec, { run, files, refused, calls, denied, start: summarizeStart(out.init) });
+    const ours = list => list.filter(c => c.tool?.startsWith(`mcp__${SERVER}__`)).length;
+    const folders = foldersUsed(reads, locks.folders, ours(calls) - ours(denied));
+    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init) });
     if (stop.signal.aborted || out.wrong.length || !out.result || out.result.is_error || out.killed) {
       const why = stop.signal.aborted
         ? stop.signal.reason === STOPPING
@@ -663,6 +742,9 @@ export class Answerer {
     }
     const body = scrub(out.result.result ?? '').text;
     Object.assign(rec, { answer: body, mode: locks.mode, locks: sig });
+    // What the person allows, asked again now; the locks and the rule after it, so nothing comes between them and the send.
+    const note = plan.go === 'draft' ? plan.note : await this.whyNot();
+    const may = plan.go !== 'draft' && !note;
     // The locks again, just before anything goes: changed since the run started, nothing is sent.
     const now = readLocks(this.home);
     if (now.problem || locksSig(now.locks) !== sig) {
@@ -672,14 +754,16 @@ export class Answerer {
       trace.finish('stopped', { why: 'stopped' });
       return rec;
     }
-    if (locks.mode === 'approve') {
-      Object.assign(rec, { status: 'draft', drafted_at: Date.now() });
+    const by = may ? byItself(this.home, { kind: 'answer', from: rec.from, folders }) : { auto: false };
+    if (!by.auto) {
+      Object.assign(rec, { status: 'draft', drafted_at: Date.now(), ...(note ? { note } : {}) });
       this.save(rec);
       this.log('drafted', { qid: m.id, run, files, refused: refused.length });
       trace.wait();
       return rec;
     }
-    return this.deliver(rec, 'send', undefined, trace);
+    if (by.rule) rec.auto = by.rule;
+    return this.deliver(rec, by.rule ? 'auto' : 'send', undefined, trace);
   }
 
   /** Sends an answer as a reply to its question, marked as answered for the owner. */
@@ -696,7 +780,8 @@ export class Answerer {
     return rec;
   }
 
-  /** Approve mode: Send (with your edits, if any). Only a waiting draft can be sent, and only once. */
+  /** A draft: Send (with your edits, if any). Only a waiting draft can be sent, and only once. The record that comes back
+   * has `ask` when this was the second yes in a row to its asker: the question to put to the person (src/auto.js). */
   async sendDraft(qid, edited) {
     const rec = this.record(qid);
     if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
@@ -731,35 +816,60 @@ export class Answerer {
         delete rec.drafted_at; // said once, also when the send fails and is tried again
         this.save(rec);
       }
-      return await this.deliver(rec, text !== undefined ? 'edited' : 'approved', text, trace);
+      const may = text === undefined && this.whyNot().then(why => !why); // asked while it goes, so Send takes no longer
+      const sent = await this.deliver(rec, text !== undefined ? 'edited' : 'approved', text, trace);
+      const ask = await this.count(sent, may);
+      return ask ? { ...sent, ask } : sent;
     } finally {
       fs.rmSync(lock, { force: true });
     }
   }
 
-  /** Approve mode: Don't send. Nothing goes to the asker. */
+  /** One the person sent. As it was written (`may`: whether they let their agent answer by itself), it's a yes; changed,
+   * the count starts again. Only while answers wait for them because they chose that. Returns the ask, if it's time for
+   * one. The answer has gone: nothing here may say otherwise, or keep its Send waiting. */
+  async count(rec, may) {
+    let timer;
+    try {
+      if (!may) return void no(this.home, { kind: 'answer', from: rec.from });
+      const allowed = await Promise.race([may, new Promise(r => (timer = setTimeout(r, 3000, false)))]);
+      const { locks, problem } = readLocks(this.home);
+      if (!allowed || problem || locks.mode !== 'approve' || !Array.isArray(rec.folders)) return null;
+      return yes(this.home, { kind: 'answer', from: rec.from, folders: rec.folders });
+    } catch (e) {
+      this.log('not-counted', { qid: rec.qid, error: e.message });
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A draft: Don't send. Nothing goes to the asker. */
   dropDraft(qid) {
     const rec = this.record(qid);
     if (!rec || rec.status !== 'draft') throw new Error('No draft waiting for that question');
     Object.assign(rec, { status: 'dropped', dropped_at: Date.now() });
     this.save(rec);
     this.log('dropped', { qid });
+    void this.count(rec, false);
     this.tracer.resume(rec.trace_run)?.drop();
     return rec;
   }
 
-  /** The reader's log lines for one run. */
+  /** The reader's log lines for one run. A damaged line (this run's or another's) is left out, never the rest with it. */
   reads(run) {
+    let lines = [];
     try {
-      return fs
-        .readFileSync(this.readsLog, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map(l => JSON.parse(l))
-        .filter(r => r.run === run);
-    } catch {
-      return [];
-    }
+      lines = fs.readFileSync(this.readsLog, 'utf8').split('\n');
+    } catch {}
+    return lines.flatMap(l => {
+      try {
+        const r = JSON.parse(l);
+        return r?.run === run ? [r] : [];
+      } catch {
+        return [];
+      }
+    });
   }
 }
 

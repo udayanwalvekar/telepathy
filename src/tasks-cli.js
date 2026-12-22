@@ -15,7 +15,8 @@ export const NO_TASKS =
 const noTasksFn = e => /Could not find public function/i.test(String(e?.message ?? '')) || hiddenError(e);
 const ID = /^m_[0-9a-f]{24}$/;
 
-export const TASKS_HELP = `Tasks (a task asks a teammate's agent, or your own laptop, to do something; nothing runs by itself yet):
+export const TASKS_HELP = `Tasks (a task asks a teammate's agent, or your own laptop, to do something. It waits as a card until
+its person takes it. While Code Red is on, it runs by itself on a laptop that was turned on for it):
   telepathy send <who> <task> --kind task                give a task ("me" for yourself)
   telepathy tasks [--with <who>] [--everyone]            what happened to your tasks: sent and given to you
   telepathy task <id>                                    where one task stands
@@ -124,7 +125,7 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   const session = process.env.TELEPATHY_CHAT || chatName(pid);
   if (verb === 'take') {
     const r = await takeOrTakeOver(c, id, 'command', session);
-    return r.ok ? out({ ok: true, state: 'running' }, 'Taken, in this chat. Its sender sees you took it.') : fail(takeRefusal(r.why, r.state), r.why);
+    return r.ok ? out({ ok: true, state: 'running' }, 'Taken, in this chat. Its sender sees you took it.') : fail(takeRefusal(r.why, r.state, r.how), r.why);
   }
   // done, blocked, failed: a result to its sender, and the task's end, in one write on the board.
   const words = pos.slice(2).join(' ').trim();
@@ -148,7 +149,7 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
     if (r.task_recorded === false) return out({ ok: true, id: r.id, recorded: false }, `Sent to ${who}. Your team's board doesn't keep tasks yet, so it can't record how this one ended: its owner updates it with telepathy setup.`);
     return out({ ok: true, id: r.id, state: verb }, `${verb === 'done' ? 'Done' : verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${who} hears it, with your words.`);
   } catch (e) {
-    if (e?.code === 'taken') fail(takeRefusal(e.why ?? (/other laptop/i.test(e.message) ? 'other-laptop' : 'another-chat')), 'taken');
+    if (e?.code === 'taken') fail(takeRefusal(e.why ?? (/other laptop/i.test(e.message) ? 'other-laptop' : 'another-chat'), undefined, t.how), 'taken');
     if (e?.code === 'ended') fail(takeRefusal('ended', e.state), 'ended');
     throw e;
   }

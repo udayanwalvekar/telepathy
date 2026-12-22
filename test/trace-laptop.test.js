@@ -199,12 +199,12 @@ describe('traces: what is recorded, and when', () => {
       run.follow({ type: 'system', subtype: 'init' });
       return run;
     };
-    assert.deepEqual(traceState(home), { on: true, told: null, recording: false });
+    assert.deepEqual(traceState(home), { on: true, team: true, told: null, recording: false });
     go().finish('ok');
     assert.deepEqual([waiting(home), b.records], [[], []]);
     markTold(home, 5);
     markTold(home, 9);
-    assert.deepEqual(traceState(home), { on: true, told: 5, recording: true });
+    assert.deepEqual(traceState(home), { on: true, team: true, told: 5, recording: true });
     b.away = new Error('offline');
     go().finish('ok');
     assert.equal(waiting(home).length, 1);

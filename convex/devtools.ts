@@ -2,9 +2,10 @@
 // and only on a deployment where TELEPATHY_ALLOW_RESET is set to 1. A team's real project never sets it.
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
+import { mayRun } from './consent';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'speakUp', 'headsUps'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'headsUps'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -43,6 +44,15 @@ export const overdue = internalMutation({
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
     for (const s of await ctx.db.query('sessions').withIndex('by_did', q => q.eq('did', did)).take(100))
       await ctx.db.patch('sessions', s._id, { expiresAt: Date.now() - 1000 });
+  },
+});
+
+/** Tests ask what a run would be told when it starts: null when it may (consent.mayRun). */
+export const mayRunNow = internalQuery({
+  args: { from: v.string(), to: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    return mayRun(ctx, a);
   },
 });
 
@@ -271,5 +281,15 @@ export const untask = internalMutation({
     if (m) await ctx.db.patch('messages', m._id, { taskState: undefined, taskAt: undefined, taskHow: undefined, taskBy: undefined, taskChat: undefined });
     const s = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', 'tasks_recorded')).unique();
     if (s) await ctx.db.delete('settings', s._id);
+  },
+});
+
+/** Tests make a run look like it started earlier, for the limits on how many start in an hour and how long one goes on. */
+export const ageRun = internalMutation({
+  args: { rid: v.string(), ms: v.number() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const r = await ctx.db.query('runs').withIndex('by_rid', q => q.eq('rid', a.rid)).unique();
+    if (r) await ctx.db.patch('runs', r._id, { startedAt: r.startedAt - a.ms });
   },
 });

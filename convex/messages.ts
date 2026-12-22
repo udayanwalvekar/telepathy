@@ -5,9 +5,10 @@
 // before as a new laptop, and its answerer won't answer from it until the person trusts it.
 import { v } from 'convex/values';
 import { mutation, query } from './_generated/server';
-import type { Id } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, signedTrace, threadKey, traceOf, verifyEd } from './lib';
+import { allows, mayTask, seesReceipts, whyOff } from './consent';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
 import { takeHeadsUp } from './speakUp';
@@ -25,7 +26,7 @@ const view = (m: {
   replyTo?: string;
   sentAt: number;
   sig: string;
-  system?: 'joined';
+  system?: 'joined' | 'permissions';
   trace?: string;
   headsUp?: true;
 }) => ({
@@ -90,12 +91,13 @@ export const send = mutation({
     // may give them tasks are theirs to keep.
     const self = to.pid === me.pid && (a.kind === 'task' || a.kind === 'result') && me.role !== 'guest';
     const why = self ? null : (refusal(rules, me, to, a.kind) ?? (a.kind === 'task' ? tasksFromRefusal(me, to) : null));
-    // PERMISSIONS HOOK (lanes/contracts/permissions.md): for a task, the permissions lane adds its own check here,
-    // after the team's rules and the person's tasksFrom list: const no = await mayTask(ctx, me, to).
     if (why) {
       await log(ctx, me.pid, 'message.refused', { to: to.pid, kind: a.kind, why });
       throw refuse('rules', why);
     }
+    // The person it's to may not take tasks from teammates at all (consent.ts).
+    const no = a.kind === 'task' ? await mayTask(ctx, me, to) : null;
+    if (no) throw refuse('not-agreed', no);
     if (a.headsUp) await takeHeadsUp(ctx, me, to, a);
     const limit = rules.limits?.messages_per_hour;
     if (limit) {
@@ -152,7 +154,7 @@ export const send = mutation({
   },
 });
 
-type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined'; trace?: string };
+type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' | 'permissions'; trace?: string };
 
 /** Files a message in its trace, for each of its two people. */
 async function toTrace(ctx: MutationCtx, trace: string, m: { mid: string; from: string; to: string }) {
@@ -254,13 +256,26 @@ export const ack = mutation({
 
 const CLAIM_MS = 15 * 60_000; // a laptop that took a question and went quiet for this long lets another try
 
-/** One laptop answers each question: the first of its person's laptops to claim it. Two laptops never both answer. */
+/** One laptop answers each question: the first of its person's laptops to claim it. Two laptops never both answer.
+ * Someone who doesn't let their agent answer by itself gets drafts only: a laptop that says it will wait for its
+ * person's Send (`draft`) may still take the question; one that doesn't say (older than this) is refused, and shows it
+ * as a card. */
 export const claimAnswer = mutation({
-  args: { pass: v.string(), id: v.string() },
-  handler: async (ctx, { pass, id }) => {
+  args: { pass: v.string(), id: v.string(), draft: v.optional(v.boolean()) },
+  handler: async (ctx, { pass, id, draft }) => {
     const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
     if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
+    const off = draft ? null : await whyOff(ctx, me.pid, 'answers');
+    if (off)
+      throw refuse(
+        'not-agreed',
+        {
+          'team-off': 'Your team doesn’t let agents answer by themselves, so this one waits for you',
+          'not-asked': 'You haven’t said yet whether your agent may answer by itself, so this one waits for you',
+          'not-agreed': 'You don’t let your agent answer by itself, so this one waits for you',
+        }[off],
+      );
     const now = Date.now();
     if (m.claimedBy && m.claimedBy !== device.did && (m.claimedAt ?? 0) > now - CLAIM_MS)
       return { ok: false, why: 'taken' as const };
@@ -284,7 +299,9 @@ export const seen = mutation({
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.id)).unique();
     if (!m || m.to !== me.pid) throw refuse('not-found', 'No message to you with that id');
     if (m.seenAt) return { ok: true, first: false };
-    await ctx.db.patch('messages', m._id, { seenAt: Date.now(), seenHow: a.how });
+    // Read while they don't allow read receipts: its sender isn't told, not even if they allow them later.
+    const quiet = !(await seesReceipts(ctx, me.pid));
+    await ctx.db.patch('messages', m._id, { seenAt: Date.now(), seenHow: a.how, ...(quiet ? { seenQuiet: true } : {}) });
     const t = m.thread ? await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', m.thread!)).unique() : null;
     if (t) {
       const isA = t.a === me.pid;
@@ -305,20 +322,29 @@ export const receipts = query({
   args: { pass: v.string(), since: v.number() },
   handler: async (ctx, a) => {
     const c = await callerByPass(ctx, a.pass);
-    if ('error' in c) return { status: c.error, receipts: [], more: false };
-    const rows = await ctx.db
+    if ('error' in c) return { status: c.error, receipts: [], last: a.since, more: false };
+    const out: { id: string; to: string; kind: Doc<'messages'>['kind']; how: 'read' | 'replied' | 'claude'; at: number }[] = [];
+    const tells = new Map<string, boolean>();
+    let last = a.since;
+    let looked = 0;
+    let more = false;
+    for await (const m of ctx.db
       .query('messages')
-      .withIndex('by_from_seenAt', q => q.eq('from', c.person.pid).gt('seenAt', a.since))
-      .take(50);
-    return {
-      status: 'ok' as const,
-      receipts: rows
-        .filter(m => !m.system && m.to !== m.from && m.seenHow && m.seenAt)
-        .map(m => ({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow!, at: m.seenAt!, ...(m.headsUp ? { heads_up: true } : {}) })),
-      // The newest time among them, so the laptop asks from there even when all 50 were left out.
-      last: rows.length ? rows[rows.length - 1].seenAt! : a.since,
-      more: rows.length === 50,
-    };
+      .withIndex('by_from_seenAt', q => q.eq('from', c.person.pid).gt('seenAt', a.since))) {
+      if (!tells.has(m.to)) tells.set(m.to, await seesReceipts(ctx, m.to));
+      const hidden = m.to !== m.from && !!m.seenHow && (m.seenQuiet || !tells.get(m.to));
+      if (!hidden) {
+        last = m.seenAt!;
+        if (!m.system && m.to !== m.from && m.seenHow) out.push({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow, at: m.seenAt!, ...(m.headsUp ? { heads_up: true } : {}) });
+      }
+      if (out.length === 50 || ++looked === 200) {
+        more = true;
+        if (last === a.since) last = m.seenAt!; // 200 in a row left out: on from here, or this would never end
+        break;
+      }
+    }
+    // `last` never moves for one that's left out: that alone would say when someone read it.
+    return { status: 'ok' as const, receipts: out, last, more };
   },
 });
 

@@ -63,7 +63,8 @@ function outcomeOf(view, works, total, live) {
 /** Why there are no steps to show, when no laptop has worked on it (a card left for its person isn't work). */
 function nothingWords(view, say) {
   const m = view.messages[0];
-  if (m.answered_by || view.messages.some(x => x.reply_to === m.id)) return 'No steps recorded for this one.';
+  if (m.answered_by || view.messages.some(x => x.reply_to === m.id)) return 'No steps to show for this one.';
+  if (view.recording === false) return 'Traces are off for the whole team, so there are no steps to show.';
   const laptop = `${say.whose(m.to)} laptop`;
   return m.delivered_at ? `It reached ${laptop}. No steps there yet.` : `It hasn’t reached ${laptop} yet. The steps show here once it does.`;
 }

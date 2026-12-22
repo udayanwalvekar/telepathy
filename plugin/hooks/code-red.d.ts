@@ -13,7 +13,7 @@ export type CodeRed = {
 }
 /** What the helper, or the command, answers about the switch. */
 export type CodeRedAnswer = { ok: boolean; error?: string; code?: string; code_red?: CodeRed }
-export const NOTHING_RUNS: string
+export const WHILE_ON: string
 export const CANT_TELL: string
 export function codeRedWords(s: CodeRed, now: number): string
 export function heardWords(s: CodeRed, short?: boolean): string | null

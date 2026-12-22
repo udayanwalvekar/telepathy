@@ -623,7 +623,9 @@ it('Code Red: the real program’s key needs a finger, and its window says what 
   assert.match(swift, /SecAccessControlCreateWithFlags\(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, \[\.privateKeyUsage, \.biometryAny\]/);
   assert.equal(swift.match(/PrivateKey\(accessControl: rule\)/g).length, 1);
   assert.doesNotMatch(swift, /PrivateKey\(\)|AllowableReuseDuration|\.userPresence|\.devicePasscode/);
-  assert.match(swift, /localizedReason: "switch Code Red ON for \\\(team\)"/);
+  assert.match(swift, /reason = "switch Code Red ON for \\\(team\)"/);
+  assert.match(swift, /reason = "let teammates’ tasks run by themselves on this Mac" \+ \(tools\.isEmpty \? "" : ", with your \\\(named\)"\)/);
+  assert.equal(swift.match(/localizedReason: reason/g).length, 1);
   // Only read by Apple's compiler, never run.
   if (process.platform !== 'darwin' || spawnSync('/usr/bin/xcode-select', ['-p']).status !== 0) return;
   const read = spawnSync('/usr/bin/swiftc', ['-typecheck', fileURLToPath(new URL('../src/touch-id.swift', import.meta.url))], { encoding: 'utf8' });

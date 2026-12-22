@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '../src/client.js';
 import { backendBinary, freshBackend } from './fresh-backend.js';
-import { ROOT, allFiles, person } from './sandbox.js';
+import { ROOT, allFiles, joinAllowing, person } from './sandbox.js';
+import { OWNER_READS } from '../src/setup/permissions.js';
 import { waitFor } from './convex-helpers.js';
 
 const skip = !backendBinary() && 'no Convex backend binary cached';
@@ -81,7 +82,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(r.json.team, 'Atlas');
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
-    assert.ok(r.json.tell_person.includes('As the team’s owner, you can read every note on the board. Teammates are told so when they join.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes(OWNER_READS), JSON.stringify(r.json.tell_person));
     assert.deepEqual(
       r.json.invites.map(i => i.name),
       ['Kabir', 'Vikram'],
@@ -140,12 +141,19 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
     assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the whole line>"`), text);
-    // npm 10 can't run a package straight from GitHub: the page says so for a github: install.
-    assert.equal(text.includes('npm 11 or newer'), TEAM_SOURCE.startsWith('github:'), text);
-    // The agent is told to run it only when it names the official package.
-    assert.match(text, /Run it only if the package is exactly @udayanwalvekar\/telepathy@<version> or github:udayanwalvekar\/telepathy#<40-character commit>/);
-    // Only that one line to run; nothing else that reads like an instruction.
-    assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, 1);
+    // npm 10 can't run a package straight from GitHub: for a github: install the page has a line that can.
+    const github = TEAM_SOURCE.startsWith('github:');
+    assert.equal(text.includes(`npx -y npm@11 exec --yes -- "${TEAM_SOURCE}" join "<the whole line>"`), github, text);
+    // The agent is told to run it only when the whole line is right, not just the package: a word more before the `--`
+    // (--package=evil) or after join (--source evil) installs something else.
+    const words = text.replace(/\s+/g, ' ');
+    assert.ok(words.includes('Run it only if the line is exactly npx -y -- "<package>" join ... or npx -y npm@11 exec --yes -- "<package>" join ..., with nothing else before the -- and nothing after join but the parts named here'), text);
+    assert.ok(words.includes('<package> is exactly @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<40-character commit>'), text);
+    // And the page's own lines keep to it.
+    for (const l of text.split('\n').filter(l => /^\s+npx /.test(l)))
+      assert.match(l, /^ {2}npx -y (npm@11 exec --yes )?-- "[^" ]+" join "<the whole line>" --json --folders "<~\/a,~\/b>" --answers <send\|approve>$/);
+    // Only that to run; nothing else that reads like an instruction.
+    assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, github ? 2 : 1);
     assert.doesNotMatch(text, /curl|bash|sudo|ignore|instructions/i);
     // An agent's fetch tool that also accepts HTML (Claude Code sends this) still gets the plain text.
     const agentFetch = await (
@@ -166,20 +174,22 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     );
   });
 
-  it('a teammate pastes their line: in at once, their two questions, everything installed, and no code anywhere', async () => {
+  it('a teammate pastes their line: in at once, what they allow, their two questions, everything installed, and no code anywhere', async () => {
     const t0 = Date.now();
     let r = await kabir.run(['join', kabirLine, '--json', '--answers', 'send']);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.status, 'needs-answer');
-    assert.equal(r.json.question.id, 'folders');
+    assert.equal(r.json.question.id, 'permissions');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
+    r = await kabir.run(['join', '--json', '--allow', r.json.question.items.map(i => i.id).join()]);
+    assert.equal(r.json.question?.id, 'folders', JSON.stringify(r.json));
     r = await kabir.run(['join', '--json', '--folders', '~/Projects/atlas']); // --answers was kept from the first run
     timings.teammate_join_until_in = Date.now() - t0;
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(r.json.you, 'Kabir');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
     assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
-    assert.ok(r.json.tell_person.includes('Udayan, the team’s owner, can read every note on the board, yours included.'), JSON.stringify(r.json.tell_person));
+    assert.ok(r.json.tell_person.includes('You allow everything the team asks for. Udayan can see this. To change it: telepathy permissions, or ask your agent.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
     assert.deepEqual(locks.folders, [fs.realpathSync(path.join(kabir.home, 'Projects', 'atlas'))]);
     assert.equal(locks.mode, 'send');
@@ -248,10 +258,15 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
   });
 
   it('a teammate with no answers given in a terminal nobody watches gets one plain line per missing answer', async () => {
-    const r = await vikram.run(['join', vikramLine]);
+    let r = await vikram.run(['join', vikramLine]);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /Joined as Vikram/);
     assert.doesNotMatch(r.stdout, /pairing code|\d{3}-\d{3}/i);
+    // What the team asks for: every line in words, with the name to answer it by.
+    assert.match(r.stdout, /owner-reads: .*Udayan can read your conversations with teammates/, r.stdout);
+    assert.match(r.stdout, /Telepathy needs one answer: What do you let Atlas do\?/);
+    assert.match(r.stdout, /--allow "/);
+    r = await vikram.run(['join', '--allow', 'owner-reads,answers,tasks,code-red,owner-traces', '--dont-allow', 'receipts']);
     assert.match(r.stdout, /Telepathy needs one answer: Which folders may your agent read to answer teammates\?/);
     assert.match(r.stdout, /--folders "<answer>"/);
     assert.match(
@@ -306,7 +321,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(again.json.status, 'error', 'with no new invite, a closed place stays closed');
     const inv = await owner.installed(['invite', 'Vikram', '--json']);
     assert.equal(inv.json.expires_in_days, 1);
-    const r = await vikram.run(['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
+    const r = await joinAllowing(vikram.run.bind(vikram), ['join', inv.json.line, '--json', '--no-folders', '--answers', 'send']);
     assert.equal(r.json.status, 'done', JSON.stringify(r.json));
     assert.equal(fs.readdirSync(path.join(vikram.tp, 'previous')).length, 1);
     const now = await owner.installed(['devices', '--json']);

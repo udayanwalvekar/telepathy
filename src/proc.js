@@ -23,16 +23,17 @@ export const isRunning = pid => {
 
 /**
  * When a process started, as the system says: /proc on Linux, else `ps -o lstart=`; null when neither can tell. Kept in
- * a lock, so a lock whose process number now belongs to another program is known to be stale.
+ * a lock, so a lock whose process number now belongs to another program is known to be stale. The same words whatever
+ * language or time zone the program asking runs in: a login job has neither set.
  */
-export function startTime(pid) {
+export function startTime(pid, env = { LC_ALL: 'C', TZ: 'UTC' }) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const t = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]; // field 22, counted after the name
     if (t) return `proc:${t}`;
   } catch {}
   try {
-    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, env: { ...process.env, ...env } });
     const t = (r.stdout ?? '').trim();
     if (r.status === 0 && t) return `ps:${t}`;
   } catch {}
@@ -43,7 +44,9 @@ export function startTime(pid) {
 export function holderAlive(held, { startTimeOf = startTime } = {}) {
   if (!held || !Number.isInteger(held.pid) || held.pid <= 1 || !isRunning(held.pid)) return false;
   const now = startTimeOf(held.pid);
-  return !now || !held.started || now === held.started;
+  // A lock from before start times were written the same in every language and time zone is read as this program would
+  // have written it then.
+  return !now || !held.started || now === held.started || (startTimeOf === startTime && startTime(held.pid, {}) === held.started);
 }
 
 /**

@@ -5,7 +5,7 @@
 //   - Only work Telepathy itself does is recorded: an answer (src/answerer.js), a question or task shown as a card
 //     (src/line.js), and a run it starts. A person's own chat is never recorded.
 //   - Nothing is recorded until the person has been told (TRACE_NOTICE), nor while they have it off
-//     (`telepathy trace off`): ~/.telepathy/traces.json.
+//     (`telepathy trace off`) or the owner has it off for the whole team: ~/.telepathy/traces.json.
 //   - A record waits in ~/.telepathy/traces, one small file per 100 steps, until the board has it; then the file goes.
 //     The board away, it's tried again; after 7 days, or past 500 files, the oldest go unsent.
 //   - A trace never gets in the way of the work: every call here catches its own faults, and nothing waits for a record
@@ -25,7 +25,7 @@ import { derivedTrace } from './crypto.js';
 import { ancestors } from './grants.js';
 
 export const TRACE_NOTICE =
-  'Telepathy now keeps a trace of the work it does for you: each step, how long it took, how it ended, which Claude it used and how many tokens. Never any words. The teammate in that conversation and your team’s owner can see it. Turn it off with: telepathy trace off';
+  'Telepathy now keeps a trace of the work it does for you: each step, how long it took, how it ended, which Claude it used and how many tokens. Never any words. The teammate in that conversation can see it, and so can your team’s owner, unless you said no to that. Turn it off with: telepathy trace off';
 
 const KEEP_FILES = 500;
 const KEEP_MS = 7 * 86_400_000;
@@ -69,13 +69,19 @@ const quietly = (fn, otherwise) => {
 const stateFile = home => path.join(home, 'traces.json');
 const outDir = home => path.join(home, 'traces');
 
-/** { on: not turned off, told: when the person was told (or null), recording: both }. */
+/** { on: not turned off here, team: not turned off for the whole team, as this laptop last heard, told: when the person
+ * was told (or null), recording: all three }. */
 export function traceState(home) {
   const s = readJson(stateFile(home)) ?? {};
   const on = s.off !== true;
+  const team = s.team !== false;
   const told = Number.isFinite(s.told) ? s.told : null;
-  return { on, told, recording: on && told !== null };
+  return { on, team, told, recording: on && team && told !== null };
 }
+const allowed = home => {
+  const { on, team } = traceState(home);
+  return on && team;
+};
 
 /** The person has seen TRACE_NOTICE: recording may start. */
 export function markTold(home, now = Date.now()) {
@@ -83,14 +89,24 @@ export function markTold(home, now = Date.now()) {
   if (!Number.isFinite(s.told)) writePrivate(stateFile(home), { ...s, told: now });
 }
 
+const deleteWaiting = home => [outDir(home), turnDir(home)].forEach(dir => fs.rmSync(dir, { recursive: true, force: true }));
+
 /** Turns traces on or off on this laptop. Off also deletes every record still waiting to go, and which chat turn is which.
- * Someone who turns it on
- * knows about it: they count as told. */
+ * Someone who turns it on knows about it: they count as told. */
 export function setTrace(home, on, now = Date.now()) {
-  const { told } = traceState(home);
-  writePrivate(stateFile(home), on ? { told: told ?? now } : { off: true, ...(told !== null ? { told } : {}) });
-  if (!on) for (const dir of [outDir(home), turnDir(home)]) fs.rmSync(dir, { recursive: true, force: true });
+  const { told, team } = traceState(home);
+  // While the owner has them off for the team, there's nothing to be told yet: that comes when they're on again.
+  const knows = told ?? (on && team ? now : null);
+  writePrivate(stateFile(home), { ...(on ? {} : { off: true }), ...(knows !== null ? { told: knows } : {}), ...(team ? {} : { team: false }) });
+  if (!on) deleteWaiting(home);
   return traceState(home);
+}
+
+/** What the board said about the team's own switch. Off: this laptop keeps nothing, and what waited to go is deleted. */
+export function heardTeam(home, on) {
+  const { team, ...s } = readJson(stateFile(home)) ?? {};
+  if ((team !== false) !== on) writePrivate(stateFile(home), on ? s : { ...s, team: false });
+  if (!on) deleteWaiting(home);
 }
 
 // ---------- The sender's turn ----------
@@ -183,7 +199,6 @@ export class TraceRun {
   /** A step that ended goes in the current part, on disk too; a full part is sealed and the next begins. */
   keep(row) {
     if (this.finished) return;
-    if (!traceState(this.tracer.home).on) return this.drop(); // turned off while it ran
     if (this.parts.at(-1).length >= STEPS_A_PART) {
       if (this.part + 1 >= MAX_PARTS) return void this.lost++;
       this.save({ sealed: true });
@@ -292,6 +307,7 @@ export class TraceRun {
 
   /** The current part as it stands, on disk. `ready` once it may go up. */
   save({ sealed = false, part = this.part } = {}) {
+    if (!allowed(this.tracer.home)) return this.drop(); // turned off while it ran
     const last = part === this.part && !sealed;
     writePrivate(this.file(part), {
       mid: this.mid,
@@ -338,7 +354,7 @@ export class TraceRun {
       if (tokensIn !== undefined) this.tokensIn = tokensIn;
       if (tokensOut !== undefined) this.tokensOut = tokensOut;
       this.finished = true;
-      if (!traceState(this.tracer.home).on || (this.onlySent && this.ended !== 'ok')) return this.remove();
+      if (!allowed(this.tracer.home) || (this.onlySent && this.ended !== 'ok')) return this.remove();
       this.hold = this.waiting = false;
       for (let p = this.first; p <= this.part; p++) this.save({ part: p });
       void this.tracer.flush();
@@ -445,7 +461,7 @@ export class Tracer {
         this.again = false;
         const files = this.files();
         if (!files.length) break;
-        if (!traceState(this.home).on) {
+        if (!allowed(this.home)) {
           fs.rmSync(this.dir, { recursive: true, force: true });
           break;
         }

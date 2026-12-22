@@ -233,7 +233,7 @@ export function makeTools(guard) {
     for (const root of roots) walk(root, 0);
     return {
       text: hits.length ? hits.join('\n') : `Nothing found for "${query}".`,
-      log: { query, path: requested ?? '', ok: true, hits: hits.length, used: [...used] },
+      log: { query, path: requested ?? '', ...(requested ? { real: roots[0] } : {}), ok: true, hits: hits.length, used: [...used] },
     };
   };
 

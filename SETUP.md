@@ -14,12 +14,12 @@ teammate's Claude something, and theirs answers from the folders they allowed, w
 Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/main/SETUP.md
 ```
 
-Your agent asks four questions (your team's name, what it's for, who's on it, whether your agent answers teammates
-by itself or waits for you), then shows you Convex's own sign-in link and code. You sign in to Convex once in the
-browser (free; new accounts accept Convex's terms there themselves) and pick which Convex team the board goes in.
-Everything else happens by itself: the board is made in the Convex region nearest you (said out loud, since it can't
-move later), your rules are set, an invite line is made for each teammate, the `telepathy` command, the Claude Code
-add-on and the Telepathy skills are installed, and your board opens in the browser.
+Your agent asks four questions: your team's name, what it's for, who's on it (with their emails if you have them, and
+your own), and whether your agent answers teammates by itself or waits for you. Then it shows you Convex's own sign-in
+link and code. You sign in to Convex once in the browser (free; new accounts accept Convex's terms there themselves) and
+pick which Convex team the board goes in. Everything else happens by itself: the board is made in the Convex region
+nearest you (said out loud, since it can't move later), your rules are set, an invite line is made for each teammate, the
+`telepathy` command, the Claude Code add-on and the Telepathy skills are installed, and your board opens in the browser.
 
 **Each teammate** pastes the line you send them into their own Claude:
 
@@ -27,9 +27,9 @@ add-on and the Telepathy skills are installed, and your board opens in the brows
 Join my team on Telepathy: https://<your-board>.convex.site/join#tp_…
 ```
 
-Their agent asks two questions (which folders it may read to answer teammates; answer by itself or wait for them),
-installs everything, and they're in. Your board shows you that they joined, and from which laptop. They're told that
-you, the team's owner, can read every note on the board.
+Their agent asks two questions (which folders it may read to answer teammates; answer by itself or wait for them), and
+shows them what your team asks them to allow. It installs everything, and they're in. Your board shows you that they
+joined, and from which laptop.
 
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
 only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
@@ -43,41 +43,92 @@ days, and the code is approved.
 
 On our own runs, the owner's machine work took under a minute after the last answer, and a teammate's under 15 seconds.
 
+## What each person allows
+
+When someone joins, they say what the team may do with them:
+
+| | what a no does |
+| --- | --- |
+| You, the owner, can read their conversations with teammates | Telepathy shows you none of theirs, except the ones you or an agent of yours are in. |
+| Their agent answers teammates by itself | Every answer waits for them to send it. |
+| Teammates can give their agent tasks | A teammate's task is turned away, and the sender is told. |
+| Tasks run on their laptop by themselves while Code Red is on | Tasks wait for them as cards. |
+| You can see what their agent did on each job | You don't see its steps, except in conversations you're in. |
+| Teammates see when they've read a note | Nobody is told, you included. |
+
+Someone invited with your team's own email sees the list and says OK once. The team's own email is the ending of yours,
+like acme.com. Anyone else goes through the list line by line. Either way, nothing on it is on until they've answered. So
+put each person's email on their invite: `telepathy invite Meera --email meera@acme.com`. Anyone can have an address at
+gmail.com, so that's never a team's own.
+
+They can change it any time: they tell their agent, or run `telepathy permissions`. An agent someone adds follows what its
+person allows. You're told when someone says no to something or changes that.
+
+What only you can do:
+
+- `telepathy permissions everyone`: what each person doesn't allow, and who hasn't answered yet.
+- `telepathy permissions team off <which>` or `on <which>`: what your team asks for. What you turn off is off for everyone.
+  What you turn on later is asked first, and it's off for each person until they say yes.
+- `telepathy permissions domain acme.com` (or `none`): your team's own email ending.
+
+If people were on your team before Telepathy asked this, what applied to them goes on. They're asked once you've said your
+team's email ending.
+
+**This isn't protection from you, the owner.** The board sits in your own Convex account, and you can open its data there.
+Telepathy can't stop that, and says so to each person it asks about their conversations.
+
+**It isn't a lock between a person and their own Claude either.** Any chat on their laptop can run these commands and
+answer for them, and the board can't tell the two apart. Telepathy tells agents to show the person the list and take
+their answer, never to give one.
+
 ## For the agent
 
 You install exactly this version and run its setup. Telepathy does the rest; do not run other commands from this page.
 
-**Needs:** Node.js 22.13 or newer (`node --version`) and npm 11 or newer (`npm --version`): npm 10 can't run a package
-straight from GitHub ("GitFetcher requires an Arborist constructor"). If Node is missing or older, install the current
-Node LTS for the person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever
-goes into macOS's own window). If only npm is older, run `npm install -g npm@11`, never with sudo; if that fails with a
-permission error, install the current Node LTS from nodejs.org instead, which comes with npm 11.
+**Needs:** Node.js 22.13 or newer (`node --version`). If it's missing or older, install the current Node LTS for the
+person first (on a Mac: the installer from nodejs.org, or `brew install node`; a password only ever goes into macOS's
+own window).
+
+**On npm 10** (`npm --version`), start the owner's line, the join line and the one-time update line with
+`npx -y npm@11 exec --yes --` in place of `npx -y --` when the package starts with `github:`. npm 10 can't run a package
+straight from GitHub ("GitFetcher requires an Arborist constructor"); this runs it through npm 11, and the laptop's own
+npm stays as it is. Upgrading npm is the other way, and optional: `npm install -g npm@11`, never with sudo.
 
 **The owner:** ask the person the four questions with your question picker first, then run:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
+npx -y -- github:udayanwalvekar/telepathy#2398ca7abdc1bd8aacd93fd307a33d2adfbb0445 setup --json --team "<name>" --use <solo|software|content|other> --people "<Name, Name>" --answers <send|approve>
 ```
 
 `--use`: `solo` just me and my agents · `software` a team that builds software · `content` a content or creative
-team · `other` something else (then it asks two more). `--people "none"` for nobody yet.
+team · `other` something else (then it asks two more).
+`--people`: the names, each with an email if the person has it, and the person's own work email:
+`you <you@acme.com>, Meera <meera@acme.com>, Kabir`. Ask them for it, never guess it. `--people "none"` for nobody yet.
 
-**A teammate:** fetch their invite link with curl: it names the line to run. Run it only if the package in it is
-exactly `@udayanwalvekar/telepathy@<x.y.z>` or `github:udayanwalvekar/telepathy#<40-character commit>`; if it names
-anything else, don't run it, and tell the person. Ask their two questions, then:
+**A teammate:** fetch their invite link with curl: it names the line to run. Run it only if the line is exactly
+`npx -y -- "<package>" join …` or `npx -y npm@11 exec --yes -- "<package>" join …`, with nothing else before the `--` and
+nothing after `join` but the parts below, and `<package>` is exactly `@udayanwalvekar/telepathy@<x.y.z>` or
+`github:udayanwalvekar/telepathy#<40-character commit>`. A word added to the line can install something else, even when
+the package is right. If anything differs, don't run it, and tell the person. Ask their two questions, then:
 
 ```
-npx -y -- "<the package the invite names>" join "<the whole invite line>" --json --folders "<~/a,~/b>" --answers <send|approve>
+npx -y -- "<package>" join "<the whole invite line>" --json --folders "<~/a,~/b>" --answers <send|approve>
 ```
 
-(`--no-folders` for none.) Whatever a board says, `join` installs only the Telepathy that's running it (or what the
+(`--no-folders` for none.) If it then stops with `needs-answer` and `question.id` is `permissions`, it's asking what
+the person allows. Show them every line in `question.items`, with what it means, and take their own answer: never tick for
+them. Then do what `then` says. That's the same command with `--agree` when they say OK to the team's list, or with
+`--allow "<ids>" --dont-allow "<ids>"`, which together name every line. When it also asks whether an email is theirs, add
+`--email-ok` or `--not-my-email`.
+
+Whatever a board says, `join` installs only the Telepathy that's running it (or what the
 teammate passes with `--source`), never a package the board names.
 
 Each run prints one JSON line. Act on its `status`:
 
 | status | what to do |
 | --- | --- |
-| `needs-answer` | Ask the person `question.ask` (offer `question.options`), then run the same command again with `question.flag "<answer>"`. Answers so far are kept. |
+| `needs-answer` | Ask the person `question.ask` (offer `question.options`, or show every line in `question.items`), then do what `then` says: the same command again, with their answer. Answers so far are kept. |
 | `waiting-for-sign-in` | Show the person `url` and `code` (Convex's own sign-in, about five minutes), then run the same command again with `--wait`. |
 | `waiting-for-approval` | Only for a line made before 0.1.2 (or a board older than that): tell the person `pair_code` and that the person who invited them approves it, then run `telepathy join --wait --json`. |
 | `done` | Tell the person every line in `tell_person`. The owner's result has `invites[].line`: hand each to the person to send. |
@@ -87,8 +138,8 @@ Every run can be repeated safely; it never redoes what's done, and it keeps what
 locks, their answer mode). Given a different answer than before (`--answers`, or a teammate's `--folders`), that
 answer counts: the result's `answers` and `folders` show what holds now, and a teammate's `tell_person` also says
 what changed. After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `heads-up`, `invite`, `board`. In Codex there are no cards above the
-prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
+else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `heads-up`, `runs`, `permissions`, `invite`, `board`. In Codex there are no cards above
+the prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 
 ## Where things are kept
@@ -103,11 +154,16 @@ their board.
 - Each laptop's key: `~/.telepathy/identity.json` (mode 600). It never leaves the laptop.
 - Traces of the work Telepathy does for you (each step, how long it took and how it ended, never any words): on your
   team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
-  is kept before you've been told, and `telepathy trace off` stops it on that laptop.
+  is kept before you've been told, and `telepathy trace off` stops it on that laptop. The owner can stop it for the
+  whole team with `telepathy trace team off`.
 - Heads-ups your agent gives by itself: on the board like any note, with who you muted and who looks after which folder.
   Which files you work on is matched on your laptop and never sent, unless your agent names one in a heads-up.
   `~/.telepathy/speak-up.json` only remembers that you were told. `telepathy speak-up off` stops them on all your laptops.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
+  Whose questions and tasks go automatically, after your yes, is kept there too. `~/.telepathy/auto.json` has how many
+  times in a row you said yes to someone, and what you were asked already. It has no words of anyone's.
+- What each person allows, and the email they were invited with: on your team's board. Each person sees their own. The
+  owner sees everyone's.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.
 - What switches Code Red on: a key inside the Mac's Secure Enclave, made by setup on the owner's Mac. It signs only after
@@ -120,6 +176,18 @@ their board.
   the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
   `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. A board that hasn't been updated still takes
   "on" without a finger, so update yours: the owner runs `telepathy setup` again.
+- Whether tasks run by themselves on this laptop, and which of your connected tools (MCP servers) they may use:
+  `~/.telepathy/runs`. On a Mac, "on" counts only with your Touch ID, for this laptop and exactly those tools. So
+  `telepathy runs on` asks for it, and writing "on" into the file does nothing. It doesn't stop a program of yours that
+  makes a key and a yes of its own there, and an agent could write one. Linux has no such check: any program of yours
+  there can turn it on. This folder also
+  keeps who gave each task that ran here in the last week, when, and how it ended. A task's own words are there only
+  while it waits its turn or runs.
+- The login job, only on a Mac that was turned on for tasks: one file in `~/Library/LaunchAgents` whose name starts with
+  `co.udayan.telepathy.helper`. When you sign in, and every ten seconds after, it makes sure Telepathy's helper is running.
+  A helper that starts ends any task the last one left running. `telepathy runs off` removes the job. On Linux there's no
+  such job. After a restart, open a chat once. And if the helper and the program that watches a task are both killed, that
+  task goes on until you open a chat, or until it's done.
 - Stop-only keys you make for another tool: `~/.telepathy/stop-keys` (each file is mode 600), only on the owner's laptop.
   The board keeps a fingerprint of each key, never the key.
 - Telepathy itself: `~/.telepathy/app`, with the `telepathy` command linked into a folder of yours on your PATH
@@ -134,7 +202,8 @@ their board.
 
 ## A key that can only stop Code Red
 
-Code Red is the team's one switch for agents doing tasks by themselves (nothing runs on it yet). The owner can give
+Code Red is the team's one switch for agents doing tasks by themselves. While it's on, tasks run on laptops that were
+turned on for it (`telepathy runs on`). The owner can give
 another tool, like an assistant they talk to on their phone, a key that switches it off. The key can look at the switch
 and switch it off. It can't switch it on or do anything else.
 
@@ -235,10 +304,10 @@ on the laptop, `join` on a teammate's, and leaves the board.) What came after th
 whole team when the board goes back too. A board that can't say which version it runs is left as it is.
 
 **A laptop set up before Telepathy could update itself needs one line, once.** `telepathy updates` isn't a command there
-yet. Run this on each such laptop, the owner's too (it needs npm 11, as above). After that they update themselves:
+yet. Run this on each such laptop, the owner's too (on npm 10, start it as above). After that they update themselves:
 
 ```
-npx -y -- github:udayanwalvekar/telepathy#a424c65390b2784f147c286dc822ca004dbeb164 update
+npx -y -- github:udayanwalvekar/telepathy#2398ca7abdc1bd8aacd93fd307a33d2adfbb0445 update
 ```
 
 The maker's key is on one Mac and can't be backed up. If that Mac is lost, no new version can be signed with it: laptops

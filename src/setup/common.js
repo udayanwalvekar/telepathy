@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEmail, domainOf, isPublicMail } from '../../convex/permissions.js';
 import { Need, Stopped } from './ui.js';
 
 /** A run that must stop and wait for something outside it (a sign-in, an approval), saying what to tell the person. */
@@ -86,6 +87,24 @@ export function detectName() {
   return null;
 }
 
+/**
+ * The person's likely work email, only ever offered to them as a suggestion: git's, or the one they're signed in to
+ * Claude with (that one field of ~/.claude.json is used, nothing else in it). One at a public mail host comes second.
+ */
+export function detectEmail() {
+  const found = [];
+  try {
+    const r = spawnSync('git', ['config', '--global', 'user.email'], { encoding: 'utf8', timeout: 3000 });
+    if (r.status === 0) found.push(r.stdout);
+  } catch {}
+  try {
+    found.push(JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8')).oauthAccount?.emailAddress);
+  } catch {}
+  // GitHub's stand-in address is nobody's mailbox.
+  const emails = found.map(cleanEmail).filter(e => e && !/noreply\.github\.com$/.test(e));
+  return emails.find(e => !isPublicMail(domainOf(e))) ?? emails[0] ?? null;
+}
+
 /** The laptop's own name, for the list of laptops ("Udayan’s MacBook Pro"). */
 export function laptopName() {
   // Tests and the pictures on the GitHub page name their made-up laptops.
@@ -123,10 +142,14 @@ export function finish(ui, err, done, { command }) {
         flag: q.flag,
         ...(q.options ? { options: q.options } : {}),
         ...(q.many ? { many: true } : {}),
+        // A question's own parts: a suggestion to offer; what a permissions question shows (permissions.js).
+        ...(q.more ?? {}),
         ...(q.error ? { problem: q.error } : {}),
       },
       ...(err.tell ? { tell_person: err.tell } : {}),
-      then: q.many
+      then: q.then
+        ? q.then
+        : q.many
         ? `Ask the person (they may pick several, or none), then run the same command again with ${q.flag} "<a>,<b>"${q.flag === '--folders' ? ' (or --no-folders for none)' : ''}. The answers so far are kept.`
         : `Ask the person, then run the same command again with ${q.flag} "<their answer>". The answers so far are kept.`,
     };
@@ -134,8 +157,10 @@ export function finish(ui, err, done, { command }) {
     else {
       if (err.tell) for (const t of err.tell) ui.whole(t);
       const opts = q.options ? ` (${q.options.map(o => (typeof o === 'string' ? o : o.value)).join(' | ')})` : '';
-      ui.line(`${q.error ? `${q.error}. ` : ''}Telepathy needs one answer: ${q.question}${opts}`);
-      ui.whole(`Run again with ${q.flag} "<answer>":  ${command} ${q.flag} "<answer>"`);
+      for (const l of q.lines ?? []) ui.whole(l);
+      ui.line(`${q.error ? `${q.error.replace(/\.$/, '')}. ` : ''}Telepathy needs one answer: ${q.question}${opts}`);
+      const answer = q.answer ?? `${q.flag} "<answer>"`;
+      ui.whole(`Run again with ${answer}:  ${command} ${answer}`);
     }
     return 0;
   }
