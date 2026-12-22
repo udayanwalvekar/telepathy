@@ -82,7 +82,8 @@ async function end(ctx: MutationCtx, activation: string, who: { by?: string; key
 
 /** Live: the switch, for every laptop to follow. A pass that isn't good says so and says nothing about the switch. */
 export const live = query({
-  args: { pass: v.string() },
+  // `fresh`: a page back online asks with a new number, so what it hears is the board's answer from now, not its own copy.
+  args: { pass: v.string(), fresh: v.optional(v.number()) },
   handler: async (ctx, { pass }) => {
     const c = await callerByPass(ctx, pass);
     if ('error' in c) return { status: c.error };
