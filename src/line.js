@@ -17,7 +17,7 @@
 //                             it; `telepathy trust`)
 //               { type: 'code-red', on, version, changed_at, by, by_me, key }: the team's switch, when a chat attaches
 //                 and at every change (nothing until this laptop has heard it: silence never means off)
-//               { type: 'result', req, ok, error?, code?, to?, code_red? }
+//               { type: 'result', req, ok, error?, code?, to?, code_red?, touches? }
 //               { type: 'receipt', id, to, to_name, kind, how, at }: someone first dealt with a message this chat sent
 //                 (how: read, replied, claude); only the chat that sent it is told
 //               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
@@ -33,7 +33,9 @@
 //               { req, op: 'code-red', do: 'status' | 'off' | 'heard' }
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
-//               { req, op: 'shown', id }: the card that tells the person about traces is on their screen
+//               { req, op: 'shown', id }: the card that tells the person about traces, or heads-ups, is on their screen
+//               { req, op: 'touching', path } | { req, op: 'touching', dirs, since }: Claude changed this file, or ran a
+//                 command in these folders; the result's `touches` are the teammates that concerns (src/speak-up.js)
 //               { req, op: 'turn' }: a turn starts in this chat; what Claude sends in it shares one trace (src/trace.js)
 //
 // Each chat is named by its Claude Code process: notes it takes stay held through a reload of the add-on (a new
@@ -51,12 +53,16 @@ import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
 import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
+import { SPEAK_UP_NOTICE } from '../plugin/hooks/speak-up.js';
+import { AT_ONCE, Lookout, markToldSpeakUp, toldSpeakUp } from './speak-up.js';
 import { TRACE_NOTICE, Tracer, keepTurn, markTold, traceState } from './trace.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line', 'task_records'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line', 'task_records', 'heads_up'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
+/** And the one that tells them their Claude speaks up first, before it can. */
+const SPEAK_UP_CARD = 't_speak-up';
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -82,7 +88,7 @@ export function answerCard(rec, m) {
  */
 export function receiptFor(n, how) {
   if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
-  if (n.board_line === 'trace') return null; // said by this laptop, not by the board: it knows no such message
+  if (n.board_line === 'trace' || n.board_line === 'speak-up') return null; // said by this laptop, not by the board: it knows no such message
   if (n.board_line === 'task-ended') return null; // this laptop's own card about a task, not a message
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
@@ -139,6 +145,7 @@ export class LineHub {
     this.tracer = answerer.tracer ?? new Tracer({ home, backend });
     this.tracer.recover();
     this.tellTraces();
+    if (backend.speakUpLook) this.lookout = new Lookout({ home, look: since => backend.speakUpLook(since), people: () => backend.people(), me: backend.meId });
     // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
     answerer.onResult = (out, m) => {
@@ -176,6 +183,7 @@ export class LineHub {
           void answerer.pump();
           void this.tracer.flush();
           void this.flushReceipts();
+          void this.tellSpeakUp();
         },
         onReceipt: r => void this.onReceipt(r),
         onCodeRed: state => this.setCodeRed(state),
@@ -225,6 +233,19 @@ export class LineHub {
     } catch {}
   }
 
+  /** Their Claude can't speak up first until they were told it does: a card says so, once, on a board that has it, unless
+   * they have it off. Counts once a chat says it drew it (`shown`). */
+  async tellSpeakUp() {
+    try {
+      if (!this.lookout || toldSpeakUp(this.home)) return;
+      await this.lookout.refresh();
+      if (!this.lookout.ready || this.closed || toldSpeakUp(this.home)) return;
+      fs.rmSync(this.inbox.file(SPEAK_UP_CARD, 'done'), { force: true });
+      this.inbox.add({ id: SPEAK_UP_CARD, from: '', from_name: 'Board', kind: 'speak-up', board_line: 'speak-up', text: SPEAK_UP_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
+      this.showAll();
+    } catch {}
+  }
+
   /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */
   tellSeen(n, how) {
     const r = receiptFor(n, how);
@@ -264,7 +285,7 @@ export class LineHub {
     const chat = this.backend.sentFrom?.(r.id);
     if (!chat) return;
     if (!this.names[r.to]) await this.loadNames();
-    const ev = { type: 'receipt', id: r.id, to: r.to, to_name: this.names[r.to] ?? 'They', kind: r.kind, how: r.how, at: r.at };
+    const ev = { type: 'receipt', id: r.id, to: r.to, to_name: this.names[r.to] ?? 'They', kind: r.kind, how: r.how, at: r.at, ...(r.heads_up ? { heads_up: true } : {}) };
     for (const c of this.chats) if (c.pid === chat) c.emit(ev);
   }
 
@@ -312,6 +333,8 @@ export class LineHub {
       ...(m.board_line ? { board_line: m.board_line } : {}),
       // A task on a board that keeps task records: the card can say what a reply does to it.
       ...(m.kind === 'task' && m.tasks === true ? { task_records: true } : {}),
+      // Their agent sent it by itself (speaking up first): the card says so.
+      ...(m.heads_up === true ? { heads_up: true } : {}),
     };
   }
 
@@ -492,7 +515,20 @@ export class LineHub {
       },
       // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
       'grant-text': () => (grantText(this.home, chatProcess(c.pid)), { ok: true }),
-      shown: x => (x.id === TOLD_CARD && markTold(this.home), { ok: true }),
+      shown: x => {
+        if (x.id === TOLD_CARD) markTold(this.home);
+        if (x.id === SPEAK_UP_CARD) markToldSpeakUp(this.home);
+        return { ok: true };
+      },
+      // Claude in this chat changed a file, or ran a command that may have: the teammates that touches, each named once
+      // per chat for each thing.
+      touching: async x => {
+        const all = !this.lookout ? [] : x.path ? await this.lookout.touches(x.path) : await this.lookout.touchesSince(Array.isArray(x.dirs) ? x.dirs : [], x.since);
+        c.named ??= new Set();
+        const touches = all.filter(t => !c.named.has(`${t.id} ${t.match}`)).slice(0, AT_ONCE);
+        for (const t of touches) c.named.add(`${t.id} ${t.match}`);
+        return { ok: true, touches };
+      },
       turn: () => (keepTurn(this.home, (c.claude ??= chatProcess(c.pid))), { ok: true }),
       reply: async x => {
         const text = String(x.text ?? '').trim();

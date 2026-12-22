@@ -13,6 +13,7 @@ import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
+import { SPEAK_UP_HELP, runSpeakUp } from './speak-up-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
@@ -172,6 +173,8 @@ The team:
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
 
 ${TASKS_HELP}
+
+${SPEAK_UP_HELP}
 
 Answering for you (your locks live only on this laptop):
   telepathy locks                                        your locks in plain words
@@ -398,6 +401,9 @@ async function main() {
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
+      case 'heads-up':
+      case 'speak-up':
+        return await runSpeakUp(cmd, { c, pos, out, fail, nameOf });
       case 'send':
       case 'ask': {
         const [who, ...words] = pos;

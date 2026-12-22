@@ -866,7 +866,8 @@ function bubble(o, m, prev, mineRow, near) {
   const long = m.text.length > FOLD_CHARS || m.text.split('\n').length > FOLD_LINES;
   const open = o.expanded.has(m.id);
   const parts = [];
-  if (KIND[m.kind]) parts.push(h('span.kind', { text: KIND[m.kind] }));
+  if (m.heads_up) parts.push(h('span.kind', { text: m.from === S.me.id ? 'Heads-up, sent by your agent' : `Heads-up, sent by ${firstName(m.from)}’s agent` }));
+  else if (KIND[m.kind]) parts.push(h('span.kind', { text: KIND[m.kind] }));
   // The message a reply answers is quoted only when it isn't the one just above.
   if (m.reply_to && near.before?.id !== m.reply_to) parts.push(quote(o, m.reply_to));
   parts.push(h('div' + (long && !open ? '.text.folded' : '.text'), { text: m.text }));

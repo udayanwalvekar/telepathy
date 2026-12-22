@@ -10,6 +10,7 @@ import type { MutationCtx } from './_generated/server';
 import { MAX_TEXT, SKEW_MS, callerByPass, getSetting, inboxCount, log, messageText, person, refuse, requireLaptop, signedTrace, threadKey, traceOf, verifyEd } from './lib';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
+import { takeHeadsUp } from './speakUp';
 import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
@@ -26,6 +27,7 @@ const view = (m: {
   sig: string;
   system?: 'joined';
   trace?: string;
+  headsUp?: true;
 }) => ({
   id: m.mid,
   from: m.from,
@@ -38,6 +40,7 @@ const view = (m: {
   sig: m.sig,
   trace: m.trace ?? null,
   ...(m.system ? { system: m.system } : {}),
+  ...(m.headsUp ? { heads_up: true } : {}),
 });
 
 export const send = mutation({
@@ -58,6 +61,8 @@ export const send = mutation({
     ends: v.optional(v.union(v.literal('done'), v.literal('blocked'), v.literal('failed'))),
     // The chat of this laptop's that it checked is gone: the task is taken over if that chat still has it (tasks.ts).
     takeOver: v.optional(v.string()),
+    // A heads-up this person's agent gives by itself: it has limits of its own (speakUp.ts).
+    headsUp: v.optional(v.literal(true)),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -91,6 +96,7 @@ export const send = mutation({
       await log(ctx, me.pid, 'message.refused', { to: to.pid, kind: a.kind, why });
       throw refuse('rules', why);
     }
+    if (a.headsUp) await takeHeadsUp(ctx, me, to, a);
     const limit = rules.limits?.messages_per_hour;
     if (limit) {
       // One small counter row per sender and hour (not a read of the hour's messages): the free plan's reads stay lean.
@@ -132,6 +138,7 @@ export const send = mutation({
       sig: a.sig,
       trace: mine === trace ? a.trace : trace,
       ...(a.kind === 'task' ? newTask(Date.now()) : {}),
+      ...(a.headsUp ? { headsUp: true as const } : {}),
     };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await toTrace(ctx, trace, row);
@@ -307,7 +314,7 @@ export const receipts = query({
       status: 'ok' as const,
       receipts: rows
         .filter(m => !m.system && m.to !== m.from && m.seenHow && m.seenAt)
-        .map(m => ({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow!, at: m.seenAt! })),
+        .map(m => ({ id: m.mid, to: m.to, kind: m.kind, how: m.seenHow!, at: m.seenAt!, ...(m.headsUp ? { heads_up: true } : {}) })),
       // The newest time among them, so the laptop asks from there even when all 50 were left out.
       last: rows.length ? rows[rows.length - 1].seenAt! : a.since,
       more: rows.length === 50,

@@ -231,6 +231,8 @@ const messageView = (m: Message) => ({
   ...(m.kind === 'task' ? { task: taskView(m) } : {}),
   // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
   ...(m.system ? { system: m.system } : {}),
+  // Their agent sent it by itself: nobody asked for it.
+  ...(m.headsUp ? { heads_up: true } : {}),
 });
 
 /** My conversations (or, for the owner, everyone's), newest first, within a window of lastAt. */

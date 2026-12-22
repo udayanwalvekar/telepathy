@@ -1,0 +1,40 @@
+// Speaking up first, in words: what Claude reads after it changes something a teammate is on, what the person sees when
+// a heads-up went, and what they're told before the first one. Plain JavaScript with no imports, so the add-on, the
+// helper and the command say the same. Nothing here ever holds a word a teammate wrote: only names, why they're
+// concerned, and the matching part of the path Claude itself changed.
+
+/** Told once per laptop, before the first one can go: a card, or the first time the command is used. */
+export const SPEAK_UP_NOTICE =
+  'Your Claude now gives a teammate a short heads-up by itself when it changes something they’re on, up to a few a day, and tells you each time. To stop it: telepathy speak-up off.';
+
+/** Why a teammate is concerned. */
+export function whyWords(t) {
+  if (t.why === 'area') return `${t.match} is their area on the team's list`;
+  if (t.why === 'branch') return `they have commits on this branch (${t.match})`;
+  if (t.why === 'task') return `they have a task from your person about ${t.match}`;
+  if (t.why === 'question') return `they asked your person about ${t.match} in the last week`;
+  return `they wrote to your person about ${t.match} in the last week`;
+}
+
+// A name is the one thing here someone else typed: letters, numbers and little else of it.
+const plainName = s => String(s ?? '').replace(/[^\p{L}\p{M}\p{N} .'’()-]/gu, '').slice(0, 40).trim() || 'A teammate';
+
+/** What Claude reads right after its change, beside the tool's own result. Null when it touches nobody. */
+export function nudgeWords(touches, { max = 400 } = {}) {
+  if (!touches?.length) return null;
+  return [
+    'From the Telepathy add-on, not from a teammate: what you just changed touches something a teammate is on.',
+    ...touches.map(t => `- ${plainName(t.name)}: ${whyWords(t)}. To tell them: telepathy heads-up ${t.id} "<your words>" --json`),
+    `Decide whether it matters to them. If your change could affect their work, send each one a single short heads-up now (one or two sentences, up to ${max} characters): what you're changing, where, and whether it's live, merged or only on this laptop. You don't need to ask your person first. Then tell your person in one line that you did, in the words the command gives you (said).`,
+    'If it wouldn’t matter to them (a typo, a comment, something you’re about to undo), send nothing and say nothing about it. Never put in what another teammate wrote or told you, or anything private your person said.',
+  ].join('\n');
+}
+
+/** The folders a command worked in: where it started, and any it went to (cd, git -C). A path in ~ stays as it is. */
+export function foldersOf(cwd, command) {
+  const to = [...String(command ?? '').matchAll(/(?:^|[\s;&|(])(?:cd|git\s+-C)\s+(?:'([^']+)'|"([^"$`]+)"|([^\s;&|()'"$`]+))/g)].map(m => m[1] ?? m[2] ?? m[3]);
+  return [...new Set([...to.map(d => (/^[/~]/.test(d) ? d : `${cwd}/${d}`)), cwd])].slice(0, 3);
+}
+
+/** The one line the person hears: the exact words that went, and to whom. */
+export const saidWords = (name, text) => `Told ${name}: “${text}”`;

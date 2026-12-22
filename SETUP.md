@@ -85,7 +85,7 @@ Each run prints one JSON line. Act on its `status`:
 
 Every run can be repeated safely; it never redoes what's done, and it keeps what the person changed since (their
 locks, their answer mode). After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `invite`, `board`. In Codex there are no cards above the
+else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `heads-up`, `invite`, `board`. In Codex there are no cards above the
 prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 
@@ -102,6 +102,9 @@ their board.
 - Traces of the work Telepathy does for you (each step, how long it took and how it ended, never any words): on your
   team's board, for as long as messages are kept. They wait in `~/.telepathy/traces` until the board has them. Nothing
   is kept before you've been told, and `telepathy trace off` stops it on that laptop.
+- Heads-ups your agent gives by itself: on the board like any note, with who you muted and who looks after which folder.
+  Which files you work on is matched on your laptop and never sent, unless your agent names one in a heads-up.
+  `~/.telepathy/speak-up.json` only remembers that you were told. `telepathy speak-up off` stops them on all your laptops.
 - What your agent may read to answer teammates (your locks): `~/.telepathy/locks.json` (mode 600), changed only by you.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.

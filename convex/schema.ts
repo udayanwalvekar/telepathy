@@ -149,6 +149,8 @@ export default defineSchema({
     taskHow: v.optional(v.union(v.literal('reply'), v.literal('claude'), v.literal('command'))),
     taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'))), // an end nobody wrote
     taskResult: v.optional(v.string()), // the message that ended it
+    // A heads-up its sender's agent gave by itself: nobody asked for it, and its card says so (speakUp.ts).
+    headsUp: v.optional(v.literal(true)),
   })
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
@@ -197,6 +199,12 @@ export default defineSchema({
     // What one person's laptops did in one conversation, so nobody's records can crowd out another's. `work` is in it
     // because a card's record is read for its own person and the owner only.
     .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part']),
+
+  // Speaking up first (speakUp.ts). One row per person who changed something: switched off, whose heads-ups they muted
+  // (people's ids, or "*"), and the folders and files they look after. No row: on, nobody muted, no areas.
+  speakUp: defineTable({ pid: v.string(), off: v.optional(v.boolean()), mutes: v.array(v.string()), areas: v.array(v.string()) }).index('by_pid', ['pid']),
+  // Each heads-up of the last day, to count them. Never its words.
+  headsUps: defineTable({ from: v.string(), to: v.string(), mid: v.string(), at: v.number() }).index('by_from', ['from', 'at']).index('by_at', ['at']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),

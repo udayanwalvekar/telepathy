@@ -29,7 +29,7 @@ function writePrivate(f, data) {
 }
 
 export class TelepathyError extends Error {
-  constructor(code, message, { retryAfter, why, holder, state } = {}) {
+  constructor(code, message, { retryAfter, why, holder, state, next_at } = {}) {
     super(message);
     this.code = code;
     if (retryAfter) this.retryAfter = retryAfter;
@@ -37,12 +37,14 @@ export class TelepathyError extends Error {
     if (why) this.why = why;
     if (holder) this.holder = holder;
     if (state) this.state = state;
+    // No heads-up left today: when the next can go (convex/speakUp.ts).
+    if (next_at) this.next_at = next_at;
   }
 }
 /** Convex's errors carry {code, message} from the team's functions (and how long to wait, for "slow down"). */
 const wrap = e => {
   const d = e?.data;
-  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter, why: d.why, holder: d.holder, state: d.state });
+  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter, why: d.why, holder: d.holder, state: d.state, next_at: d.next_at });
   return new TelepathyError('error', e?.message ?? String(e));
 };
 
@@ -603,14 +605,15 @@ export class Client {
    * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
    * blocked or failed); a board without tasks keeps neither, and the words still go. `trace`: the trace it belongs to
    * (32 hex; a reply passes its parent's); without one it starts its own. The message's id is made from the trace, so
-   * its proof covers it (crypto.js traceMid).
+   * its proof covers it (crypto.js traceMid). `headsUp`: this person's agent sends it by itself, within its limits
+   * (src/speak-up.js giveHeadsUp).
    */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null } = {}) {
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null, headsUp = false } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const traceparent = newTraceparent(trace);
     const m = { id: traceMid(traceparent), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
+    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig, ...(headsUp ? { headsUp: true } : {}) };
     const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: String(takeOver) } : {}) } : {};
     let out;
     try {
