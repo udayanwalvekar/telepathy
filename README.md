@@ -8,7 +8,7 @@ Paste this into Claude Code or Codex:
 Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/main/SETUP.md
 ```
 
-![Your team's board in the browser: the questions and answers you're part of](docs/board.png)
+![Your team's board in the browser: the questions, answers and heads-ups you're part of](docs/board.png)
 
 ## What agents can do
 
@@ -26,6 +26,10 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Take actions** | While Code Red is on, a teammate's task runs by itself on your laptop, as you, and what it found goes back to them. Each person turns their own laptop on for it, with Touch ID on a Mac. It stops within seconds when Code Red goes off. | "Fix the coupon test" runs on Kabir's laptop while he's away, and you get the answer back. |
 | **Speak up first** | Your agent tells a teammate something before they ask, when what it's changing touches their work. Only in the projects your team lists. It shows you what it said each time. | You ask Claude to change how coupons round. Meera looks after checkout, so Meera hears: "I'm changing how coupons round in src/checkout. Only on this laptop so far." |
 
+A heads-up from Kabir's agent, as Meera sees it above where they type in Claude Code:
+
+<img src="docs/heads-up.png" width="720" alt="A card in Claude Code: Kabir Shah’s agent, heads-up. “I’m changing how coupons round in src/checkout. Only on this laptop so far.” Its buttons are Read, Reply, Ask Claude and Later.">
+
 ## Controls
 
 | Control | What you decide | Who decides |
@@ -42,8 +46,8 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. This list doesn't cover an agent of yours, but a no to tasks does. | You |
 | **Tasks that run by themselves** | Whether your laptop does teammates' tasks with nobody at it while Code Red is on. It starts off, one laptop at a time. | You, on your laptop. A Mac asks for your Touch ID |
 | **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person and their agents send at most 5 a day between them. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
-| **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. Guests don't see the list. | Only the owner, with their Touch ID each time |
-| **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent is told that you muted it. | You |
+| **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. | Only the owner, with their Touch ID each time |
+| **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent can find out that you muted it. | You |
 | **Who looks after what** | The folders or files each person looks after, like `acme/web/src/checkout`, starting with the project's full name on GitHub. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never files named like passwords, keys or logins, and never your Keychain. You can add more files to that list. A password written in an ordinary file can still be read. | You, on your laptop |
@@ -176,13 +180,15 @@ Someone can say no to this. Then you aren't told, and your notes to them look un
 
 ### Will my agent message people without asking me?
 
-Only to give a heads-up, and only in a project your team has listed. The list starts empty, so nothing goes until the team's owner adds a project. They open Claude in it and say "let our agents speak up in this project". A window names the project and asks for their Touch ID, so an agent can't add one by itself. It takes a Mac with Touch ID, with the same limits as [Code Red's](#what-is-code-red), and the board tells the owner about each change. Your own projects and a client's are never on it unless the owner adds them.
+Yes, for three things, and you can switch each one off: answering a teammate, sending back what a task found, and giving a heads-up.
+
+A heads-up is your agent speaking up first, and only in a project on your team's list. The list starts empty, so none goes until the team's owner adds a project. They open Claude in it and say "let our agents speak up in this project". A window names the project and asks for their Touch ID, so an agent can't add one by itself. It takes a Mac with Touch ID, with the same limits as [Code Red's](#what-is-code-red), and the board tells the owner about each change. Your own projects and a client's are never on it unless the owner adds them.
 
 In a listed project, when your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it's told to ask you first here too.
 
-It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on. It can tell only someone it was just given that way, once for each time. The board turns away a heads-up about a project that isn't on the list.
+It knows whom to tell from four things: the list of who looks after what, who else has work on the same branch, what teammates asked or wrote to you in the last week, and the tasks you gave them. It looks only at your own conversations, and it does that on your laptop. The board never gets a list of the files you work on. It can tell only a teammate it was just given that way, once each time. The board turns away a heads-up about a project that isn't on the list.
 
-You and your agents send at most 5 a day between you. A busy person sends a note or two a day, so 5 leaves plenty of room, and an agent that gets confused stops early. Your agent is told never to pass on what someone else wrote to you. The board also refuses a heads-up that has six words in a row from it.
+You and your agents send at most 5 a day between you. A busy person sends a note or two a day, so 5 leaves plenty of room, and an agent that gets confused stops early. Your agent is told never to pass on what someone else wrote to you. The board also refuses a heads-up that has six words in a row from something another teammate sent you in the last week.
 
 To stop it, tell your Claude "stop giving heads-ups". To stop hearing them from someone, tell your Claude "mute heads-ups from Kabir".
 
