@@ -216,3 +216,25 @@ export const oldSeen = internalMutation({
     }
   },
 });
+
+/** Tests age a task (when it last changed) to prove the sweep ends it: expired when nobody took it, unknown when taken. */
+export const ageTask = internalMutation({
+  args: { mid: v.string(), ms: v.number() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.mid)).unique();
+    if (m?.taskAt) await ctx.db.patch('messages', m._id, { taskAt: m.taskAt - a.ms });
+  },
+});
+
+/** Tests make a task look like one sent before tasks had records, to prove the sweep gives it one. */
+export const untask = internalMutation({
+  args: { mid: v.string() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', a.mid)).unique();
+    if (m) await ctx.db.patch('messages', m._id, { taskState: undefined, taskAt: undefined, taskHow: undefined, taskBy: undefined, taskChat: undefined });
+    const s = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', 'tasks_recorded')).unique();
+    if (s) await ctx.db.delete('settings', s._id);
+  },
+});

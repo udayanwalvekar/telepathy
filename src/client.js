@@ -29,16 +29,20 @@ function writePrivate(f, data) {
 }
 
 export class TelepathyError extends Error {
-  constructor(code, message, { retryAfter } = {}) {
+  constructor(code, message, { retryAfter, why, holder, state } = {}) {
     super(message);
     this.code = code;
     if (retryAfter) this.retryAfter = retryAfter;
+    // A task's refusal (convex/tasks.ts): why, which chat of this laptop's has it, and the state it's in.
+    if (why) this.why = why;
+    if (holder) this.holder = holder;
+    if (state) this.state = state;
   }
 }
 /** Convex's errors carry {code, message} from the team's functions (and how long to wait, for "slow down"). */
 const wrap = e => {
   const d = e?.data;
-  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter });
+  if (d && typeof d === 'object' && d.code) return new TelepathyError(d.code, d.message, { retryAfter: d.retryAfter, why: d.why, holder: d.holder, state: d.state });
   return new TelepathyError('error', e?.message ?? String(e));
 };
 
@@ -122,6 +126,9 @@ export function siteFor(url) {
 /** A one-use invite code, made here: only its hash goes to the team. 128 random bits: the invite is the key. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
 /** Whether the team's board turned a call away only because it's older than this laptop and doesn't know `field`. */
+/** A production board keeps its errors to itself: a laptop hears only "Server Error", also when what it asked for is
+ * something an older board doesn't know. */
+export const hiddenError = e => /\bServer Error\s*(?:Called by client\s*)?$/.test(String(e?.message ?? ''));
 export const olderBoard = (e, field) => new RegExp('extra field `?' + field + '\\b', 'i').test(String(e?.message ?? ''));
 /** How long an invite works (convex/lib.ts INVITE_MS), and how long after it its vouch still counts (VOUCH_GRACE_MS). */
 export const INVITE_MS = 24 * 3600_000;
@@ -243,9 +250,70 @@ function pruneSent(dir, now = Date.now()) {
     } catch {}
 }
 
-/** Where this laptop's receipts reached (~/.telepathy/receipts.json: the board's time of the last one taken). A laptop
- * with none yet starts a day back. */
+/** Where this laptop's live reads of its own records reached (~/.telepathy/receipts.json, tasks.json: the board's time
+ * of the last one taken). A laptop with none yet starts a day back. */
 const RECEIPT_START_MS = 24 * 3600_000;
+
+/**
+ * A live read of the person's own records changed after a time (`fn` answers { status, [list]: [...], last, more }),
+ * each handed to onItem once (by keyOf), from where this laptop left off (cursor file `name`). Once it has handed on
+ * twenty, or the board says there are more, it opens again from the newest, so the read stays small. open() with the
+ * client's current pass; close() ends it.
+ */
+const FOLLOW_OVERLAP_MS = 15_000;
+function follower(c, fn, name, list, keyOf, onItem, stopped) {
+  let since = c.cursor(name);
+  const done = new Set();
+  let off = null;
+  const close = () => {
+    const o = off;
+    off = null;
+    o?.();
+  };
+  // overlap: read a few seconds back from `since`, so a change written with an earlier time than one already read (a
+  // sweep that finished late) still comes; anything handed on before is dropped by its key. Without it when a full page
+  // of the overlap made no headway, so the read always moves on.
+  const open = (overlap = true) => {
+    close();
+    if (stopped()) return;
+    let taken = 0;
+    let closed = false;
+    const sub = c.convex.onUpdate(
+      fn,
+      { pass: c.pass, since: overlap ? Math.max(0, since - FOLLOW_OVERLAP_MS) : since },
+      res => {
+        if (stopped() || closed || res?.status !== 'ok') return;
+        let last = since;
+        for (const r of res[list] ?? []) {
+          if (done.has(keyOf(r))) continue;
+          done.add(keyOf(r));
+          taken++;
+          try {
+            onItem(r);
+          } catch {}
+          last = Math.max(last, r.at);
+        }
+        // With more to come, the board's own `last` is where it's safe to go on from (it re-reads its boundary);
+        // otherwise the newest taken here.
+        const next = res.more ? Math.max(since, res.last ?? since) : Math.max(last, res.last ?? last);
+        if (next > since) c.keepCursor(name, next);
+        if (res.more && next <= since) return open(false);
+        if (res.more || taken >= 20) {
+          since = next;
+          open();
+        }
+      },
+      () => {},
+    );
+    off = () => {
+      if (!closed) {
+        closed = true;
+        sub();
+      }
+    };
+  };
+  return { open, close };
+}
 
 export class Client {
   constructor(dir = homeDir()) {
@@ -530,20 +598,26 @@ export class Client {
     );
   }
 
-  /** Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null } = {}) {
+  /**
+   * Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. A reply to
+   * a task this person got also says which chat it's from (`session`) and may say how the task ended (`ends`: done,
+   * blocked or failed); a board without tasks keeps neither, and the words still go.
+   */
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const out = await this.call('mutation', api.messages.send, {
-      mid: m.id,
-      to: m.to,
-      kind,
-      text,
-      ...(replyTo ? { replyTo } : {}),
-      sentAt: m.sent_at,
-      sig,
-    });
+    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig };
+    const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: String(takeOver) } : {}) } : {};
+    let out;
+    try {
+      out = await this.call('mutation', api.messages.send, { ...args, ...task });
+    } catch (e) {
+      // A board without tasks turns the task fields away: by name on a dev board, as a bare "Server Error" on a
+      // production one. The words still go.
+      if (!Object.keys(task).length || (!hiddenError(e) && !Object.keys(task).some(f => olderBoard(e, f)))) throw e;
+      out = { ...(await this.call('mutation', api.messages.send, args)), task_recorded: false };
+    }
     if (chat) keepSent(this.dir, m.id, chat);
     return out;
   }
@@ -554,13 +628,14 @@ export class Client {
     return this.call('mutation', api.messages.seen, { id, how });
   }
 
-  receiptCursor() {
-    const r = readJson(file(this.dir, 'receipts.json'), null);
+  /** Where a live read of this laptop's (receipts, tasks) reached: the board's time of the last one taken here. */
+  cursor(name) {
+    const r = readJson(file(this.dir, `${name}.json`), null);
     return r?.did === this.identity?.did && Number.isFinite(r?.since) ? r.since : Date.now() - RECEIPT_START_MS;
   }
-  keepReceiptCursor(since) {
+  keepCursor(name, since) {
     try {
-      writePrivate(file(this.dir, 'receipts.json'), { did: this.identity.did, since });
+      writePrivate(file(this.dir, `${name}.json`), { did: this.identity.did, since });
     } catch {}
   }
 
@@ -639,53 +714,16 @@ export class Client {
    * wouldn't help. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
    * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, also, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, onTask, also, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
-    // Receipts for what this person sent (onReceipt({ id, to, kind, how, at })): a live read of their messages first dealt
-    // with after the last one taken here. A board older than 0.1.3 has no receipts: nothing comes, nothing breaks.
-    let unreceipt = null;
-    let since = onReceipt ? this.receiptCursor() : 0;
-    let taken = 0;
-    const done = new Set();
-    const openReceipts = () => {
-      unreceipt?.();
-      unreceipt = null;
-      if (!onReceipt || stopped) return;
-      taken = 0;
-      const off = this.convex.onUpdate(
-        api.messages.receipts,
-        { pass: this.pass, since },
-        res => {
-          if (stopped || res?.status !== 'ok') return;
-          let last = since;
-          for (const r of res.receipts) {
-            if (r.at <= since || done.has(r.id)) continue;
-            done.add(r.id);
-            taken++;
-            try {
-              onReceipt(r);
-            } catch {}
-            last = Math.max(last, r.at);
-          }
-          last = Math.max(last, res.last ?? last);
-          if (last > since) this.keepReceiptCursor(last);
-          // The live read holds what came since it opened: once that's grown, it opens again from the newest.
-          if (res.more || taken >= 20) {
-            since = last;
-            openReceipts();
-          }
-        },
-        () => {},
-      );
-      let closed = false;
-      unreceipt = () => {
-        if (!closed) {
-          closed = true;
-          off();
-        }
-      };
-    };
+    // Live reads that follow this person's own records from where this laptop left off: receipts for what they sent
+    // (onReceipt({ id, to, kind, how, at })), and changes to their tasks (onTask({ id, from, to, here, state, at, how, why,
+    // result }). A board without these has neither: nothing comes, nothing breaks.
+    const follows = [
+      onReceipt && follower(this, api.messages.receipts, 'receipts', 'receipts', r => r.id, onReceipt, () => stopped),
+      onTask && follower(this, api.tasks.updates, 'tasks', 'tasks', t => `${t.id}:${t.state}:${t.at}`, onTask, () => stopped),
+    ].filter(Boolean);
     let wait = minWait;
     let timer = null;
     let signedInAt = 0;
@@ -776,12 +814,11 @@ export class Client {
         if (!closed) {
           closed = true;
           sub();
-          unreceipt?.();
-          unreceipt = null;
+          for (const f of follows) f.close();
           closeAlso?.();
         }
       };
-      openReceipts();
+      for (const f of follows) f.open();
     };
     this.seen.prune();
     pruneSent(this.dir);

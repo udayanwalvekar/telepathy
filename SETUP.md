@@ -85,7 +85,7 @@ Each run prints one JSON line. Act on its `status`:
 
 Every run can be repeated safely; it never redoes what's done, and it keeps what the person changed since (their
 locks, their answer mode). After setup, use the Telepathy skill (installed for Claude Code and Codex) for everything
-else: `telepathy send`, `ask`, `reply`, `inbox`, `invite`, `board`. In Codex there are no cards above the
+else: `telepathy send`, `ask`, `reply`, `inbox`, `tasks`, `invite`, `board`. In Codex there are no cards above the
 prompt, and teammates' words never come into the chat: `inbox` says who sent what, and the person reads the words on
 their board.
 

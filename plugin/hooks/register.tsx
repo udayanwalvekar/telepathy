@@ -31,6 +31,7 @@ import {
   lockTurnStart,
   lockWords,
   laterLine,
+  oneLine,
   readsWords,
   receiptWords,
   helloFor,
@@ -142,6 +143,9 @@ async function handle($: $, raw: string) {
   } else if (ev.type === 'receipt') {
     // Someone dealt with a note this chat sent: "Kabir read your note". Never which of their chats.
     $.ui.toast(receiptWords(ev))
+  } else if (ev.type === 'task' && typeof ev.text === 'string') {
+    // A task this chat sent changed: "Your task to Kabir: done". Its words are the helper's fixed ones.
+    $.ui.toast(clean(ev.text).text.split('\n')[0])
   } else if (ev.type === 'line') {
     await update($, line, () => ({ state: ev.state, me: ev.me }))
   } else if (ev.type === 'result') {
@@ -252,20 +256,29 @@ function readNote($: $, n: CardNote) {
 async function askClaude($: $, n: CardNote) {
   if (inFlight.has(n.id) || !n.verified) return
   inFlight.add(n.id)
+  const what = n.kind === 'task' ? 'task' : 'note'
   try {
     const text = frameNote(n) // refuses a note whose proof didn't check out
+    // A task: the board's one taker decides first (this chat, or another chat or laptop of the person's, which the
+    // refusal names). Nothing reaches Claude when it says no.
     if (!(await take($, n, 'ask'))) return
-    const busy = (await $.session.info()).state?.status === 'busy'
-    // The lock goes on before the note goes in.
-    await update($, lock, s => lockAsk(s, n.id, { busy }))
+    // From here on, a note that doesn't reach Claude stays on its card (held by this chat), and a task this chat took
+    // on the board goes back, for another chat or laptop: whether the submit was refused, failed, or never happened.
+    const notIn = async () => {
+      await update($, lock, s => lockFailed(s, n.id)).catch(() => {})
+      if (n.kind === 'task') await helper($, { op: 'untake', id: n.id })
+      $.ui.toast(`${cleanName(n.from_name)}'s ${what} didn't reach Claude; it's still on its card.`)
+    }
+    try {
+      const busy = (await $.session.info()).state?.status === 'busy'
+      // The lock goes on before the note goes in.
+      await update($, lock, s => lockAsk(s, n.id, { busy }))
+    } catch {
+      return void (await notIn())
+    }
     await markLocked($).catch(() => {})
     // Nothing between the lock and the submit may throw, or the lock would wait for a note that never comes.
-    // No consent: this turn is the note's, never the person's. The card goes only once Claude has taken the note; if
-    // it didn't, the card stays (held by this chat) and nothing reached Claude.
-    const notIn = async () => {
-      await update($, lock, s => lockFailed(s, n.id))
-      $.ui.toast(`${cleanName(n.from_name)}'s note didn't reach Claude; it's still on its card.`)
-    }
+    // No consent: this turn is the note's, never the person's. The card goes only once Claude has taken the note.
     $.prompt.submit({ text }).then(async r => {
       // Resolved with a drop (a hook refused it, a Stop stands): it never got in.
       if (!handedOver(r)) return notIn()
@@ -273,7 +286,7 @@ async function askClaude($: $, n: CardNote) {
       await helper($, { op: 'done', id: n.id, how: 'ask' })
       await closeIfOpen($, n.id).catch(() => {})
       $.ui.toast(
-        `${cleanName(n.from_name)}'s note went to Claude as a quote. Tools stay off until you type your next message.`,
+        `${cleanName(n.from_name)}'s ${what} went to Claude as a quote. Tools stay off until you type your next message.`,
       )
     }, notIn)
   } finally {
@@ -601,14 +614,16 @@ export const register: Register = on => {
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
       if (n.board_line) {
-        // The board's own line ("Riya Sen joined from Riya's MacBook Air"): no one's message, nothing to reply to.
+        // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
+        // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing
+        // to reply to. Its whole sentence, cut only by the window.
         return (
           <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
             <Box flexDirection="row" flexShrink={1} flexGrow={1}>
               <Text color="claude">{'▌ ● '}</Text>
               <Text dimColor>{'Board · '}</Text>
               <Box flexShrink={1}>
-                <Text wrap="truncate-end">{cleanName(n.text)}</Text>
+                <Text wrap="truncate-end">{oneLine(n.text, room + 40)}</Text>
               </Box>
               <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
             </Box>
@@ -665,7 +680,8 @@ export const register: Register = on => {
             <Box flexGrow={1} flexShrink={1}>
               <Input
                 key={`reply-box-${n.id}`}
-                label={`Reply to ${name}`}
+                // A reply to a task is its result: sending it ends the task (convex/tasks.ts), so the box says so first.
+                label={n.kind === 'task' && n.task_records ? `Reply to ${name} (ends the task)` : `Reply to ${name}`}
                 placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
                 submitLabel="send"
                 autoFocus
@@ -782,6 +798,11 @@ export const register: Register = on => {
             <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
           )}
           {n.answer_error && <Text color="warning">{`Your answerer didn’t answer it: ${n.answer_error}`}</Text>}
+          {n.kind === 'task' && n.verified && n.task_records && (
+            <Text dimColor wrap="wrap">
+              {`A task: ${cleanName(n.from_name)} asks for something to be done. Nothing runs by itself. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it.`}
+            </Text>
+          )}
         </Box>
         <Box flexDirection="column">
           {text.split('\n').map(l => (

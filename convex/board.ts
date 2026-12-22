@@ -15,6 +15,7 @@ import type { Doc } from './_generated/dataModel';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from './_generated/server';
 import { slowDown } from './limits';
+import { taskView } from './tasks';
 import {
   LINK_MS,
   SKEW_MS,
@@ -225,6 +226,8 @@ const messageView = (m: Message) => ({
   // When its person first dealt with it in Claude, and how (read, replied, claude): the board's one meaning of seen.
   seen_at: m.seenAt ?? null,
   seen_how: m.seenHow ?? null,
+  // A task's record (tasks.ts): its state in the board's own words, never the laptop or chat that has it.
+  ...(m.kind === 'task' ? { task: taskView(m) } : {}),
   // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
   ...(m.system ? { system: m.system } : {}),
 });

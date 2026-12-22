@@ -22,6 +22,7 @@ import type * as messages from "../messages.js";
 import type * as rules from "../rules.js";
 import type * as secrets from "../secrets.js";
 import type * as setup from "../setup.js";
+import type * as tasks from "../tasks.js";
 import type * as team from "../team.js";
 import type * as version from "../version.js";
 
@@ -46,6 +47,7 @@ declare const fullApi: ApiFromModules<{
   rules: typeof rules;
   secrets: typeof secrets;
   setup: typeof setup;
+  tasks: typeof tasks;
   team: typeof team;
   version: typeof version;
 }>;

@@ -1,6 +1,7 @@
 import type { CardNote, Lock } from '../types'
 
 export function clean(input: unknown): { text: string; removed: number }
+export function oneLine(text: unknown, max?: number): string
 export function cleanName(name: unknown): string
 export function noteMarker(id: string): string
 export function frameNote(note: Pick<CardNote, 'id' | 'from_name' | 'kind' | 'text' | 'reply_to' | 'sent_at' | 'verified' | 'new_device'>): string

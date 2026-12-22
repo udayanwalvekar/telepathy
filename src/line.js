@@ -21,6 +21,12 @@
 //               { type: 'receipt', id, to, to_name, kind, how, at }: someone first dealt with a message this chat sent
 //                 (how: read, replied, claude); only the chat that sent it is told
 //               view also carries put_off: [{ from_name, until }], notes put off with Later and when each is back
+//               { type: 'task', id, state, text }: a task this chat sent changed ("Your task to Kabir: done")
+//
+// Tasks: Ask Claude on a task first takes it on the board, its one taker across every laptop of the
+// person's ('untake' gives it back if Claude couldn't take it); a reply to it ends it. When the board says a task was
+// taken on another laptop, or has ended, its card leaves this laptop's chats. Its sender's chat hears each change, and an
+// end nobody wrote (nobody took it, or nothing heard) comes to the sender as a card.
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
 //               { req, op: 'send-draft', id, text? } | { req, op: 'drop-draft', id }
@@ -42,8 +48,9 @@ import { boardWords, homeDir } from './client.js';
 import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
+import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line', 'task_records'];
 export { HELPER_STOPPED };
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
@@ -70,6 +77,7 @@ export function answerCard(rec, m) {
  */
 export function receiptFor(n, how) {
   if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
+  if (n.board_line === 'task-ended') return null; // this laptop's own card about a task, not a message
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
   // they already have the answer, and Done or Don't send isn't the person reading their question.
@@ -161,6 +169,7 @@ export class LineHub {
         },
         onReceipt: r => void this.onReceipt(r),
         onCodeRed: state => this.setCodeRed(state),
+        onTask: t => void this.onTask(t),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
       },
     );
@@ -230,6 +239,32 @@ export class LineHub {
     for (const c of this.chats) if (c.pid === chat) c.emit(ev);
   }
 
+  /** A task this person sent or got changed on the board (see the top of this file). */
+  async onTask(t) {
+    const me = this.backend.meId;
+    if (!me || !this.inbox) return;
+    if (t.to === me && (TASK_ENDED.includes(t.state) || (t.state === 'running' && !t.here)))
+      if (this.inbox.close(t.id, `task-${t.state}`)) this.showAll();
+    // Called off while a chat here works on it: that chat hears it at once.
+    if (t.to === me && t.state === 'cancelled' && t.chat) {
+      if (!this.names[t.from]) await this.loadNames();
+      for (const c of this.chats) if (c.session === t.chat) c.emit({ type: 'task', id: t.id, state: t.state, text: cancelNews(this.names[t.from]) });
+    }
+    if (t.from !== me) return;
+    if (!this.names[t.to]) await this.loadNames();
+    const self = t.to === me;
+    const toName = self ? 'yourself' : (this.names[t.to] ?? 'someone');
+    // An end nobody wrote comes as a card, so it isn't missed.
+    if (t.state === 'expired' || t.state === 'unknown') {
+      this.inbox.add({ id: `t_${t.id}_${t.state}`, from: t.to, from_name: toName, kind: 'note', board_line: 'task-ended', text: taskNews(t, toName), reply_to: null, sent_at: t.at, verified: true });
+      this.showAll();
+    }
+    // Said in the chat that sent it. Ask Claude and a reply are already said by their receipts.
+    const said = (t.state === 'running' && t.how === 'command') || ['blocked', 'failed', 'unknown', 'expired'].includes(t.state) || (t.state === 'done' && t.how !== 'reply');
+    const chat = said && !self ? this.backend.sentFrom?.(t.id) : null;
+    if (chat) for (const c of this.chats) if (c.pid === chat) c.emit({ type: 'task', id: t.id, state: t.state, text: taskNews(t, toName) });
+  }
+
   asCard(m) {
     return {
       id: m.id,
@@ -245,6 +280,8 @@ export class LineHub {
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
       // A line the board wrote itself: the card says so, and offers nothing but Done.
       ...(m.board_line ? { board_line: m.board_line } : {}),
+      // A task on a board that keeps task records: the card can say what a reply does to it.
+      ...(m.kind === 'task' && m.tasks === true ? { task_records: true } : {}),
     };
   }
 
@@ -372,10 +409,36 @@ export class LineHub {
     // first), so the sender hears. Later, Dismiss and opening a reply box aren't.
     const seenBy = { read: 'read', ask: 'claude' };
     return {
-      take: x => {
-        const ok = inbox.take(x.id, x.how);
-        if (ok && x.how === 'read') this.tellSeen(inbox.note(x.id), 'read');
-        return { ok };
+      take: async x => {
+        const n = inbox.note(x.id);
+        if (!inbox.take(x.id, x.how)) return { ok: false, ...(n?.kind === 'task' ? { error: 'Another chat of yours already has this task.' } : {}) };
+        // Ask Claude on a task: on a board that keeps task records (its task messages say so), the board's one taker
+        // decides, across every laptop of theirs, and if the board can't be asked, nothing goes: never two takers. A
+        // board without task records has no takers: it goes on as before.
+        if (x.how === 'ask' && n?.kind === 'task' && n.verified === true && n.task_records === true && this.backend.takeTask) {
+          let r;
+          try {
+            r = await this.backend.takeTask(x.id, 'claude', c.session);
+          } catch (e) {
+            inbox.let(x.id);
+            return { ok: false, error: `Not handed to Claude: the board couldn’t say whether another chat has this task (${e?.code === 'error' || !e?.code ? 'try again in a moment' : e.message}).` };
+          }
+          if (r && !r.ok) {
+            inbox.let(x.id);
+            if (r.why !== 'another-chat') inbox.close(x.id, `task-${r.state}`);
+            return { ok: false, error: takeRefusal(r.why, r.state) };
+          }
+        }
+        if (x.how === 'read') this.tellSeen(n, 'read');
+        return { ok: true };
+      },
+      // Claude couldn't take a task this chat took: the board gives it back, for another chat or laptop.
+      untake: async x => {
+        const n = inbox.note(x.id);
+        if (n?.kind === 'task' && this.backend.releaseTask) await this.backend.releaseTask(x.id, c.session).catch(() => {});
+        // And on this laptop: the other chats can take it again.
+        inbox.let(x.id);
+        return { ok: true };
       },
       done: x => {
         const ok = inbox.done(x.id, x.how);
@@ -405,7 +468,16 @@ export class LineHub {
         if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
         if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
         // A reply on an answer card answers the teammate's question itself.
-        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id, chat: c.pid });
+        // A reply to a task is its result: it ends the task, or is refused if another laptop or chat has it (this chat
+        // lets go of the card) or it has ended (the card goes).
+        try {
+          const opts = { kind: n.kind === 'task' ? 'result' : 'note', replyTo: n.question_id ?? n.id, chat: c.pid, session: c.session };
+          await (n.kind === 'task' && this.backend.sendTaking ? this.backend.sendTaking(n.from, text, opts) : this.backend.send(n.from, text, opts));
+        } catch (e) {
+          if (n.kind === 'task' && e?.code === 'taken') inbox.let(x.id);
+          if (n.kind === 'task' && e?.code === 'ended') inbox.close(x.id, 'task-ended');
+          throw e;
+        }
         inbox.done(x.id, 'replied');
         this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };

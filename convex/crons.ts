@@ -8,6 +8,7 @@ import type { Doc } from './_generated/dataModel';
 import { internalMutation, type MutationCtx } from './_generated/server';
 import { getSetting, setSetting } from './lib';
 import { DEFAULT_RULES, type Rules } from './rules';
+import { settleTasks } from './tasks';
 
 export const sweep = internalMutation({
   // `now` only on a test board (TELEPATHY_ALLOW_RESET=1): it plays the sweep months from now.
@@ -29,6 +30,7 @@ export const sweep = internalMutation({
     for (const i of await ctx.db.query('invites').withIndex('by_expiresAt', q => q.lt('expiresAt', now - 7 * 86_400_000)).take(500))
       await ctx.db.delete('invites', i._id);
     await backfillSeen(ctx, now);
+    await settleTasks(ctx, now);
     const days = (await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES)).limits?.retention_days ?? 90;
     const cut = now - days * 86_400_000;
     // The log keeps what happened for as long as the messages are kept.
