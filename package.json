@@ -16,6 +16,8 @@
     "plugin/types/",
     "plugin/tsconfig.json",
     ".claude-plugin/",
+    "release-key.pem",
+    "npm-shrinkwrap.json",
     "README.md",
     "SETUP.md",
     "LICENSE"

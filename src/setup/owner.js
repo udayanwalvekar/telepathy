@@ -17,6 +17,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, homeDir, newInviteCode, parseToken } from '../client.js';
+import { newer } from '../releases.js';
+import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
@@ -26,6 +28,7 @@ import {
   DEPLOY_ACTIONS,
   acceptOptIns,
   adminCall,
+  boardVersion,
   createDeployKey,
   forgetLogin,
   createProject,
@@ -53,7 +56,7 @@ import {
   isOfficial,
   npxLine,
   openInBrowser,
-  sourceSpec,
+  sourceFor,
 } from './install.js';
 import { nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
@@ -90,7 +93,7 @@ export async function runSetup(flags) {
 
 /** How to run setup again: the same npx line (on a first run the `telepathy` command isn't installed yet). */
 const setupCommand = (flags, home) =>
-  npxLine(sourceSpec(flags.source ?? loadState(home, STATE).source), flags.json ? 'setup --json' : 'setup');
+  npxLine(sourceFor(flags.source, loadState(home, STATE).source), flags.json ? 'setup --json' : 'setup');
 
 async function setup(flags, ui, home) {
   ui.header(VERSION);
@@ -102,7 +105,7 @@ async function setup(flags, ui, home) {
   st.done ??= {};
   const save = () => saveState(home, STATE, st);
   const A = st.answers;
-  const spec = sourceSpec(flags.source ?? st.source);
+  const spec = sourceFor(flags.source, st.source);
   st.source = spec;
   // What teammates are told to install (the invite page's line). Only the official package at an exact version or
   // the official repo at a full commit: never a folder on this laptop, which wouldn't exist on theirs.
@@ -241,19 +244,26 @@ async function setup(flags, ui, home) {
   // ---------- 3. Telepathy on the deployment, and the owner's laptop joined ----------
   const client = new Client(home);
   try {
-    if (st.done.deployedVersion !== VERSION || st.done.deployedTo !== target.url) {
+    // (An older copy than the one that last deployed, an old setup line pasted again, leaves the newer functions there.)
+    // The board is asked too: another laptop of the owner's may have moved it on.
+    const ahead = newer(st.done.deployedTo === target.url ? st.done.deployedVersion : null, VERSION) || newer(await boardVersion(target), VERSION);
+    if (!ahead && (st.done.deployedTo !== target.url || st.done.deployedVersion !== VERSION)) {
       const s = ui.step('Putting Telepathy on your Convex project');
-      await deploy(home, target, {
-        onLine: l =>
-          /Deployed|Pushed|✔/.test(l) &&
-          s.update(`Putting Telepathy on your Convex project · ${l.replace(/^✔\s*/, '').slice(0, 60)}`),
-      });
+      await alone(home, () =>
+        deploy(home, target, {
+          onLine: l =>
+            /Deployed|Pushed|✔/.test(l) &&
+            s.update(`Putting Telepathy on your Convex project · ${l.replace(/^✔\s*/, '').slice(0, 60)}`),
+        }),
+      );
       s.done('Telepathy is on your Convex project');
+      // A newer version went up: teammates are told to install that one too, unless this run says otherwise.
+      if (st.done.deployedVersion && !flags['team-source'] && isOfficial(spec) && isOfficial(st.teamSource)) st.teamSource = spec;
       st.done.deployedVersion = VERSION;
       st.done.deployedTo = target.url;
       save();
     }
-    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, install: st.teamSource });
+    await adminCall(target, 'mutation', 'setup:configure', { team: A.team, ...(ahead && !flags['team-source'] ? {} : { install: st.teamSource }) });
 
     if (!client.joined) await client.resumeJoin(target.url, { name: A.name, site: siteOf(target) });
     if (!client.joined) {
@@ -602,7 +612,7 @@ async function convexTarget(flags, ui, home, st, save) {
 
 async function installAll(ui, home, spec, st, save) {
   const s = ui.step('Installing the telepathy command');
-  const { root } = installApp(home, spec);
+  const { root } = await alone(home, () => installApp(home, spec));
   const cmd = installCommand(home, root, {
     onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
   });

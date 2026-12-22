@@ -16,6 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client, TelepathyError, homeDir } from '../client.js';
 import { DEFAULT_LOCKS, checkFolder, readLocks, writeLocks } from '../locks.js';
+import { newer } from '../releases.js';
+import { alone, installedVersion, updateNow, updateWords } from '../update.js';
 import { Pending, finish, laptopName, loadState, moveAside, saveState } from './common.js';
 import { ConvexStepError } from './convex.js';
 import {
@@ -26,6 +28,8 @@ import {
   installCommand,
   joinSource,
   npxLine,
+  readMarker,
+  sourceFor,
 } from './install.js';
 import { Need, UI, tilde } from './ui.js';
 import { traceNotice } from '../trace-cli.js';
@@ -75,7 +79,7 @@ export async function runJoin(words, flags) {
   const ui = new UI({ json: !!flags.json });
   const home = homeDir();
   // How to run it again: the same npx line (on a first run the `telepathy` command isn't installed yet).
-  const spec = loadState(home, STATE).source || joinSource(flags.source);
+  const spec = sourceFor(flags.source, loadState(home, STATE).source, joinSource);
   const command = npxLine(spec, `join "<the whole invite line>"${flags.json ? ' --json' : ''}`);
   try {
     return finish(ui, null, await join(words, flags, ui, home), {});
@@ -200,13 +204,22 @@ async function join(words, flags, ui, home) {
     }
 
     // ---------- 5. The command, the add-on and the skill ----------
-    if (!st.installed) {
-      // This laptop decides what it installs: the board's word is never taken for it.
-      const spec = st.source || joinSource(flags.source);
+    // This laptop decides what it installs: the board's word is never taken for it.
+    const spec = sourceFor(flags.source, st.source, joinSource);
+    if (st.installed && newer(VERSION, installedVersion(home))) {
+      // Run again from a newer line: the laptop moves the way any update does (never mid-answer, and back if it fails).
+      const s = ui.step('Moving Telepathy to the newer version');
+      const r = await updateNow(home, { source: spec });
+      if (r.status === 'updated') {
+        s.done(updateWords(r));
+        st.source = spec;
+        save();
+      } else s.fail(updateWords(r));
+    } else if (!st.installed || (flags.source && readMarker(home)?.spec !== flags.source)) {
       st.source = spec;
       save();
       const s = ui.step('Installing the telepathy command');
-      const { root } = installApp(home, spec);
+      const { root } = await alone(home, () => installApp(home, spec));
       const cmd = installCommand(home, root, {
         onProfile: ({ profile, line }) => ui.skip(`No folder of yours is on your PATH: adding one line to ${tilde(profile)}: ${line}`),
       });

@@ -31,6 +31,7 @@ const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] ==
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
 const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
+for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
 function parse(words) {
   const pos = [];
   const flags = {};
@@ -183,6 +184,10 @@ Answering for you (your locks live only on this laptop):
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
   telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
 
+Keeping up to date (it updates itself, about once a day, when nothing is running):
+  telepathy update                                       update now
+  telepathy updates [on|off]                             where updates stand; turn them off or on
+
 Every command takes --json for agents.`;
 
 async function main() {
@@ -202,7 +207,9 @@ async function main() {
     if (flags.ensure) {
       // The add-on's relay connects to the socket this prints: the one of the Telepathy folder this command uses (the
       // installed command knows it even when the chat's environment doesn't).
-      const r = await relay.ensureDaemon();
+      let r = await relay.ensureDaemon();
+      // A new version that never got to run here? Then the one before it comes back.
+      if (!r.ok && (await (await import('./update.js')).recover(homeDir()))) r = await relay.ensureDaemon();
       if (!r.ok) {
         if (JSON_OUT) console.log(JSON.stringify({ status: 'error', code: 'no-helper', message: r.error }));
         else console.error(r.error);
@@ -229,9 +236,26 @@ async function main() {
     const { helperEnv } = await import('./relay.js');
     const keep = helperEnv(process.env);
     for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
-    helper = await runDaemon();
+    const { Updates } = await import('./update.js');
+    const log = line => process.stderr.write(`${new Date().toISOString()} [${process.pid}] ${line}\n`);
+    helper = await runDaemon({ log, updates: new Updates({ log }) });
     if (!helper.ok) process.exitCode = helper.why === 'running' ? 0 : 1;
     return;
+  }
+  if (cmd === 'update') {
+    const { runUpdate } = await import('./update.js');
+    process.exitCode = await runUpdate(flags, { out });
+    return;
+  }
+  if (cmd === 'updates') {
+    const { updatesSwitch } = await import('./update.js');
+    const r = updatesSwitch(homeDir(), pos[0]);
+    return r ? out(r.out, r.words) : fail('Usage: telepathy updates [on|off]');
+  }
+  // After an update, one line, once, to a person at a terminal (or as a toast in Claude Code, whichever comes first).
+  if (TERMINAL && !JSON_OUT && process.stderr.isTTY) {
+    const v = (await import('./update.js')).tellOnce(homeDir());
+    if (v) console.error(`Telepathy updated to ${v}.`);
   }
   if (cmd === 'setup') {
     const { runSetup } = await import('./setup/owner.js');
@@ -577,14 +601,26 @@ async function main() {
         // Steps are kept only once the person has been told: here, in the terminal they read (an agent's output isn't).
         const notice = words && !JSON_OUT ? traceNotice(homeDir()) : null;
         answerer.tracer.recover();
-        if (!JSON_OUT) say(`${notice ? `${notice}\n` : ''}Listening. Ctrl-C to stop.`);
+        if (notice) say(notice);
+        if (!JSON_OUT && process.env.TELEPATHY_LISTENER !== 'again') say('Listening. Ctrl-C to stop.');
         let codeRed;
         // Who read what you sent: names and how, never their words.
         const receipt = r => {
           if (JSON_OUT) return say(JSON.stringify({ type: 'receipt', id: r.id, to: r.to, to_name: name(r.to), kind: r.kind, how: r.how, at: r.at }));
           say(`\n✓ ${receiptWords({ ...r, to_name: name(r.to) })}`);
         };
-        c.connect(
+        const { runNewest, watchVersion } = await import('./update.js');
+        watchVersion(homeDir(), {
+          busy: () => answerer.working,
+          log: line => console.error(line),
+          onNewVersion: async () => {
+            stopLine(); // what arrives in between waits on the board for the new version
+            await answerer.close();
+            await c.close();
+            await runNewest(homeDir(), argv);
+          },
+        });
+        const stopLine = c.connect(
           m => {
             if (m.kind === 'question') {
               answerer.enqueue({ ...m, from_name: name(m.from) });

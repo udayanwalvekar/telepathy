@@ -448,13 +448,14 @@ export async function deploy(home, target, { root = APP_ROOT, onLine } = {}) {
       ? { CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey }
       : { CONVEX_DEPLOY_KEY: target.deployKey };
   const args = [convexBin(), 'deploy', '--typecheck', 'disable', '--codegen', 'disable'];
-  const out = await run(process.execPath, args, { cwd: deployFolder(home, root), env: cliEnv(home, extra), onLine });
+  // A deploy takes seconds. One that hangs is ended, or it would hold up every update and setup on this laptop.
+  const out = await run(process.execPath, args, { cwd: deployFolder(home, root), env: cliEnv(home, extra), onLine, timeoutMs: 10 * 60_000 });
   if (out.code !== 0)
     throw new ConvexStepError('deploy', 'Putting Telepathy on the Convex project failed.', out.text.slice(-3000));
   return out;
 }
 
-function run(cmd, args, { cwd, env, onLine }) {
+function run(cmd, args, { cwd, env, onLine, timeoutMs }) {
   return new Promise(resolve => {
     const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let text = '';
@@ -465,9 +466,16 @@ function run(cmd, args, { cwd, env, onLine }) {
     };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
-    child.on('error', e => resolve({ code: 1, text: text + String(e) }));
-    child.on('close', code => resolve({ code, text }));
+    const t = timeoutMs && setTimeout(() => ((text += '\nIt took too long, so it was stopped.'), child.kill('SIGKILL')), timeoutMs);
+    child.on('error', e => (clearTimeout(t), resolve({ code: 1, text: text + String(e) })));
+    child.on('close', code => (clearTimeout(t), resolve({ code, text })));
   });
+}
+
+/** The version of the functions on the team's deployment; null when there are none yet, or it can't say. */
+export async function boardVersion(target) {
+  const ask = adminCall(target, 'query', 'setup:joinInfo', {}).then(r => r?.version ?? null, () => null);
+  return Promise.race([ask, new Promise(r => setTimeout(r, 20_000, null).unref())]);
 }
 
 /** Calls one of the team's internal functions with the deployment's own key (only whoever deployed it has one). */
