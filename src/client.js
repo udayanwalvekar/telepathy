@@ -256,34 +256,28 @@ const RECEIPT_START_MS = 24 * 3600_000;
 
 /**
  * A live read of the person's own records changed after a time (`fn` answers { status, [list]: [...], last, more }),
- * each handed to onItem once (by keyOf), from where this laptop left off (cursor file `name`). Once it has handed on
- * twenty, or the board says there are more, it opens again from the newest, so the read stays small. open() with the
- * client's current pass; close() ends it.
+ * each handed to onItem once (by keyOf), from where this laptop left off (cursor file `name`). It starts a few seconds
+ * before that, so a change written with an earlier time than one already read (a sweep that finished late) still comes.
+ * The board gives fifty at a time: past a full page it reads the next one too, and keeps the full one open, so a late
+ * change is heard wherever it lands. Once it has handed on twenty, it opens again from the newest, so it stays small.
+ * open() with the client's current pass; close() ends it.
  */
 const FOLLOW_OVERLAP_MS = 15_000;
-function follower(c, fn, name, list, keyOf, onItem, stopped) {
-  let since = c.cursor(name);
+export function follower(c, fn, name, list, keyOf, onItem, stopped) {
+  let reached = c.cursor(name); // the newest time taken
+  let taken = 0;
   const done = new Set();
-  let off = null;
-  const close = () => {
-    const o = off;
-    off = null;
-    o?.();
-  };
-  // overlap: read a few seconds back from `since`, so a change written with an earlier time than one already read (a
-  // sweep that finished late) still comes; anything handed on before is dropped by its key. Without it when a full page
-  // of the overlap made no headway, so the read always moves on.
-  const open = (overlap = true) => {
-    close();
-    if (stopped()) return;
-    let taken = 0;
+  const pages = [];
+  const close = () => pages.splice(0).forEach(end => end());
+  const page = from => {
     let closed = false;
+    let went = false; // on to the next page, once
     const sub = c.convex.onUpdate(
       fn,
-      { pass: c.pass, since: overlap ? Math.max(0, since - FOLLOW_OVERLAP_MS) : since },
+      { pass: c.pass, since: from },
       res => {
         if (stopped() || closed || res?.status !== 'ok') return;
-        let last = since;
+        let last = reached;
         for (const r of res[list] ?? []) {
           if (done.has(keyOf(r))) continue;
           done.add(keyOf(r));
@@ -295,22 +289,26 @@ function follower(c, fn, name, list, keyOf, onItem, stopped) {
         }
         // With more to come, the board's own `last` is where it's safe to go on from (it re-reads its boundary);
         // otherwise the newest taken here.
-        const next = res.more ? Math.max(since, res.last ?? since) : Math.max(last, res.last ?? last);
-        if (next > since) c.keepCursor(name, next);
-        if (res.more && next <= since) return open(false);
-        if (res.more || taken >= 20) {
-          since = next;
-          open();
-        }
+        const next = res.more ? Math.max(reached, res.last ?? reached) : Math.max(last, res.last ?? last);
+        if (next > reached) c.keepCursor(name, (reached = next));
+        if (taken >= 20) return open();
+        if (!res.more || went) return;
+        went = true;
+        page(Math.max(from + 1, res.last ?? 0)); // always a step on, even when a whole page has one time
       },
       () => {},
     );
-    off = () => {
+    pages.push(() => {
       if (!closed) {
         closed = true;
         sub();
       }
-    };
+    });
+  };
+  const open = () => {
+    close();
+    taken = 0;
+    if (!stopped()) page(Math.max(0, reached - FOLLOW_OVERLAP_MS));
   };
   return { open, close };
 }
