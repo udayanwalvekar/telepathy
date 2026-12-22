@@ -6,13 +6,15 @@ import { SPEAK_UP_NOTICE, saidWords } from '../plugin/hooks/speak-up.js';
 import { cleanName } from '../plugin/hooks/core.js';
 import { chatAbove } from './grants.js';
 import { homeDir } from './client.js';
-import { AT_ONCE, Lookout, addressOf, allow, giveHeadsUp, isListed, look, markToldSpeakUp, projectOf, setAreas, setMute, setProject, setSpeakUp, takePermit, toldSpeakUp } from './speak-up.js';
+import { AT_ONCE, Lookout, addressIn, allow, giveHeadsUp, isListed, look, markToldSpeakUp, projectOf, setAreas, setMute, setProject, setSpeakUp, takePermit, toldSpeakUp } from './speak-up.js';
 import { traceForSend } from './trace.js';
+import { projectAddress } from '../convex/projects.js';
 
 export const SPEAK_UP_HELP = `Speaking up first (your agent gives a teammate a short heads-up when its work touches theirs, and tells you). Only in
 projects on your team's list:
   telepathy speak-up projects add [github.com/acme/web] | projects remove [github.com/acme/web]
-                                                         the project you're in, or the one you name (owner and admins)
+                                                         the project you're in, or the one you name. The owner only, with their
+                                                         Touch ID each time
   telepathy heads-up <who> "<words>"                     the heads-up itself, to someone speak-up just named: 5 a day at most
   telepathy speak-up                                     is it on, how many went today, which projects, whom you muted, whose area is what
   telepathy speak-up off | on                            stop your agents doing it, on every laptop of yours, or start again
@@ -31,7 +33,7 @@ const nearest = dir => (fs.existsSync(dir) || dir === path.dirname(dir) ? dir : 
 const folders = n => `${n} ${n === 1 ? 'folder or file' : 'folders or files'}`;
 const clock = ms => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
-export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
+export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf, json }) {
   const home = homeDir();
 
   if (cmd === 'heads-up') {
@@ -114,10 +116,11 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
   if (what === 'projects' && rest.length) {
     const [verb, where] = rest;
     if (!['add', 'remove'].includes(verb) || rest.length > 2) fail('Usage: telepathy speak-up projects add|remove [github.com/acme/web]');
-    const project = where ? (addressOf(where) ?? addressOf(`https://${where}`)) : (await projectOf(process.cwd()))?.address;
+    const project = where ? ((await addressIn(where)) ?? projectAddress(where)) : (await projectOf(process.cwd()))?.address;
     if (!project) fail(where ? 'Say where the project lives, in full: github.com/acme/web' : 'This folder isn’t in a project with a remote. Run it inside one, or name it in full: github.com/acme/web');
-    const r = await setProject(c, project, verb === 'add');
-    const said = verb === 'add' ? `On the list: ${project}. Your team’s agents now give each other a heads-up about work in it.` : r.changed ? `Off the list: ${project}. No heads-up is given about it any more.` : `${project} wasn’t on the list.`;
+    const asked = team => json || console.log(`Touch ID: a window asks you to ${verb === 'add' ? `let agents on ${team} speak up about ${project}` : `stop agents on ${team} speaking up about ${project}`}. Put your finger on the sensor to agree.`);
+    const r = await setProject(c, project, verb === 'add', asked);
+    const said = verb === 'add' ? (r.changed ? `On the list: ${project}. Your team’s agents now give each other a heads-up about work in it.` : `${project} was already on the list.`) : r.changed ? `Off the list: ${project}. No heads-up is given about it any more.` : `${project} wasn’t on the list.`;
     return out({ ok: true, project, listed: r.listed, changed: r.changed }, said);
   }
 
@@ -148,13 +151,15 @@ export async function runSpeakUp(cmd, { c, pos, out, fail, nameOf }) {
   // Teammates typed their own areas: an agent hears how many each has, and a person in a terminal reads them.
   const areas = now.areas.map(a => ({ person: a.person, name: name(a.person), count: a.areas.length, ...(a.person === me || TERMINAL ? { areas: a.areas } : {}) }));
   const muted = now.mutes.map(x => (x === '*' ? 'everyone' : name(x)));
-  const state = !now.max ? 'Off for the whole team: its rules allow no heads-ups.' : now.on ? `On: your agent gives a teammate a heads-up when its work touches theirs. ${now.sent} of ${now.max} went in the last day.` : 'Off: your agents send no heads-ups by themselves.';
+  const state = now.guest ? 'Off: a guest’s agents don’t speak up first, and the team’s projects aren’t shown to guests.' : !now.max ? 'Off for the whole team: its rules allow no heads-ups.' : now.on ? `On: your agent gives a teammate a heads-up when its work touches theirs. ${now.sent} of ${now.max} went in the last day.` : 'Off: your agents send no heads-ups by themselves.';
   const here = (await projectOf(process.cwd()))?.address ?? null;
-  const listed = !now.projects.length
-    ? 'Your team has listed no projects, so no heads-ups go. The owner or an admin lists one, from inside it: telepathy speak-up projects add'
+  const listed = now.guest
+    ? ''
+    : !now.projects.length
+    ? 'Your team has listed no projects, so no heads-ups go. The owner lists one, from inside it: telepathy speak-up projects add'
     : `Projects on the team’s list: ${TERMINAL ? now.projects.join(', ') : now.projects.length}.${here ? ` This one (${here}) ${isListed(here, now) ? 'is' : 'isn’t'} on it.` : ''}`;
   return out(
     { on: now.on && now.max > 0, sent: now.sent, max: now.max, left: now.left, next_at: now.next_at, projects: now.projects.length, here: here && { project: here, listed: isListed(here, now) }, muted, areas },
-    [state, listed, ...(muted.length ? [`Muted: ${muted.join(', ')}.`] : []), ...(areas.length ? ['Who looks after what:', ...areas.map(a => `  ${a.name}: ${a.areas ? a.areas.join(', ') : folders(a.count)}`), ...(areas.some(a => !a.areas) ? ['Which ones: run this in a terminal yourself.'] : [])] : ['Nobody has an area yet: telepathy speak-up areas add <who | me> <project’s full name/folder>'])].join('\n'),
+    [state, ...(listed ? [listed] : []), ...(muted.length ? [`Muted: ${muted.join(', ')}.`] : []), ...(areas.length ? ['Who looks after what:', ...areas.map(a => `  ${a.name}: ${a.areas ? a.areas.join(', ') : folders(a.count)}`), ...(areas.some(a => !a.areas) ? ['Which ones: run this in a terminal yourself.'] : [])] : now.guest ? [] : ['Nobody has an area yet: telepathy speak-up areas add <who | me> <project’s full name/folder>'])].join('\n'),
   );
 }

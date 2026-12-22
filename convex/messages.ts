@@ -26,7 +26,7 @@ const view = (m: {
   replyTo?: string;
   sentAt: number;
   sig: string;
-  system?: 'joined' | 'permissions';
+  system?: 'joined' | 'permissions' | 'projects';
   trace?: string;
   headsUp?: true;
 }) => ({
@@ -155,7 +155,7 @@ export const send = mutation({
   },
 });
 
-type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' | 'permissions'; trace?: string };
+type Row = { mid: string; from: string; fromDevice: string; to: string; kind: 'note' | 'question' | 'task' | 'result'; text: string; replyTo?: string; sentAt: number; sig: string; system?: 'joined' | 'permissions' | 'projects'; trace?: string };
 
 /** Files a message in its trace, for each of its two people. */
 async function toTrace(ctx: MutationCtx, trace: string, m: { mid: string; from: string; to: string }) {
@@ -365,7 +365,7 @@ export const between = query({
         })
         .order('desc')
         .take(51);
-    const rows = [...(await page(me, a.with)), ...(await page(a.with, me))].sort((x, y) => y.sentAt - x.sentAt);
+    const rows = [...(await page(me, a.with)), ...(a.with === me ? [] : await page(a.with, me))].sort((x, y) => y.sentAt - x.sentAt);
     const more = rows.length > 50;
     return { status: 'ok' as const, messages: rows.slice(0, 50).reverse().map(view), more };
   },

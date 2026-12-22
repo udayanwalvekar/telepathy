@@ -22,6 +22,7 @@ import type * as lib from "../lib.js";
 import type * as limits from "../limits.js";
 import type * as messages from "../messages.js";
 import type * as permissions from "../permissions.js";
+import type * as projects from "../projects.js";
 import type * as rules from "../rules.js";
 import type * as runReader from "../runReader.js";
 import type * as runs from "../runs.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   limits: typeof limits;
   messages: typeof messages;
   permissions: typeof permissions;
+  projects: typeof projects;
   rules: typeof rules;
   runReader: typeof runReader;
   runs: typeof runs;

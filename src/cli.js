@@ -487,7 +487,7 @@ async function main() {
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
       case 'heads-up':
       case 'speak-up':
-        return await runSpeakUp(cmd, { c, pos, out, fail, nameOf });
+        return await runSpeakUp(cmd, { c, pos, out, fail, nameOf, json: !!flags.json });
       case 'send':
       case 'ask': {
         const [who, ...words] = pos;

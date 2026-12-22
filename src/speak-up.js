@@ -16,8 +16,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { anyApi as api } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
+import { addressOf, remoteParts } from '../convex/projects.js';
 import { TelepathyError, hiddenError, olderBoard } from './client.js';
+import { readCodeRed } from './code-red.js';
 import { sha256 } from './crypto.js';
+import { touchProject } from './touch-id.js';
 
 const DAY = 86_400_000;
 const LOOK_MS = 60_000; // how long what the board said is used before it's read again
@@ -57,7 +60,21 @@ async function onNewBoard(c, p) {
 export const setSpeakUp = (c, on) => onNewBoard(c, c.call('mutation', api.speakUp.set, { on }));
 export const setMute = (c, who, muted) => onNewBoard(c, c.call('mutation', api.speakUp.mute, { who, muted }));
 export const setAreas = (c, person, areas) => onNewBoard(c, c.call('mutation', api.speakUp.setAreas, { person, areas }));
-export const setProject = (c, project, listed) => onNewBoard(c, c.call('mutation', api.speakUp.setProject, { project, listed }));
+/**
+ * Puts a project on the team's list, or takes it off. The owner agrees each time, with their Touch ID in a window that
+ * names it, and the board checks that: an agent can make the window appear, and can't answer it. `onAsk(team)` is called
+ * right before it shows. Nothing to change: no window.
+ */
+export async function setProject(c, project, listed, onAsk) {
+  const now = await look(c);
+  const r = await readCodeRed(c).catch(e => {
+    throw e?.code === 'no-answer' ? new TelepathyError('no-answer', 'The team’s board didn’t answer. Nothing changed.') : e;
+  });
+  if (!r.may.on || !r.on_with) throw new TelepathyError('forbidden', 'Nothing changed. Only the team’s owner keeps the list of projects.');
+  if (now.projects.includes(project) === listed) return { ok: true, project, listed, changed: false };
+  const yes = await touchProject(c, r.on_with, { project, listed }, onAsk);
+  return onNewBoard(c, c.call('mutation', api.speakUp.setProject, { project, listed, ...yes }));
+}
 /** `project`: the listed project it's about. The board refuses one that isn't on the team's list. */
 export const giveHeadsUp = (c, to, text, { project = '', ...opts } = {}) => onNewBoard(c, c.send(to, text, { ...opts, kind: 'note', headsUp: { project } }));
 
@@ -124,14 +141,16 @@ function folderOf(file) {
 
 const MAIN = new Set(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'staging', 'production', 'release', 'head']);
 
+/** The server an ssh name goes to, by the person's own ~/.ssh/config: someone with two accounts gives one a name of its own
+ * (git@github-work:acme/web). ssh says, without connecting. Null when it wouldn't. */
+const sshServer = name =>
+  /^[A-Za-z0-9][\w.-]*$/.test(name) ? new Promise(resolve => execFile('ssh', ['-G', name], { timeout: 1000 }, (e, out) => resolve(/^hostname (\S+)$/m.exec(out ?? '')?.[1] ?? null))) : null;
+
 /** A project's exact address, from what its remote says: github.com/acme/web, however it's written. Null for one that
  * isn't on a server (a folder on this laptop), or whose address is anything but plain. */
-export function addressOf(remote) {
-  const r = String(remote ?? '').trim();
-  const [, host, rest] = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^/:@]+)(?::\d+)?\/(.+)$/i.exec(r) ?? /^(?:[^@/:]+@)?([^/:@]+):(?!\/\/)(.+)$/.exec(r) ?? [];
-  if (!host) return null;
-  const address = `${host}/${rest.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '')}`.toLowerCase();
-  return /^[a-z0-9.-]{2,100}(\/[a-z0-9._~-]{1,100}){2,8}$/.test(address) && !address.split('/').some(s => s === '.' || s === '..') ? address : null;
+export async function addressIn(remote) {
+  const p = remoteParts(remote);
+  return p?.ssh ? addressOf(remote, (await sshServer(p.host)) ?? undefined) : addressOf(remote);
 }
 
 /** The project a folder is in, from git: its root, its address and the last two parts of that (acme, web), and, for one
@@ -142,7 +161,7 @@ export async function projectOf(dir, wanted = () => true) {
   if (!root) return null;
   const remotes = ((await git(root, 'remote')) ?? '').split('\n').filter(Boolean);
   const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
-  const address = remote && addressOf(await git(root, 'remote', 'get-url', remote));
+  const address = remote && (await addressIn(await git(root, 'remote', 'get-url', remote)));
   if (!address) return null;
   const [owner, name] = address.split('/').slice(-2);
   if (!wanted(address)) return { root, address, owner, name, branch: null, authors: [] };
@@ -163,7 +182,7 @@ export async function projectOf(dir, wanted = () => true) {
 /**
  * The files in the project at `root` that changed since `since` and aren't committed: what a command just did, whichever way
  * it did it (sed, a script, a move). A file it took away counts when its folder changed since. Not seen: a change the
- * same command also committed, one outside git, and one deeper inside a folder that git doesn't know yet (looking there
+ * same command also committed, one outside git, one in another project kept inside this one, and one deeper inside a folder that git doesn't know yet (looking there
  * is what makes this slow). Null when git took too long or wouldn't say.
  */
 export async function changedSince(root, since) {
@@ -184,7 +203,18 @@ export async function changedSince(root, since) {
       return null;
     }
   };
-  return files.map(f => path.join(root, f)).filter(f => (at(f) ?? at(path.dirname(f)) ?? 0) >= since).slice(0, FILES);
+  return files.map(f => path.join(root, f)).filter(f => (at(f) ?? at(path.dirname(f)) ?? 0) >= since && !holdsProject(f)).slice(0, FILES);
+}
+
+/** Whether git named a folder that is a project of its own, or holds one: a client's, cloned inside the team's. What
+ * changed there isn't this project's, and git here says only that something did. */
+function holdsProject(f) {
+  try {
+    if (!fs.lstatSync(f).isDirectory()) return false;
+    return fs.existsSync(path.join(f, '.git')) || fs.readdirSync(f).slice(0, 1000).some(x => fs.existsSync(path.join(f, x, '.git')));
+  } catch {
+    return false;
+  }
 }
 
 /** Where a file is, in parts: ['web', 'src', 'checkout', 'pay.ts'] in the project `web`. */

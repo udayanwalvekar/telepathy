@@ -17,7 +17,7 @@ import { cleanName, localTime } from '../plugin/hooks/core.js';
 import { CANT_TELL, WHILE_ON, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
 import { TelepathyError, hiddenError } from './client.js';
 import { sha256 } from './crypto.js';
-import { hasTouchKey, registerTouch, touchKey, touchOn } from './touch-id.js';
+import { readyTouch, touchOn } from './touch-id.js';
 
 const api = anyApi.codeRed;
 const ANSWER_MS = 8000; // how long the board gets to answer before this laptop says it can't tell
@@ -121,25 +121,7 @@ export async function switchOnCodeRed(c, onAsk = () => {}) {
   if (!may.on) throw new TelepathyError('forbidden', 'Only the team’s owner can switch Code Red on.');
   if (state.on) return { changed: false, state };
   if (!takes) throw new TelepathyError('old-board', 'Nothing changed. Your team’s board can’t check Touch ID yet. On the computer that made this team, run telepathy setup to update it.');
-  const here = async () => {
-    const target = (await import('./setup/convex.js')).savedTarget(c.dir);
-    return target?.url === c.identity.url ? target : null; // this is the Mac that made the team
-  };
-  if (!takes.key) {
-    const target = await here();
-    if (!target)
-      throw new TelepathyError('touch-id', 'Nothing changed. Run telepathy setup on the computer that made this team: it sets up Touch ID there. If that computer has no Touch ID, Code Red can’t go on for now.');
-    await registerTouch(c.dir, target, (await import('./setup/common.js')).laptopName());
-  } else if (!hasTouchKey(c.dir) || (await touchKey(c.dir)) !== takes.key.public_key) {
-    // Said without making a key here: a second one would be of no use.
-    const label = cleanName(takes.key.label);
-    throw new TelepathyError(
-      'other-mac',
-      (await here())
-        ? `Nothing changed. Code Red goes on only with the Touch ID key made on ${label}, and that key isn’t here any more. SETUP.md says how to make a new one: "If the Touch ID key is gone".`
-        : `Nothing changed. Code Red goes on only from ${label}, with Touch ID there.`,
-    );
-  }
+  await readyTouch(c, takes);
   const team = takes.team ? cleanName(takes.team) : 'your team';
   onAsk(team);
   const yes = await touchOn(c.dir, { board: takes.board, team, version: state.version, activation: state.activation });

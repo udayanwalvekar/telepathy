@@ -70,6 +70,10 @@ export const signInText = ({ did, passHash, time, nonce }) => ['TP-SIGNIN-1', di
 /** What the owner's Touch ID signs to switch Code Red on (convex/lib.ts and touch-id.swift build the same text). */
 export const codeRedOnText = ({ board, version, activation, at }) => ['TP-CODE-RED-ON-1', board, String(version), activation ?? '', String(at)].join('\n');
 
+/** What it signs to put a project on the team's list of projects agents may speak up about, or take it off (the same two
+ * build this text too). */
+export const projectText = ({ board, listed, project, at }) => ['TP-PROJECT-1', board, listed ? 'add' : 'remove', project, String(at)].join('\n');
+
 /** What a person's Touch ID signs to let tasks run by themselves on their Mac (touch-id.swift builds the same text): this
  * laptop, and exactly these connected tools of theirs. */
 export const runsOnText = ({ did, tools, at }) => ['TP-RUNS-ON-1', did, JSON.stringify(tools), String(at)].join('\n');

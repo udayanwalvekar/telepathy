@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
+import { plainProjectLine } from '../convex/projects.js';
 import { boardCan, boardHas, readBoard } from './board-version.js';
 import { joinText, messageText, newId, newKeyPair, newTraceparent, newVouchSecret, pairCodeOf, sha256, signInText, signText, traceMid, traceOf, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
@@ -154,9 +155,10 @@ const SPOILED = '!spoiled';
 
 /** What a line the board wrote itself says where a teammate's words aren't safe (a chat with tools on, a card's
  * title, an agent's command output): fixed words and the name from the team's list, never the laptop's label, which
- * the joiner typed. The label shows on the board page and with --text. */
+ * the joiner typed. The label shows on the board page and with --text. A project's address is shown when it's plain. */
 export function boardWords(m, nameOf) {
   const line = m.system ?? m.board_line;
+  if (line === 'projects') return plainProjectLine(m.text) ?? 'The team’s list of projects changed';
   if (line === 'permissions') return `${nameOf(m.from)} changed what they allow`;
   if (line !== 'joined') return 'The board wrote a line';
   return m.from === m.to ? 'A new laptop of yours joined' : `A new laptop joined for ${nameOf(m.from)}`;

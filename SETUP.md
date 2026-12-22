@@ -36,10 +36,11 @@ joined, and from which laptop.
 then teammates' questions wait as cards. The owner also picks the folders it may read, since setup doesn't ask for them:
 `telepathy locks folders add <folder>`.
 
-**So that agents can speak up first,** the owner or an admin lists the projects your team works on together. Inside each
-one, run `telepathy speak-up projects add`, or tell your agent "let our agents speak up in this project". Then a teammate
-hears it from your agent when its work touches theirs. The list starts empty, and a project that isn't on it never speaks
-up: not your own ones, not a client's.
+**So that agents can speak up first,** the owner lists the projects your team works on together. Inside each one, run
+`telepathy speak-up projects add`, or tell your agent "let our agents speak up in this project". A window names the project
+and asks for your Touch ID, on the Mac that made the team, as Code Red's does. Then a teammate hears it from your agent when
+its work touches theirs. The list starts empty, and a project that isn't on it never speaks up: not your own ones, not a
+client's. Your board gets a line for each change. Admins can't change the list, and guests don't see it.
 
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
 only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,
@@ -179,14 +180,15 @@ their board.
   owner sees everyone's.
 - The last thing this laptop heard about Code Red: `~/.telepathy/code-red.json`. It's there so an older word that arrives
   late is ignored.
-- What switches Code Red on: a key inside the Mac's Secure Enclave, made by setup on the owner's Mac. It signs only after
-  a Touch ID on that Mac, and it can't leave it. `~/.telepathy/touch-id` holds this Mac's handle to it and the small
-  program that shows the window, built there from `src/touch-id.swift` with Apple's command line tools. The board keeps
-  the public half and never replaces it by itself. There's no command yet to move this to another Mac. Other programs of
-  yours can ask the Mac to use this key too, in a window with other words, and the Mac may count a Touch ID unlock from the
-  last few minutes. Touch the sensor only for a window you asked for.
-  Touch ID stops an agent switching Code Red on through Telepathy: in a chat, through the helper, with the command, or with
-  the laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
+- What switches Code Red on, and changes the list of projects agents speak up about: a key inside the Mac's Secure
+  Enclave, made by setup on the owner's Mac. It signs only after a Touch ID on that Mac, and it can't leave it.
+  `~/.telepathy/touch-id` holds this Mac's handle to it and the small program that shows the window, built there from
+  `src/touch-id.swift` with Apple's command line tools. The board keeps the public half and never replaces it by itself.
+  There's no command yet to move this to another Mac. Other programs of yours can ask the Mac to use this key too, in a
+  window with other words, and the Mac may count a Touch ID unlock from the last few minutes. Touch the sensor only for a
+  window you asked for.
+  Touch ID stops an agent doing either through Telepathy: in a chat, through the helper, with the command, or with the
+  laptop's pass. It does not stop a program on the owner's Mac that reads `~/.telepathy/owner` or rewrites
   `~/.telepathy/touch-id`, and an agent could write one. Keep that Mac yours. A board that hasn't been updated still takes
   "on" without a finger, so update yours: the owner runs `telepathy setup` again.
 - Whether tasks run by themselves on this laptop, and which of your connected tools (MCP servers) they may use:
@@ -266,10 +268,10 @@ minute are turned away. While it's on, a look with your team's key never is, and
 
 ### If the Touch ID key is gone
 
-Code Red goes on only with the key on the Mac that made the team. If that Mac was erased or replaced, or
-`~/.telepathy/touch-id` was deleted, a new key has to be put on the board, and only you can clear the way for it: in your
-Convex dashboard, open the board's data, delete the one row in the `codeRedTouch` table, then run `telepathy setup` on the
-Mac you made the team on. Switching off works all along.
+Code Red goes on, and the list of projects changes, only with the key on the Mac that made the team. If that Mac was
+erased or replaced, or `~/.telepathy/touch-id` was deleted, a new key has to be put on the board, and only you can clear
+the way for it: in your Convex dashboard, open the board's data, delete the one row in the `codeRedTouch` table, then run
+`telepathy setup` on the Mac you made the team on. Switching Code Red off works all along.
 `telepathy code-red keys remove Alfred` ends one at once.
 
 ## Other places a board can live

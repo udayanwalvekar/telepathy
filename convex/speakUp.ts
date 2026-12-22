@@ -1,7 +1,8 @@
 // Speaking up first: a person's agent gives a teammate a short heads-up nobody asked for, because what it's changing
 // touches something they're on. The laptop finds who (src/speak-up.js) and the agent writes the words; every limit is
 // kept here, in the same write that sends the note (messages.send with headsUp), so no laptop can skip one:
-//   - only about a project on the team's list, which the owner or an admin keeps: none listed, none go
+//   - only about a project on the team's list: none listed, none go. The owner changes it, with their Touch ID each time.
+//     A laptop's pass isn't enough, because every program on the owner's Mac can use it, their agents too
 //   - the team's messaging rules, as for any note; to people only, never a guest or an agent
 //   - its person can switch it off, for their agents too; the owner can switch it off for the whole team
 //   - the teammate can mute heads-ups from someone, or everyone's; notes people ask for still arrive
@@ -10,7 +11,9 @@
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
 import { type MutationCtx, mutation, type QueryCtx, query } from './_generated/server';
-import { callerByPass, getSetting, isAdmin, log, person, refuse, requireLaptop } from './lib';
+import { SKEW_MS, callerByPass, getSetting, inboxCount, isAdmin, log, person, projectText, refuse, requireLaptop, setSetting, sha256, thisBoard, touchKey, verifySig } from './lib';
+import { deliver } from './messages';
+import { projectAddress, projectLine } from './projects.js';
 import { DEFAULT_RULES, type Rules } from './rules';
 import { stateOf } from './tasks';
 
@@ -29,8 +32,9 @@ const perDay = async (ctx: QueryCtx) => (await getSetting<Rules>(ctx, 'rules', D
 
 const isListed = async (ctx: QueryCtx, project: string) => !!(await ctx.db.query('speakUpProjects').withIndex('by_project', q => q.eq('project', project)).unique());
 
-/** Switched off by its person. An agent of theirs follows them. */
+/** Switched off by its person. An agent of theirs follows them. A guest's agents never speak up first. */
 async function isOff(ctx: QueryCtx, me: Person) {
+  if (me.role === 'guest') return true;
   if ((await prefs(ctx, me.pid))?.off) return true;
   return !!me.agentOf && !!(await prefs(ctx, me.agentOf))?.off;
 }
@@ -73,7 +77,7 @@ export async function takeHeadsUp(ctx: MutationCtx, me: Person, to: Person, m: {
   const now = Date.now();
   if (m.kind !== 'note' || m.replyTo) throw refuse('bad-request', 'A heads-up is a note, and answers nothing');
   if (!(await isListed(ctx, project)))
-    throw refuse('heads-up-project', 'Not sent: that project isn’t on your team’s list, and a heads-up is only about one that is. The owner or an admin adds it, from inside it: telepathy speak-up projects add');
+    throw refuse('heads-up-project', 'Not sent: that project isn’t on your team’s list, and a heads-up is only about one that is. The owner adds it, from inside it: telepathy speak-up projects add');
   if (to.pid === me.pid || to.agentOf || to.role === 'guest') throw refuse('rules', 'A heads-up goes to a teammate: not to yourself, an agent or a guest');
   if (await isOff(ctx, me)) throw refuse('heads-up-off', 'Not sent: speaking up first is switched off for you');
   const mutes = (await prefs(ctx, to.pid))?.mutes ?? [];
@@ -91,7 +95,7 @@ export async function takeHeadsUp(ctx: MutationCtx, me: Person, to: Person, m: {
 /**
  * What this person's laptop needs to see who a change touches: everyone's areas, and this person's own recent messages
  * with each teammate (never anyone else's, the owner's included). It matches them there and tells the agent no words.
- * `since`: only messages after it (it keeps the rest).
+ * `since`: only messages after it (it keeps the rest). A guest hears nothing of the team's projects or who looks after what.
  */
 export const look = query({
   args: { pass: v.string(), since: v.optional(v.number()) },
@@ -102,15 +106,16 @@ export const look = query({
     const now = Date.now();
     const since = Math.max(a.since ?? 0, now - RECENT_MS);
     const mine = await prefs(ctx, me.pid);
+    const guest = me.role === 'guest';
     const areas = [];
     const muted_by = []; // whose agents' heads-ups to skip without asking: the board would refuse them
-    for (const p of await ctx.db.query('speakUp').take(1000)) {
+    for (const p of guest ? [] : await ctx.db.query('speakUp').take(1000)) {
       if (p.mutes.some(x => x === '*' || x === me.pid || x === me.agentOf)) muted_by.push(p.pid);
       if (!p.areas.length) continue;
       const who = await person(ctx, p.pid);
       if (who && !who.removed && who.approved) areas.push({ person: p.pid, areas: p.areas });
     }
-    const projects = (await ctx.db.query('speakUpProjects').take(PROJECTS)).map(p => p.project);
+    const projects = guest ? [] : (await ctx.db.query('speakUpProjects').take(PROJECTS)).map(p => p.project);
     const recent = [];
     // With no project listed nothing is ever matched, so nobody's words are read.
     if (projects.length) for (const kind of ['note', 'question', 'result'] as const) {
@@ -128,13 +133,13 @@ export const look = query({
         if (!m.system && m.from !== m.to) recent.push({ id: m.mid, from: m.from, to: m.to, kind: m.kind, text: m.text.slice(0, 4000), sent_at: m.sentAt });
     }
     // Tasks this person gave a teammate: where each stands changes, so they come whole every time.
-    const gave = await ctx.db
+    const gave = guest ? [] : await ctx.db
       .query('messages')
       .withIndex('by_from_kind', q => q.eq('from', me.pid).eq('kind', 'task').gt('sentAt', now - RECENT_MS))
       .order('desc')
       .take(50);
     const tasks = gave.filter(m => m.to !== me.pid).map(m => ({ id: m.mid, to: m.to, text: m.text.slice(0, 4000), state: stateOf(m), sent_at: m.sentAt }));
-    return { status: 'ok' as const, now, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, counted(me), now)), mutes: mine?.mutes ?? [], muted_by, projects, areas, recent, tasks };
+    return { status: 'ok' as const, now, guest, on: !(await isOff(ctx, me)), mine_off: mine?.off === true, ...(await room(ctx, counted(me), now)), mutes: mine?.mutes ?? [], muted_by, projects, areas, recent, tasks };
   },
 });
 
@@ -172,25 +177,46 @@ export const mute = mutation({
 });
 
 const PROJECTS = 200;
-const PROJECT = /^[a-z0-9.-]{2,100}(\/[a-z0-9._~-]{1,100}){2,8}$/;
+const LAST_YES = 'speak_up_projects_at'; // when the owner agreed to the last change of the list, by their Mac's clock
 
-/** Puts a project on the team's list, or takes it off. The owner and admins only: it decides what agents may tell the team. */
+/**
+ * Puts a project on the team's list, or takes it off: the owner, with their Touch ID. It decides what agents may tell the
+ * team about, so no agent decides it. `sig` signs this board, the project and which of the two, at the moment they agreed
+ * (`at`), and is good for a minute. One from before the last change is refused, so none can be used again.
+ */
 export const setProject = mutation({
-  args: { pass: v.string(), project: v.string(), listed: v.boolean() },
+  args: { pass: v.string(), project: v.string(), listed: v.boolean(), at: v.optional(v.number()), sig: v.optional(v.string()) },
   handler: async (ctx, a) => {
     const { person: me } = await requireLaptop(ctx, a.pass);
-    if (!isAdmin(me)) throw refuse('forbidden', 'The owner or an admin keeps the list of projects');
-    if (!PROJECT.test(a.project) || a.project.split('/').some(s => s === '.' || s === '..'))
-      throw refuse('bad-request', 'A project is where it lives, in full: github.com/acme/web');
-    const had = await ctx.db.query('speakUpProjects').withIndex('by_project', q => q.eq('project', a.project)).unique();
-    if (a.listed && !had) {
-      if ((await ctx.db.query('speakUpProjects').take(PROJECTS)).length === PROJECTS) throw refuse('bad-request', `Up to ${PROJECTS} projects`);
-      await ctx.db.insert('speakUpProjects', { project: a.project, by: me.pid, at: Date.now() });
-    } else if (!a.listed && had) await ctx.db.delete('speakUpProjects', had._id);
-    if (a.listed !== !!had) await log(ctx, me.pid, a.listed ? 'project.listed' : 'project.unlisted', {});
-    return { ok: true, project: a.project, listed: a.listed, changed: a.listed !== !!had };
+    if (me.role !== 'owner' || me.agentOf) throw refuse('forbidden', 'Nothing changed. Only the team’s owner keeps the list of projects.');
+    const project = projectAddress(a.project);
+    if (!project) throw refuse('bad-request', 'A project is where it lives, in full: github.com/acme/web');
+    const noTouch = () => refuse('touch-id', 'Nothing changed. Changing the list of projects takes the owner’s Touch ID.');
+    if (!a.sig || !a.at) throw noTouch();
+    const had = await ctx.db.query('speakUpProjects').withIndex('by_project', q => q.eq('project', project)).unique();
+    if (a.listed === !!had) return { ok: true, project, listed: a.listed, changed: false };
+    const now = Date.now();
+    if (Math.abs(now - a.at) > SKEW_MS) throw refuse('stale', 'Nothing changed. That was asked more than a minute ago, or this laptop’s clock is off.');
+    const touch = await touchKey(ctx);
+    if (!touch || !(await verifySig('p256', touch.publicKey, projectText(thisBoard(), a.listed, project, a.at), a.sig))) throw noTouch();
+    if (a.at <= (await getSetting<number>(ctx, LAST_YES, 0))) throw refuse('changed', 'Nothing changed. The list changed while you were asking. Say it again if you still want this.');
+    if (a.listed && (await ctx.db.query('speakUpProjects').take(PROJECTS)).length === PROJECTS) throw refuse('bad-request', `Up to ${PROJECTS} projects`);
+    if (had) await ctx.db.delete('speakUpProjects', had._id);
+    else await ctx.db.insert('speakUpProjects', { project, by: me.pid, at: now });
+    await setSetting(ctx, LAST_YES, a.at);
+    await log(ctx, me.pid, a.listed ? 'project.listed' : 'project.unlisted', { project });
+    await tellOwner(ctx, me.pid, projectLine(project, a.listed), now);
+    return { ok: true, project, listed: a.listed, changed: true };
   },
 });
+
+/** The board's own line about a change to the list, on every laptop of the owner's and on their board. Nobody else gets
+ * it: a project listed by mistake would be told to the whole team by the very line about it. */
+async function tellOwner(ctx: MutationCtx, pid: string, text: string, now: number) {
+  const { n } = await inboxCount(ctx, pid);
+  const mid = 'm_' + (await sha256(`TP-PROJECTS-1\n${pid}\n${n}\n${now}`)).slice(0, 24);
+  await deliver(ctx, { mid, from: pid, fromDevice: '', to: pid, kind: 'note', text, sentAt: now, sig: '', system: 'projects' });
+}
 
 const AREA = /^[A-Za-z0-9._@/-]{1,80}$/;
 

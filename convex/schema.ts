@@ -160,7 +160,7 @@ export default defineSchema({
     answeredBy: v.optional(v.string()),
     // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it;
     // "permissions" when what someone allows changed, to the team's owner.
-    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'))),
+    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'), v.literal('projects'))),
     // When its person first dealt with it in Claude, and how: read it (Read on its card), replied (Reply), or handed it
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),

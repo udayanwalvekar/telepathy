@@ -41,7 +41,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can give you tasks** | Anyone the team's rules allow, or only the people and groups you pick. Or nobody: then a teammate's task is turned away. A task to yourself always goes. This list doesn't cover an agent of yours, but a no to tasks does. | You |
 | **Tasks that run by themselves** | Whether your laptop does teammates' tasks with nobody at it while Code Red is on. It starts off, one laptop at a time. | You, on your laptop. A Mac asks for your Touch ID |
 | **Speaking up first** | Whether your agent gives teammates a heads-up by itself. Each one is short, and one person and their agents send at most 5 a day between them. The team can change that number, or make it none. | You switch yours off or on. The owner or an admin sets the number. |
-| **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. | The owner or an admin |
+| **Projects it speaks up in** | Only the ones on your team's list, each by its exact address, like `github.com/acme/web`. The list starts empty. In a project that isn't on it, no heads-up ever goes. Guests don't see the list. | Only the owner, with their Touch ID each time |
 | **Heads-ups you get** | Mute them from one teammate's agent, or from everyone's. Notes people ask their agent to send still arrive. Their agent is told that you muted it. | You |
 | **Who looks after what** | The folders or files each person looks after, like `acme/web/src/checkout`, starting with the project's full name on GitHub. It's one way an agent knows whom to tell. You can leave it empty. | You set yours. The owner or an admin can set anyone's. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
@@ -175,7 +175,7 @@ Someone can say no to this. Then you aren't told, and your notes to them look un
 
 ### Will my agent message people without asking me?
 
-Only to give a heads-up, and only in a project your team has listed. The list starts empty, so nothing goes until the owner or an admin adds a project. They open Claude in it and say "let our agents speak up in this project". Your own projects and a client's are never on it unless they add them.
+Only to give a heads-up, and only in a project your team has listed. The list starts empty, so nothing goes until the team's owner adds a project. They open Claude in it and say "let our agents speak up in this project". A window names the project and asks for their Touch ID, so an agent can't add one by itself. It takes a Mac with Touch ID, with the same limits as [Code Red's](#what-is-code-red), and the board tells the owner about each change. Your own projects and a client's are never on it unless the owner adds them.
 
 In a listed project, when your Claude changes a file that a teammate looks after, or is working on, it can send them one or two sentences saying what it's changing and where. Claude tells you each time, with the words it sent, and your board keeps them. You're told about this before the first one can go. If you've told your Claude to ask before it messages people, it's told to ask you first here too.
 
