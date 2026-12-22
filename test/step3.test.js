@@ -607,8 +607,9 @@ describe('step 3: what the person sees in their Claude chat', NEEDS_CLAUDE, () =
     // Claude Code refuses to run a folder's own tests from inside it, so it runs from the temp folder.
     const r = spawnSync('claude', ['plugin', 'test', path.join(ROOT, 'plugin')], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 120_000 });
     const out = `${r.stdout}${r.stderr}`;
-    assert.match(out, /11 pass/, out);
-    assert.match(out, /0 fail/, out);
+    // Every add-on check passes. How many there are grows with each feature, so the number isn't pinned here.
+    assert.match(out, /\b[1-9]\d* pass\b/, out);
+    assert.match(out, /\b0 fail\b/, out);
   });
 });
 
