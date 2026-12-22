@@ -28,6 +28,7 @@ import {
   npxLine,
 } from './install.js';
 import { Need, UI, tilde } from './ui.js';
+import { traceNotice } from '../trace-cli.js';
 
 const STATE = 'join.json';
 
@@ -291,6 +292,10 @@ async function join(words, flags, ui, home) {
         indent: '  ',
         style: ui.dim,
       });
+    // Nothing is recorded before its person was told, and this is where a new laptop's person is.
+    // Run by an agent, nobody has read this yet: the card in Claude Code says it.
+    const traces = ui.interactive ? traceNotice(home) : null;
+    if (traces) ui.para(traces, { lead: '  ', indent: '  ', style: ui.dim });
     return {
       status: 'done',
       you: me.person.name,

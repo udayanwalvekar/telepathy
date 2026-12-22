@@ -12,7 +12,8 @@
 //                                laptop off, why 'clock' or 'bad-key' when it stopped for that. Returns stop().
 //                                onReceipt({ id, to, kind, how, at }) when someone first dealt with a message this
 //                                person sent (how: read, replied, claude).
-//   send(to, text, { kind, replyTo, chat })   send a message to a person, by id (chat: the chat it came from)
+//   send(to, text, { kind, replyTo, chat, trace })   send a message to a person, by id (chat: the chat it came from;
+//                                trace: the one it belongs to)
 //   seen(id, how)                this person dealt with a message in Claude (read, replied, claude): its sender hears
 //   people()                     { people: [{ id, name, group, agent_of }], devices: [{ id, person_id }] }
 //   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
@@ -21,6 +22,8 @@
 //                                onCodeRed(state) hears it live. Each resolves with what the board said, or throws
 //                                with a code ('no-answer' when it can't tell).
 //   claimAnswer(id)              true for exactly one of this person's laptops: that one answers the question
+//   connected()                  whether the connection to the board is up right now
+//   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
 import { Client, homeDir, sentFrom } from './client.js';
@@ -51,6 +54,8 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     codeRed: { read: () => readCodeRed(c, CHAT_MS), switch: on => switchCodeRed(c, on, CHAT_MS), heard: version => heardBy(c, version, undefined, CHAT_MS) },
     settings: () => c.settings(),
     claimAnswer: id => c.claimAnswer(id),
+    connected: () => c.connected(),
+    recordTrace: (mid, record) => c.recordTrace(mid, record),
     close: () => c.close(),
   };
 }

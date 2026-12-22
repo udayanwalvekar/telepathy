@@ -16,6 +16,9 @@ import { chatAbove, takeGrant } from './grants.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
+import { traceForSend } from './trace.js';
+import { isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
+import { traceOf } from './crypto.js';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -136,6 +139,8 @@ Talk:
                                                          (and answer for you, per your locks)
     (who sent what by default; --text adds their words, in a terminal, or in a Claude Code chat whose add-on
      switches the chat's tools off first)
+  telepathy trace <message id | trace id>                follow one piece of work across laptops: each step, when, how
+                                                         long, how it ended (never any words)
   <who> is a name as you'd say it: a first name, a full name, "madhav" for Madhav, "Madhavji". Two matches: it asks.
   A note that looks like it has a key, token or password in it is refused: share those another way.
   Someone has read your note once they deal with it in Claude (Read, Reply or Ask Claude on its card); the chat you
@@ -170,6 +175,8 @@ Answering for you (your locks live only on this laptop):
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
   telepathy locks model <model> | claude <command...> | claude default | login | off
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
+  telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
+  telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: everyone's)
 
 Every command takes --json for agents.`;
 
@@ -232,6 +239,7 @@ async function main() {
     return;
   }
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
+  if (cmd === 'trace' && isTraceSwitch(pos[0])) return traceSwitch(pos[0], { home: homeDir(), out });
   const c = new Client();
   if (cmd === 'join') {
     // The plain form: telepathy join <board address> <invite code> [<vouch secret>]
@@ -387,10 +395,11 @@ async function main() {
         const [who, ...words] = pos;
         if (!who || !words.length) fail(`Usage: telepathy ${cmd} <who> <text>`);
         const kind = cmd === 'ask' ? 'question' : flag('kind') ?? 'note';
-        const m = await c.send(who, words.join(' '), { kind, chat: chatAbove() });
+        // What one turn of a chat sends belongs to one trace (src/trace.js); from anywhere else, each send starts its own.
+        const m = await c.send(who, words.join(' '), { kind, chat: chatAbove(), trace: traceForSend(homeDir()) });
         // Who it really went to: a forgiving name ("Pranav" when only Pranavi is on the team) may not be who was meant.
         const toName = (await nameOf())(m.to);
-        return out({ ok: true, id: m.id, kind: m.kind, to: m.to, to_name: toName }, `Sent to ${toName} (${m.kind}).`);
+        return out({ ok: true, id: m.id, kind: m.kind, to: m.to, to_name: toName, trace: m.trace }, `Sent to ${toName} (${m.kind}).`);
       }
       case 'reply': {
         const [ref, ...words] = pos;
@@ -409,13 +418,16 @@ async function main() {
         }
         if (!orig) fail('No message to reply to.', 'not-found');
         const to = orig.from === me ? orig.to : orig.from;
-        const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: chatAbove() });
+        // A reply stays in the trace of what it answers (the board keeps it there too).
+        const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: chatAbove(), trace: orig.trace ? traceOf(orig) : null });
         // A reply is a way of dealing with a message, from here as from a card: its sender hears it (once; a board
         // older than receipts, or one already dealt with, changes nothing).
         if (orig.to === me) await c.markSeen(orig.id, 'replied').catch(() => {});
         const toName = (await nameOf())(to);
-        return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName }, `Replied to ${toName}.`);
+        return out({ ok: true, id: m.id, reply_to: orig.id, to, to_name: toName, trace: m.trace }, `Replied to ${toName}.`);
       }
+      case 'trace':
+        return await traceCommand(c, { pos, out, fail, nameOf, when, terminal: TERMINAL });
       case 'inbox': {
         const name = await nameOf();
         if (flags.everyone) {
@@ -514,7 +526,12 @@ async function main() {
         const words = TERMINAL;
         // Open chats on this laptop show the same notes and answers as cards.
         const inbox = new Inbox(path.join(homeDir(), 'inbox'), { session: `listen-${process.pid}` });
-        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.trace ? { trace: m.trace } : {}), ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        // As the shared helper does (src/line.js): a question or task shown here leaves a record that it was, not why.
+        const keep = m => {
+          if (inbox.add(card(m)) && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
+            answerer.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
+        };
         const plain = m => {
           if (m.board_line) {
             // The label only in a terminal, where a person reads it; an agent gets fixed words.
@@ -532,15 +549,18 @@ async function main() {
           backend: openBackend(homeDir(), c),
           onResult: (r, m) => {
             if (!r.record) {
-              inbox.add(card(m));
+              keep(m);
               return plain(m);
             }
             inbox.add(answerCard(r.record, m));
             JSON_OUT ? say(JSON.stringify({ type: 'answer', ...answerSummary(r.record, words) })) : say(`\n${describeAnswer(r.record, words)}`);
           },
         });
+        // Steps are kept only once the person has been told: here, in the terminal they read (an agent's output isn't).
+        const notice = words && !JSON_OUT ? traceNotice(homeDir()) : null;
+        answerer.tracer.recover();
+        if (!JSON_OUT) say(`${notice ? `${notice}\n` : ''}Listening. Ctrl-C to stop.`);
         let codeRed;
-        if (!JSON_OUT) say('Listening. Ctrl-C to stop.');
         // Who read what you sent: names and how, never their words.
         const receipt = r => {
           if (JSON_OUT) return say(JSON.stringify({ type: 'receipt', id: r.id, to: r.to, to_name: name(r.to), kind: r.kind, how: r.how, at: r.at }));
@@ -553,11 +573,14 @@ async function main() {
               void answerer.pump();
               return;
             }
-            inbox.add(card(m));
+            keep(m);
             plain(m);
           },
           {
-            onReady: () => void answerer.pump(),
+            onReady: () => {
+              void answerer.pump();
+              void answerer.tracer.flush();
+            },
             onReceipt: receipt,
             also: () =>
               followCodeRed(c, state => {
@@ -582,6 +605,8 @@ async function main() {
         const a = new Answerer({ home: homeDir(), backend: openBackend(homeDir(), c) });
         if (pos[0] === 'send') {
           const rec = await a.sendDraft(pos[1], flag('edit'));
+          // Its record is on its way: a moment for it (if it can't go now, the helper or the next listen sends it).
+          for (let i = 0; i < 60 && a.tracer.flushing; i++) await new Promise(r => setTimeout(r, 50));
           return out({ ok: true, to: rec.from_name }, `Sent to ${rec.from_name}.`);
         }
         if (pos[0] === 'drop') {

@@ -43,8 +43,9 @@ async function twoPorts() {
   }
 }
 
-/** Starts a fresh backend. Returns { url, site, adminKey, stop() }. */
-export async function freshBackend({ dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-backend-')) } = {}) {
+/** Starts a fresh backend. `production`: its errors reach a client as "Server Error", as Convex's own production does.
+ * Returns { url, site, adminKey, stop() }. */
+export async function freshBackend({ dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-backend-')), production = false } = {}) {
   const bin = backendBinary();
   if (!bin) throw new Error('No Convex backend binary cached (run `npx convex dev --local` once)');
   const name = 'tp-test-' + randomBytes(3).toString('hex');
@@ -72,6 +73,7 @@ export async function freshBackend({ dir = fs.mkdtempSync(path.join(os.tmpdir(),
       '--local-storage',
       path.join(dir, 'storage'),
       '--disable-beacon',
+      ...(production ? ['--redact-logs-to-client'] : []),
       path.join(dir, 'db.sqlite3'),
     ],
     { stdio: ['ignore', log, log] },

@@ -27,6 +27,8 @@
 //               { req, op: 'code-red', do: 'status' | 'on' | 'off' | 'heard' }
 //               { req, op: 'grant-text' }: the add-on switched this chat's tools off because a command is about to read
 //                 teammates' words into it; the command may then show them, once, within a minute (see src/grants.js)
+//               { req, op: 'shown', id }: the card that tells the person about traces is on their screen
+//               { req, op: 'turn' }: a turn starts in this chat; what Claude sends in it shares one trace (src/trace.js)
 //
 // Each chat is named by its Claude Code process: notes it takes stay held through a reload of the add-on (a new
 // relay, same chat) and are let go when that process ends.
@@ -42,9 +44,12 @@ import { boardWords, homeDir } from './client.js';
 import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
+import { TRACE_NOTICE, Tracer, keepTurn, markTold, traceState } from './trace.js';
 
 const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line'];
 export { HELPER_STOPPED };
+/** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
+const TOLD_CARD = 't_trace';
 
 /** How a card names someone: an agent always with its person ("Alfred (Udayan's agent)"), so it can't pass for them. */
 export function displayNames(people = []) {
@@ -56,10 +61,10 @@ export function displayNames(people = []) {
 
 /** The card an answer leaves for the person: answered and sent, a draft waiting, or the question when it failed. */
 export function answerCard(rec, m) {
-  const base = { from: rec.from, from_name: rec.from_name, reply_to: null, verified: true, question: rec.question, question_id: rec.qid, files: rec.files ?? [], refused: rec.refused ?? [] };
+  const base = { from: rec.from, from_name: rec.from_name, trace: rec.trace, reply_to: null, verified: true, question: rec.question, question_id: rec.qid, files: rec.files ?? [], refused: rec.refused ?? [] };
   if (rec.status === 'sent') return { ...base, id: `a_${rec.qid}`, kind: 'answered', text: rec.answer, sent_at: rec.sent_at };
   if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at };
-  return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
+  return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, trace: m?.trace ?? rec.trace, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
 }
 
 /**
@@ -70,6 +75,7 @@ export function answerCard(rec, m) {
  */
 export function receiptFor(n, how) {
   if (!n || !['read', 'replied', 'claude'].includes(how)) return null;
+  if (n.board_line === 'trace') return null; // said by this laptop, not by the board: it knows no such message
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
   // they already have the answer, and Done or Don't send isn't the person reading their question.
@@ -122,11 +128,14 @@ export class LineHub {
     this.receiptsOut = new ReceiptQueue(path.join(home, 'receipts-out'));
     this.receiptsOut.prune();
     const answerer = (this.answerer ??= new Answerer({ home, backend }));
+    this.tracer = answerer.tracer ?? new Tracer({ home, backend });
+    this.tracer.recover();
+    this.tellTraces();
     // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
     answerer.onResult = (out, m) => {
       if (out.record) this.inbox.add(answerCard(out.record, m));
-      else if (!out.handled) this.inbox.add(this.asCard(m));
+      else if (!out.handled) this.addCard(m);
       this.showAll();
     };
     // An answer that was running in a helper (or an older chat's helper) that stopped: the question comes back as a card.
@@ -149,7 +158,7 @@ export class LineHub {
           void answerer.pump();
           return;
         }
-        this.inbox.add(this.asCard(m));
+        this.addCard(m);
         this.showAll();
       },
       {
@@ -157,6 +166,7 @@ export class LineHub {
           this.setLine({ type: 'line', state: 'live', me: backend.me });
           // Questions kept earlier and not yet dealt with (a helper stopped halfway): picked up now.
           void answerer.pump();
+          void this.tracer.flush();
           void this.flushReceipts();
         },
         onReceipt: r => void this.onReceipt(r),
@@ -173,6 +183,7 @@ export class LineHub {
     this.tick = setInterval(() => {
       this.reap();
       this.showAll();
+      if (this.lineEvent.state === 'live') void this.tracer.flush();
       void this.flushReceipts();
     }, this.tickMs);
     this.tick.unref?.();
@@ -184,6 +195,24 @@ export class LineHub {
     try {
       const { people } = await this.backend.people();
       this.names = displayNames(people);
+    } catch {}
+  }
+
+  /** A message left for the person. A teammate's question or task leaves a record that it was, and nothing about why. */
+  addCard(m) {
+    const fresh = this.inbox.add(this.asCard(m));
+    if (fresh && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
+      this.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
+  }
+
+  /** Nothing is recorded until the person was told: a card says it, and counts once a chat says it drew it, whole (`shown`).
+   * An add-on from before traces doesn't say so: the card comes back the next time the helper starts. */
+  tellTraces() {
+    try {
+      const { on, told } = traceState(this.home);
+      if (!on || told !== null) return;
+      fs.rmSync(this.inbox.file(TOLD_CARD, 'done'), { force: true });
+      this.inbox.add({ id: TOLD_CARD, from: '', from_name: 'Board', kind: 'trace', board_line: 'trace', text: TRACE_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
     } catch {}
   }
 
@@ -242,6 +271,7 @@ export class LineHub {
       reply_to: m.reply_to ?? null,
       sent_at: m.sent_at,
       verified: m.verified === true,
+      ...(m.trace ? { trace: m.trace } : {}),
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
       // A line the board wrote itself: the card says so, and offers nothing but Done.
       ...(m.board_line ? { board_line: m.board_line } : {}),
@@ -397,6 +427,8 @@ export class LineHub {
       },
       // This chat's own Claude Code process only: a grant never goes to a shell or terminal above it.
       'grant-text': () => (grantText(this.home, chatProcess(c.pid)), { ok: true }),
+      shown: x => (x.id === TOLD_CARD && markTold(this.home), { ok: true }),
+      turn: () => (keepTurn(this.home, (c.claude ??= chatProcess(c.pid))), { ok: true }),
       reply: async x => {
         const text = String(x.text ?? '').trim();
         if (!text) return { ok: false, error: 'Type a reply first' };
@@ -405,7 +437,7 @@ export class LineHub {
         if (n.verified !== true) return { ok: false, error: 'This note’s proof didn’t check out, so it can’t be answered from here' };
         if (!inbox.take(x.id, 'reply')) return { ok: false, error: 'Another chat already has this note' };
         // A reply on an answer card answers the teammate's question itself.
-        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id, chat: c.pid });
+        await this.backend.send(n.from, text, { kind: 'note', replyTo: n.question_id ?? n.id, chat: c.pid, ...(n.trace ? { trace: n.trace } : {}) });
         inbox.done(x.id, 'replied');
         this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };

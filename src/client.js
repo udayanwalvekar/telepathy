@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
-import { joinText, messageText, newId, newKeyPair, newVouchSecret, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
+import { joinText, messageText, newId, newKeyPair, newTraceparent, newVouchSecret, pairCodeOf, sha256, signInText, signText, traceMid, traceOf, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
 const file = (dir, name) => path.join(dir, name);
@@ -122,6 +122,9 @@ export function siteFor(url) {
 /** A one-use invite code, made here: only its hash goes to the team. 128 random bits: the invite is the key. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
 /** Whether the team's board turned a call away only because it's older than this laptop and doesn't know `field`. */
+/** A production board keeps its errors to itself: a laptop hears only "Server Error", also when what it asked for is
+ * something an older board doesn't know. */
+export const hiddenError = e => /\bServer Error\s*(?:Called by client\s*)?$/.test(String(e?.message ?? ''));
 export const olderBoard = (e, field) => new RegExp('extra field `?' + field + '\\b', 'i').test(String(e?.message ?? ''));
 /** How long an invite works (convex/lib.ts INVITE_MS), and how long after it its vouch still counts (VOUCH_GRACE_MS). */
 export const INVITE_MS = 24 * 3600_000;
@@ -530,12 +533,15 @@ export class Client {
     );
   }
 
-  /** Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null } = {}) {
+  /** Sends a message. `trace`: the trace it belongs to (32 hex; a reply passes its parent's); without one it starts its
+   * own. The message's id is made from the trace, so its proof covers it (crypto.js traceMid). `chat`: the Claude Code
+   * chat it was sent from (its process), so a receipt is said there. */
+  async send(to, text, { kind = 'note', replyTo = null, trace = null, chat = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
-    const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
+    const traceparent = newTraceparent(trace);
+    const m = { id: traceMid(traceparent), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const out = await this.call('mutation', api.messages.send, {
+    const args = {
       mid: m.id,
       to: m.to,
       kind,
@@ -543,9 +549,24 @@ export class Client {
       ...(replyTo ? { replyTo } : {}),
       sentAt: m.sent_at,
       sig,
-    });
+    };
+    const out = await this.sendTraced(args, traceparent);
     if (chat) keepSent(this.dir, m.id, chat);
-    return out;
+    return { ...out, trace: traceOf(out) };
+  }
+
+  /** A board from before traces refuses the traceparent (and in production doesn't say why): the same message (same id,
+   * same proof, so it can't go twice) goes without it. If that works, the next ones do the same for an hour. */
+  async sendTraced(args, trace) {
+    if (this.noTraces > Date.now()) return this.call('mutation', api.messages.send, args);
+    try {
+      return await this.call('mutation', api.messages.send, { ...args, trace });
+    } catch (e) {
+      if (!olderBoard(e, 'trace') && !hiddenError(e)) throw e;
+      const out = await this.call('mutation', api.messages.send, args);
+      this.noTraces = Date.now() + 3600_000;
+      return out;
+    }
   }
 
   /** This person dealt with a message in Claude (how: read, replied or claude): it counts as seen, and its sender hears.
@@ -610,6 +631,7 @@ export class Client {
     const v = await this.verify(m);
     await onMessage({
       ...m,
+      trace: traceOf(m),
       verified: v.ok,
       ...(v.boardLine ? { board_line: v.boardLine } : v.ok ? {} : { proof_problem: v.why }),
       ...(v.newDevice ? { new_device: true, device_code: v.deviceCode } : {}),
@@ -898,6 +920,31 @@ export class Client {
   /** One message I may read. */
   message(id) {
     return this.call('query', api.board.one, { id });
+  }
+  /** Whether this laptop's connection to the board is up at this moment. */
+  connected() {
+    return this._convex?.connectionState().isWebSocketConnected === true;
+  }
+  /** A trace, by its id or by a message in it: who, which laptop, what step, when. Never any words (convex/traces.ts). */
+  trace(id) {
+    return this.callTraces('query', api.traces.one, { id });
+  }
+  /** The record of what this laptop did about a message (src/trace.js). */
+  recordTrace(mid, record) {
+    return this.callTraces('mutation', api.traces.record, { mid, record: JSON.stringify(record) });
+  }
+  /** Deletes the records this person's laptops made in a trace (the owner: everyone's in it). */
+  forgetTrace(id) {
+    return this.callTraces('mutation', api.traces.forget, { id });
+  }
+  /** A board from before traces can't find these, and in production doesn't say so. */
+  async callTraces(kind, fn, args) {
+    try {
+      return await this.call(kind, fn, args);
+    } catch (e) {
+      if (!hiddenError(e) && !/could not find/i.test(String(e?.message ?? ''))) throw e;
+      throw new TelepathyError('old-board', 'Your team’s board couldn’t do that. If it doesn’t have traces yet, its owner updates it with: telepathy setup');
+    }
   }
   /** The latest messages in a conversation (thread key "a|b"). */
   history(thread) {

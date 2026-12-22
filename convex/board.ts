@@ -222,6 +222,7 @@ const messageView = (m: Message) => ({
   open: m.open === true,
   answered_at: m.answeredAt ?? null,
   answered_by: m.answeredBy ?? null,
+  trace: m.trace ?? null,
   // When its person first dealt with it in Claude, and how (read, replied, claude): the board's one meaning of seen.
   seen_at: m.seenAt ?? null,
   seen_how: m.seenHow ?? null,
