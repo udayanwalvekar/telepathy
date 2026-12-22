@@ -69,7 +69,12 @@ async function chat([$, on]: Kit, { answer, ran, attached = true }: { answer?: (
     await later(100) // what the add-on still has under way ends before the test does, on a busy computer too
   }
   const type = (args: string, kind = 'composer') => $.command.run({ command: 'code-red', args, origin: { kind } } as never)
-  return { toasts, asked, runs, say, until, type, registered: () => registered }
+  /** The relay ends: the helper stopped, or is being updated. */
+  const end = () => {
+    pieces.push({ exit: { code: 0 } })
+    wake?.()
+  }
+  return { toasts, asked, runs, say, end, until, type, registered: () => registered }
 }
 
 test('/code-red off: the helper switches it off, says so, then how many laptops heard', async (...kit) => {
@@ -114,6 +119,17 @@ for (const [why, how] of [
     expect(c.runs[0]!.slice(3)).toEqual(['telepathy-code-red', '', 'code-red', 'off', '--json'])
     expect(c.toasts.slice(1)).toEqual(['Code Red is off. You switched it off just now.', 'All 2 laptops heard it.'])
   })
+
+test('the relay ends while /code-red off is on its way: the command does it', async (...kit) => {
+  const c = await chat(kit, { ran: () => COMMAND_OFF })
+  const typed = c.type('off')
+  await c.until(() => c.asked.length === 1)
+  c.end()
+  await typed
+  await c.until(() => c.runs.length >= 1 && c.toasts.length >= 3)
+  expect(c.runs.length).toBe(1)
+  expect(c.toasts.slice(1)).toEqual(['Code Red is off. You switched it off just now.', 'All 2 laptops heard it.'])
+})
 
 test('a helper that says nothing for 6 s: the command does it', async (...kit) => {
   const [, on] = kit
