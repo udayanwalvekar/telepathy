@@ -15,11 +15,12 @@ export const passMsFor = (kind: 'laptop' | 'browser') =>
       ? BROWSER_PASS_MS
       : PASS_MS;
 export const LINK_MS = 5 * 60_000; // a link that opens the board works once, for five minutes
-export const PAIR_MS = 15 * 60_000; // a browser waiting for approval gives up after fifteen minutes
-export const INVITE_MS = 7 * 24 * 3600_000;
+// An invite is the key: whoever uses it first is in. So it works once, for one day.
+export const INVITE_MS = 24 * 3600_000;
 export const MAX_TEXT = 20_000;
 
-export const refuse = (code: string, message: string) => new ConvexError({ code, message });
+export const refuse = (code: string, message: string, more: Record<string, string> = {}) =>
+  new ConvexError({ ...more, code, message });
 
 const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 
@@ -68,6 +69,12 @@ export const signInText = (did: string, passHash: string, time: number, nonce: s
 export const boardText = (token: string, publicKey: string, alg: string, time: number) =>
   ['TP-BOARD-1', token, publicKey, alg, String(time)].join('\n');
 export const waitText = (did: string) => ['TP-WAIT-1', did].join('\n');
+// A laptop vouches for the next laptop of its person. When it makes the invite, it makes a one-time key from the
+// invite's code (which never comes here) and signs "this key's laptop is mine" (vouchText). The new laptop signs its own
+// key with that one-time key when it joins (vouchedText). Teammates' laptops check both against the key they pinned for
+// the old laptop, so the team's project can't add a laptop to someone's name and have it trusted.
+export const vouchText = (pid: string, vouchKey: string, until: number) => ['TP-VOUCH-1', pid, vouchKey, String(until)].join('\n');
+export const vouchedText = (did: string, publicKey: string, vouchKey: string) => ['TP-VOUCH-2', did, publicKey, vouchKey].join('\n');
 // A message's proof covers who sent it (the person and their laptop) and who it's for, so the team's project can't
 // relabel a message as someone else's or hand one person's message to another.
 export const messageText = (m: {

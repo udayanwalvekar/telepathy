@@ -5,15 +5,16 @@
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { action, internalMutation, internalQuery } from './_generated/server';
-import { INVITE_MS, SKEW_MS, device, inboxCount, joinText, log, pairCode, passMsFor, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig } from './lib';
+import { INVITE_MS, SKEW_MS, device, inboxCount, joinText, log, pairCode, passMsFor, person, refuse, sameName, sha256, signInText, useNonce, verifyEd, verifySig, vouchedText } from './lib';
 import { slowDown } from './limits';
 
 const fresh = (time: number) => Math.abs(Date.now() - time) <= SKEW_MS;
 const hex = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
 
-/** Joins with an invite. Every new laptop waits for approval: the person approving checks the pairing code
- * matches what this laptop shows, so an invite that was forwarded or copied gets nobody in. Only the owner's
- * very first laptop, joining with the invite made by whoever deployed the project, is active at once. */
+/** Joins with an invite. The invite is the key (his words, 22 Dec 2026: "Can the link go from anywhere? I can copy
+ * paste it, send it via email, send it via anything."): the laptop that uses it first is in at once, with no code to
+ * check. So an invite works once, for a day, and dies with the laptop that made it. Someone who finds theirs already
+ * used is told so, and whoever invited them can remove whoever got in. The new laptop tells its inviter it joined. */
 const joinArgs = {
   invite: v.string(),
   publicKey: v.string(),
@@ -23,8 +24,20 @@ const joinArgs = {
   proof: v.string(),
   pid: v.string(),
   did: v.string(),
+  // For a laptop invite: this laptop's key, signed with the one-time key its person's other laptop vouched for.
+  vouchProof: v.optional(v.string()),
 };
-type Joined = { pid: string; did: string; status: 'active' | 'pending'; name: string; role: string; pairCode: string };
+type Joined = {
+  pid: string;
+  did: string;
+  status: 'active' | 'pending';
+  name: string;
+  role: string;
+  pairCode: string;
+  inviteKind: 'person' | 'laptop' | 'agent';
+  invitedBy: { id: string; name: string } | null;
+  vouched: boolean;
+};
 
 export const join = action({
   args: joinArgs,
@@ -56,7 +69,17 @@ export const joinTx = internalMutation({
     if (!/^p_[0-9a-f]{24}$/.test(a.pid) || !/^d_[0-9a-f]{24}$/.test(a.did)) throw refuse('bad-request', 'Bad ids');
     const hash = await sha256(a.invite);
     const inv = await ctx.db.query('invites').withIndex('by_hash', q => q.eq('hash', hash)).unique();
-    if (!inv || inv.usedAt || inv.expiresAt < Date.now()) throw refuse('bad-invite', 'This invite is used, expired or wrong');
+    if (!inv) throw refuse('bad-invite', 'This invite isn’t one this team made. Check you pasted the whole line.', { why: 'unknown' });
+    // Whoever holds the code may know who sent it: a used or old invite names them, so the person knows whom to ask.
+    const maker = inv.createdBy ? await person(ctx, inv.createdBy) : null;
+    const ask = maker && !maker.removed ? `Ask ${maker.name} for a new one.` : 'Ask for a new one.';
+    if (inv.usedAt) throw refuse('bad-invite', `This invite was already used. ${ask}`, { why: 'used' });
+    if (inv.expiresAt < Date.now()) throw refuse('bad-invite', `This invite ran out: each one works for a day. ${ask}`, { why: 'expired' });
+    if (inv.madeByDevice) {
+      const from = await device(ctx, inv.madeByDevice);
+      if (!from || from.status === 'removed')
+        throw refuse('bad-invite', `This invite came from a laptop that has since been cut off. ${ask}`, { why: 'cut-off' });
+    }
     if (await ctx.db.query('devices').withIndex('by_publicKey', q => q.eq('publicKey', a.publicKey)).unique())
       throw refuse('exists', 'This laptop is already on the team');
     if (await device(ctx, a.did)) throw refuse('exists', 'That laptop id is taken');
@@ -85,10 +108,16 @@ export const joinTx = internalMutation({
         agentOf: inv.kind === 'agent' ? inv.forPid : undefined,
       });
     }
-    const status: 'active' | 'pending' = inv.role === 'owner' && !inv.createdBy ? 'active' : 'pending';
-    if (status === 'active') {
-      const me = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
-      if (me) await ctx.db.patch('people', me._id, { approved: true });
+    // The invite lets this laptop in: no pairing code waits for anyone's approval.
+    const status = 'active' as const;
+    const me = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
+    if (me && !me.approved) await ctx.db.patch('people', me._id, { approved: true });
+    // Another laptop of someone's: kept with the vouch its old laptop made, if the new one proved it holds that key.
+    let vouch;
+    if (inv.kind === 'laptop' && inv.vouch && inv.madeByDevice && a.vouchProof !== undefined) {
+      if (!(await verifyEd(inv.vouch.key, vouchedText(a.did, a.publicKey, inv.vouch.key), a.vouchProof)))
+        throw refuse('bad-proof', 'This laptop’s vouch doesn’t match the invite');
+      vouch = { by: inv.madeByDevice, ...inv.vouch, proof: a.vouchProof };
     }
     await ctx.db.insert('devices', {
       did: a.did,
@@ -98,15 +127,27 @@ export const joinTx = internalMutation({
       kind: 'laptop',
       status,
       alg: 'ed25519',
+      approvedBy: inv.createdBy ?? pid,
       invitedBy: inv.createdBy,
       inviteKind: inv.kind,
+      vouch,
       // A new laptop starts after what its person already has: its other laptops took the older messages.
       cursor: (await inboxCount(ctx, pid)).n,
     });
     await ctx.db.patch('invites', inv._id, { usedAt: Date.now() });
-    await log(ctx, pid, 'device.joined', { did: a.did, status });
+    await log(ctx, pid, 'device.joined', { did: a.did, status, kind: inv.kind, by: inv.createdBy });
     const p = await ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();
-    return { pid, did: a.did, status, name: p!.name, role: p!.role, pairCode: await pairCode(a.publicKey) };
+    return {
+      pid,
+      did: a.did,
+      status,
+      name: p!.name,
+      role: p!.role,
+      pairCode: await pairCode(a.publicKey),
+      inviteKind: inv.kind,
+      invitedBy: maker && !maker.removed ? { id: maker.pid, name: maker.name } : null,
+      vouched: !!vouch,
+    };
   },
 });
 

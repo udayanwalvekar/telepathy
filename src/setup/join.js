@@ -2,13 +2,13 @@
 //
 //   1. Finds the team's project from the invite link (<site>/join#<code>; the code never reaches a server).
 //   2. Makes this laptop's key (it never leaves the laptop) and joins with the invite.
-//   3. Shows the pairing code: the person who invited them checks it matches and approves it. A forwarded invite gets
-//      nobody in.
-//   4. Asks their two questions while they wait: which folders their agent may read to answer teammates, and whether
-//      answers go by themselves or wait for them. Saved as their locks (~/.telepathy/locks.json, mode 600).
+//   3. The invite is the key: the laptop is in at once (since 0.1.2; a board older than that still shows a pairing code
+//      that whoever invited them approves). An invite works once, for a day.
+//   4. Asks their two questions: which folders their agent may read to answer teammates, and whether answers go by
+//      themselves or wait for them. Saved as their locks (~/.telepathy/locks.json, mode 600).
 //   5. Installs the `telepathy` command, the Claude Code add-on and the Telepathy skills (Claude and Codex): the copy
 //      that's running, or what they passed with --source. Never what the team's board names.
-//   6. Waits for the approval, then they're in.
+//   6. Tells whoever invited them, in a note, that they joined (another laptop of theirs: a note to themselves).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,12 +121,16 @@ async function join(words, flags, ui, home) {
       if (info.version && info.version !== VERSION)
         ui.skip(`Your team runs Telepathy ${info.version}; this is ${VERSION}.`);
       const s = ui.step('Joining the team');
-      const out = await client.join(info.cloud, inv.code, { label: laptopName(), site: info.site || inv.site });
+      const label = laptopName();
+      const out = await client.join(info.cloud, inv.code, { label, site: info.site || inv.site });
       Object.assign(st, {
         site: info.site || inv.site,
         code: inv.code,
         pairCode: out.pairCode,
         name: out.person.name,
+        label,
+        inviteKind: out.inviteKind,
+        invitedBy: out.invitedBy,
         joinedAt: Date.now(),
       });
       save();
@@ -135,7 +139,7 @@ async function join(words, flags, ui, home) {
       throw new ConvexStepError('other-team', `This laptop is already on another Telepathy team (${client.site}).`);
     }
 
-    // ---------- 3. The pairing code, and the approval, waited for live ----------
+    // ---------- 3. In at once; a board older than 0.1.2 still has someone approve a pairing code ----------
     let status = await currentStatus(client);
     const code = st.pairCode;
     const tell = [
@@ -256,10 +260,23 @@ async function join(words, flags, ui, home) {
         status === 'cut-off' ? 'This laptop was cut off from the team.' : `This laptop can’t sign in (${status}).`,
       );
     const me = await client.me();
+    // ---------- 6. Tell whoever invited them ----------
+    let told = st.announced ?? null;
+    if (!st.announced) {
+      try {
+        if (await client.announceJoined({ inviteKind: st.inviteKind, invitedBy: st.invitedBy, label: st.label ?? laptopName() }))
+          told = st.inviteKind === 'laptop' ? 'you' : (st.invitedBy?.name ?? null);
+      } catch {
+        // Their rules may not let a new member write first: they're in all the same.
+      }
+      st.announced = told ?? false;
+    }
     st.done = Date.now();
     save();
     ui.line('');
     ui.line(`${ui.mark()}  ${ui.bold(`You’re in, ${me.person.name}`)}`);
+    const said = told === 'you' ? 'Your other laptops got a note that this one joined.' : told ? `${told} got a note that you joined.` : null;
+    if (said) ui.para(said, { lead: '  ', indent: '  ', style: ui.dim });
     const next = nextSteps(st.installed);
     for (const n of next) ui.para(n, { lead: '  ', indent: '  ', style: ui.dim });
     const locks = readLocks(home).locks;
@@ -276,7 +293,7 @@ async function join(words, flags, ui, home) {
       answers: locks.mode,
       folders: locks.folders,
       installed: st.installed,
-      tell_person: ['You’re in.', ...next],
+      tell_person: ['You’re in.', ...(said ? [said] : []), ...next],
     };
   } finally {
     await client.close();

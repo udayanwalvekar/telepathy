@@ -9,7 +9,7 @@
 //      laptop joins with it. The deploy key stays only on this laptop (mode 600).
 //   4. The starting point's rules and guidelines are saved, and an invite line is made for each teammate.
 //   5. The `telepathy` command, the Claude Code add-on and the Telepathy skill (Claude and Codex) are installed.
-//   6. The board opens in the browser; its pairing code is checked here and approved.
+//   6. The board opens in the browser, from a one-time link this laptop made (no code to check, since 0.1.2).
 //
 // Every step is saved as it finishes (~/.telepathy/setup.json), so running the same line again picks up where it
 // stopped: after a sign-in, after an answer an agent had to go and ask for, or after Ctrl-C.
@@ -572,7 +572,7 @@ async function installAll(ui, home, spec, st, save) {
   };
 }
 
-/** Opens the owner's board in their browser and approves it once its pairing code matches. */
+/** Opens the owner's board in their browser, from a one-time link this laptop made: the link is the sign-in. */
 async function openBoard(ui, client, flags, st, save) {
   if (st.done.boardApproved && !flags.board) return { approved: true, site: client.site };
   const link = await client.boardLink();
@@ -582,29 +582,21 @@ async function openBoard(ui, client, flags, st, save) {
       approved: false,
       link: link.url,
       expires_at: link.expiresAt,
-      tell_person: [
-        `Open your board: ${link.url}`,
-        'It works once, for five minutes. The browser shows a six-digit code; tell me the code and I’ll approve it.',
-      ],
-      then: 'When the person reads you the code from their browser: telepathy approve <code>',
+      tell_person: [`Open your board: ${link.url}`, 'It works once, for five minutes.'],
     };
   }
   ui.line('');
   ui.line(ui.bold('Your board'));
   ui.whole(`  ${ui.sky(link.url)}`);
   ui.line(
-    ui.dim(
-      opened
-        ? '  Opened in your browser. Press Continue there.'
-        : '  Open it in your browser (it works once, for five minutes) and press Continue.',
-    ),
+    ui.dim(opened ? '  Opened in your browser.' : '  Open it in your browser. It works once, for five minutes.'),
   );
   const s = ui.step('Waiting for your browser');
   let state = null;
   const end = Date.now() + 5 * 60_000;
   while (Date.now() < end) {
     state = await client.linkState(link.hash);
-    if (state.state === 'waiting' || state.state === 'approved') break;
+    if (state.state === 'approved' || state.state === 'gone') break;
     await new Promise(r => setTimeout(r, 1000));
   }
   if (state?.state === 'approved') {
@@ -613,41 +605,8 @@ async function openBoard(ui, client, flags, st, save) {
     s.done('Board open in your browser');
     return { approved: true, site: client.site };
   }
-  if (state?.state !== 'waiting') {
-    s.fail('The browser didn’t open the board. Ask your agent to “open my board” any time.');
-    return { approved: false, link: link.url };
-  }
-  s.done('Your browser opened the board');
-  let yes;
-  try {
-    yes = await ui.pick({
-      id: 'board-code',
-      question: `Does your browser show ${state.pairCode}?`,
-      short: 'Board code',
-      hint: 'Only approve a code you can see on your own screen.',
-      options: [
-        { value: 'yes', label: `Yes, it shows ${state.pairCode}` },
-        { value: 'no', label: 'No, it shows something else' },
-      ],
-    });
-  } catch (e) {
-    if (!(e instanceof Need)) throw e;
-    return {
-      approved: false,
-      link: link.url,
-      tell_person: [`Your browser shows a code. If it’s ${state.pairCode}, tell me and I’ll approve it.`],
-      then: `When the person confirms the code: telepathy approve ${state.pairCode}`,
-    };
-  }
-  if (yes !== 'yes') {
-    ui.warn('Not approved. That browser stays locked out; ask your agent to “open my board” for a new link.');
-    return { approved: false };
-  }
-  await client.approve(state.did);
-  st.done.boardApproved = true;
-  save();
-  ui.ok('Board open in your browser');
-  return { approved: true, site: client.site };
+  s.fail('The browser didn’t open the board. Ask your agent to “open my board” any time.');
+  return { approved: false, link: link.url };
 }
 
 function handover(ui, { st, A, target, invites, point, installed, board, client }) {
@@ -671,7 +630,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
   if (lines.length) {
     ui.line('');
     ui.line(ui.bold('Send each person their own line'));
-    ui.para('They paste it into their Claude. It works once, for seven days, and only after you approve their code.', {
+    ui.para('They paste it into their Claude, and they’re in. Each line works once, for one day. You get a note when they join.', {
       lead: '  ',
       indent: '  ',
       style: ui.dim,

@@ -95,10 +95,10 @@ export const JOIN_HTML = `<!doctype html>
 <li>Open Claude Code or Codex on your laptop.</li>
 <li>Paste this line and send it.
 <div class="line"><code id="line"></code><button id="copy" type="button">Copy</button></div></li>
-<li>Your agent sets everything up and shows a six-digit code. Tell it to the person who invited you. Once they approve it, you’re in.</li>
+<li>Your agent sets everything up, and you’re in. The person who invited you gets a note that you joined.</li>
 </ol>
 <p id="broken" class="warn" hidden>This link is missing its invite code. Ask the person who invited you to send the whole line again.</p>
-<p class="small">Works on a Mac or Linux laptop with Claude Code or Codex. The invite works once, for seven days, and only after the person who invited you approves your code.</p>
+<p class="small">Works on a Mac or Linux laptop with Claude Code or Codex. The invite works once, for one day. Keep it to yourself: whoever uses it first gets in.</p>
 </div>
 </main>
 <script>${JOIN_SCRIPT}</script>

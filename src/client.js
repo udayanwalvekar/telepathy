@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
-import { joinText, messageText, newId, newKeyPair, pairCodeOf, sha256, signInText, signText, verifyText, waitText } from './crypto.js';
+import { joinText, messageText, newId, newKeyPair, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
 const file = (dir, name) => path.join(dir, name);
@@ -95,8 +95,9 @@ export class Seen {
 
 /**
  * The keys this laptop pinned (~/.telepathy/pins.json): for each laptop id, whose it is (person_id), its key, when it
- * was first seen and whether it's trusted. A teammate's first laptop is trusted on first sight; a laptop that shows up
- * later for someone who already has one is a new laptop until the person says `telepathy trust`.
+ * was first seen and whether it's trusted. A teammate's first laptop is trusted on first sight. A laptop that shows up
+ * later for someone who already has one is trusted when a trusted laptop of theirs vouched for it (vouchHolds), else
+ * it's a new laptop until the person says `telepathy trust`.
  */
 export function readPins(dir) {
   const raw = readJson(file(dir, 'pins.json'), {});
@@ -116,8 +117,31 @@ export function siteFor(url) {
   return u.origin;
 }
 
-/** A one-use invite code, made here: only its hash goes to the team. */
+/** A one-use invite code, made here: only its hash goes to the team. 128 random bits: the invite is the key. */
 export const newInviteCode = () => 'tp_' + randomBytes(16).toString('hex');
+/** Whether the team's board turned a call away only because it's older than this laptop and doesn't know `field`. */
+const olderBoard = (e, field) => new RegExp(`extra field \`?${field}\b`, 'i').test(String(e?.message ?? ''));
+/** How long an invite works (convex/lib.ts INVITE_MS). */
+export const INVITE_MS = 24 * 3600_000;
+
+/**
+ * Whether a teammate's laptop `d` (from the team's list) was vouched for by another laptop of the same person that this
+ * laptop already trusts: that laptop's pinned key signed the one-time key, and the one-time key signed `d`'s key. Never
+ * the team's word: a vouch key used for more than one laptop, or a vouching laptop that's been cut off, counts for none.
+ */
+export function vouchHolds(d, pins, devices) {
+  const v = d?.vouch;
+  if (!v || typeof v !== 'object' || ![v.by, v.key, v.sig, v.proof].every(x => typeof x === 'string')) return false;
+  if (devices.filter(x => x.vouch?.key === v.key).length !== 1) return false;
+  const by = pins[v.by];
+  if (!by || by.trusted !== true || by.person_id !== d.person_id || v.by === d.id) return false;
+  const now = devices.find(x => x.id === v.by);
+  if (!now || now.status === 'removed' || now.person_id !== d.person_id) return false;
+  return (
+    verifyText(by.key, vouchText({ pid: d.person_id, key: v.key, until: v.until }), v.sig) &&
+    verifyText(v.key, vouchedText({ did: d.id, publicKey: d.public_key, key: v.key }), v.proof)
+  );
+}
 
 export class Client {
   constructor(dir = homeDir()) {
@@ -158,10 +182,21 @@ export class Client {
     }
     const time = Date.now();
     const proof = signText(j.privateKey, joinText({ invite, publicKey: j.publicKey, time }));
+    // If this is another laptop of someone's, their old laptop vouched for the one-time key made from this invite's
+    // code: this laptop's key, signed with it, lets teammates trust it without asking anyone.
+    const vk = vouchKeyFrom(invite);
+    const vouchProof = signText(vk.privateKey, vouchedText({ did: j.did, publicKey: j.publicKey, key: vk.publicKey }));
     const c = new ConvexClient(url, { unsavedChangesWarning: false, logger: CONVEX_LOGS });
+    const args = { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did };
     let out;
     try {
-      out = await c.action(api.auth.join, { invite, publicKey: j.publicKey, name, label, time, proof, pid: j.pid, did: j.did });
+      try {
+        out = await c.action(api.auth.join, { ...args, vouchProof });
+      } catch (e) {
+        // A board older than 0.1.2 doesn't know vouches: join it the old way.
+        if (!olderBoard(e, 'vouchProof')) throw e;
+        out = await c.action(api.auth.join, args);
+      }
     } catch (e) {
       const err = wrap(e);
       if (err.code === 'bad-invite' || err.code === 'exists') {
@@ -173,7 +208,15 @@ export class Client {
       await c.close();
     }
     this._keep({ url, site, did: out.did, pid: out.pid, name: out.name, publicKey: j.publicKey, privateKey: j.privateKey });
-    return { status: out.status, pairCode: out.pairCode, person: { id: out.pid, name: out.name, role: out.role } };
+    return {
+      status: out.status,
+      pairCode: out.pairCode,
+      person: { id: out.pid, name: out.name, role: out.role },
+      // A board older than 0.1.2 doesn't say these.
+      inviteKind: out.inviteKind ?? null,
+      invitedBy: out.invitedBy ?? null,
+      vouched: !!out.vouched,
+    };
   }
 
   _keep({ url, site, did, pid, name, publicKey, privateKey }) {
@@ -277,6 +320,17 @@ export class Client {
       const trusted = !had || d.id === this.identity?.did || !known;
       pins[d.id] = { person_id: d.person_id, key: d.public_key, first_seen: now, trusted };
       changed = true;
+    }
+    // A laptop a trusted laptop of the same person vouched for is trusted too (and one it vouched for, and so on).
+    for (let more = true; more; ) {
+      more = false;
+      for (const d of out.devices) {
+        const p = pins[d.id];
+        if (!p || p.trusted || p.key !== d.public_key || p.person_id !== d.person_id || !vouchHolds(d, pins, out.devices)) continue;
+        p.trusted = true;
+        p.vouched_by = d.vouch.by;
+        changed = more = true;
+      }
     }
     if (changed) writePrivate(file(this.dir, 'pins.json'), pins);
     this._people = out;
@@ -497,10 +551,40 @@ export class Client {
     };
   }
 
+  /**
+   * Tells whoever made the invite that this laptop joined, in a note signed by this laptop: a new person or agent tells
+   * their inviter, another laptop of yours tells you (each of your laptops sees it). If someone else got in with an
+   * invite, that's how its maker finds out. Returns whether a note went.
+   */
+  async announceJoined({ inviteKind, invitedBy, label }) {
+    const where = String(label ?? '').trim() || 'a laptop';
+    if (inviteKind === 'laptop') {
+      await this.send(this.identity.pid, `Your laptop “${where}” joined the team.`);
+      return true;
+    }
+    if (!invitedBy?.id || invitedBy.id === this.identity.pid) return false;
+    await this.send(invitedBy.id, `${this.identity.name ?? 'Someone'} joined the team from ${where}.`);
+    return true;
+  }
+
   // The owner's and admins' tools. The team's functions decide who may use each.
   async invite({ kind = 'person', name, role, group } = {}) {
     const code = newInviteCode();
-    await this.call('mutation', api.team.invite, { hash: sha256(code), kind, name, role, group });
+    // Another laptop of mine: this laptop vouches for whichever laptop joins with this code (see vouchHolds).
+    let vouch;
+    if (kind === 'laptop') {
+      const key = vouchKeyFrom(code).publicKey;
+      const until = Date.now() + INVITE_MS;
+      vouch = { key, until, sig: signText(this.identity.privateKey, vouchText({ pid: this.identity.pid, key, until })) };
+    }
+    const args = { hash: sha256(code), kind, name, role, group };
+    try {
+      await this.call('mutation', api.team.invite, { ...args, ...(vouch ? { vouch } : {}) });
+    } catch (e) {
+      // A board older than 0.1.2 doesn't know vouches: the laptop joins the old way, and teammates trust it by hand.
+      if (!vouch || !olderBoard(e, 'vouch')) throw e;
+      await this.call('mutation', api.team.invite, args);
+    }
     return code;
   }
   devices() {
@@ -515,7 +599,7 @@ export class Client {
     const base = (site || this.site).replace(/\/+$/, '');
     return { url: `${base}/board#t=${token}`, expiresAt, hash };
   }
-  /** What became of a board link: not opened, a browser waiting with its pairing code, or approved. */
+  /** What became of a board link: not opened, or opened (approved). */
   linkState(hash) {
     return this.call('query', api.board.linkState, { hash });
   }

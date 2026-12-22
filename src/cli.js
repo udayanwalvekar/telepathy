@@ -3,6 +3,7 @@
 // every command answers in JSON with --json, for agents.
 process.removeAllListeners('warning'); // Node's built-in SQLite says it's experimental on every start
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { clean, cleanName } from '../plugin/hooks/core.js';
@@ -107,11 +108,13 @@ Talk:
      switches the chat's tools off first)
 
 The team:
-  telepathy people | whoami | devices | pending          who's on it; laptops and browsers; who waits for approval
-  telepathy invite <name> [--role member|admin] [--group Product]   an invite line for someone (owner or admin)
+  telepathy people | whoami | devices                    who's on it; laptops and browsers
+  telepathy invite <name> [--role member|admin] [--group Product]   an invite line for someone (owner or admin):
+                                                         it works once, for a day, and they're in when they use it
   telepathy invite --laptop | --agent <name>             another laptop of yours, or an agent of yours
-  telepathy approve <pairing code> [--for <name>]        let a waiting laptop or browser in, once its code matches
-  telepathy trust <pairing code | who>                   trust a teammate's new laptop (after checking its code with them)
+  telepathy trust <pairing code | who>                   trust a teammate's new laptop that no laptop of theirs vouched for
+                                                         (after checking its code with them)
+  telepathy pending | approve <pairing code> [--for <name>]   a laptop that joined before your board's 0.1.2 and still waits
   telepathy remove <laptop id or code> | remove-person <who>   cut off one laptop, or a person and all their laptops
   telepathy board [--open]                               a one-time link that opens your board in a browser
   telepathy settings                                     the team's rules, guidelines and goals
@@ -195,8 +198,9 @@ async function main() {
       { status: r.status, pair_code: r.pairCode, person: r.person },
       r.status === 'active'
         ? `Joined as ${r.person.name}. This laptop's key is in ${homeDir()}.`
-        : `Joined as ${r.person.name}. This laptop waits for approval.\nPairing code: ${r.pairCode}\nThe person approving checks it shows the same code, then runs: telepathy approve ${r.pairCode}`,
+        : `Joined as ${r.person.name}. This laptop waits for approval (the team's board is older than 0.1.2).\nPairing code: ${r.pairCode}\nThe person approving checks it shows the same code, then runs: telepathy approve ${r.pairCode}`,
     );
+    if (r.status === 'active') await c.announceJoined({ inviteKind: r.inviteKind, invitedBy: r.invitedBy, label: os.hostname() }).catch(() => {});
     return c.close();
   }
   if (!c.joined) fail('This laptop hasn’t joined a team. Paste your invite line into your Claude, or run: telepathy join "<invite link>"', 'not-joined');
@@ -240,8 +244,10 @@ async function main() {
         const line = c.inviteLine(code);
         const who = opts.kind === 'laptop' ? 'your other laptop' : opts.name;
         return out(
-          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 7 },
-          `Send this line to ${who} (it works once, for seven days, and only after you approve their code):\n\n  ${line}\n\nThey paste it into their Claude. Their laptop then shows a six-digit code: once it matches, approve it with  telepathy approve <code>`,
+          { line, for: who, kind: opts.kind ?? 'person', expires_in_days: 1 },
+          opts.kind === 'laptop'
+            ? `Paste this line into Claude on your other laptop. It works once, for a day:\n\n  ${line}\n\nThat laptop is in as soon as it's used, and your teammates' agents trust it, because this laptop vouched for it.`
+            : `Send this line to ${who}, any way you like. It works once, for a day:\n\n  ${line}\n\nThey paste it into their Claude and they're in. You'll get a note when they join. If someone else uses it first, ${who} sees "already used": remove whoever got in with  telepathy remove-person <name>`,
         );
       }
       case 'approve': {
@@ -263,7 +269,7 @@ async function main() {
         const opened = flags.open ? (await import('./setup/install.js')).openInBrowser(url) : false;
         return out(
           { url, expires_at: expiresAt, opened },
-          `Open your board: ${url}\nIt works once, for five minutes. The browser then shows a six-digit code: approve it from this laptop with\n  telepathy approve <the code>`,
+          `${opened ? 'Opened your board in your browser' : 'Open your board'}: ${url}\nIt works once, for five minutes.`,
         );
       }
       case 'trust': {

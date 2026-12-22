@@ -64,6 +64,8 @@ export function detectName() {
 
 /** The laptop's own name, for the list of laptops ("Udayan’s MacBook Pro"). */
 export function laptopName() {
+  // Tests and the pictures on the GitHub page name their made-up laptops.
+  if (process.env.TELEPATHY_LAPTOP_NAME) return process.env.TELEPATHY_LAPTOP_NAME.slice(0, 80);
   if (process.platform === 'darwin') {
     try {
       const r = spawnSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 3000 });

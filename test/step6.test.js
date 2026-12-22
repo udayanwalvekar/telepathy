@@ -27,8 +27,8 @@ import { DENIED, LOCK0, handedOver, lockDenies, lockOnError, lockPersonPrompt, l
 import { okInstall } from '../convex/version.ts';
 import { Answerer, questionPrompt, systemPrompt } from '../src/answerer.js';
 import { openBackend } from '../src/backend.js';
-import { Client, TelepathyError } from '../src/client.js';
-import { messageText, newId, sha256, signInText, signText } from '../src/crypto.js';
+import { Client, TelepathyError, newInviteCode, vouchHolds } from '../src/client.js';
+import { joinText, messageText, newId, newKeyPair, pairCodeOf, sha256, signInText, signText, vouchKeyFrom, vouchText, vouchedText } from '../src/crypto.js';
 import { grantText } from '../src/grants.js';
 import { displayNames, runLine } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
@@ -267,9 +267,31 @@ describe('step 6 on a real board (Convex)', () => {
     assert.equal((await dev.verify(theirs)).ok, true);
   });
 
-  it('3: a teammate’s new laptop shows as new, its questions aren’t answered, until the person trusts it', async () => {
+  it('3: a teammate’s other laptop, added with a line from their own laptop, is trusted by itself, with no code', async () => {
     const { c: second, out } = await newLaptop(kabir);
-    await kabir.approve(out.pairCode);
+    assert.equal(out.status, 'active');
+    assert.equal(out.vouched, true);
+    const q = await second.send('Udayan', 'Did the launch notes go out?', { kind: 'question' });
+    const got = [];
+    const stop = owner.connect(x => got.push(x));
+    await waitFor(() => got.some(x => x.id === q.id));
+    stop();
+    const m = got.find(x => x.id === q.id);
+    assert.equal(m.verified, true);
+    assert.equal(m.new_device, undefined, 'Kabir’s own laptop vouched for it');
+    const pin = JSON.parse(fs.readFileSync(path.join(owner.dir, 'pins.json'), 'utf8'))[second.identity.did];
+    assert.deepEqual([pin.trusted, pin.vouched_by], [true, kabir.identity.did]);
+  });
+
+  it('3: a teammate’s new laptop no laptop of theirs vouched for shows as new, its questions aren’t answered, until the person trusts it', async () => {
+    // A laptop invite with no vouch (as a laptop older than 0.1.2 makes it).
+    const code = newInviteCode();
+    await kabir.call('mutation', anyApi.team.invite, { hash: sha256(code), kind: 'laptop' });
+    const second = new Client(tmpHome());
+    clients.push(second);
+    team.homes.push(second.dir);
+    const out = await second.join(team.url, code);
+    assert.equal(out.vouched, false);
     const q = await second.send('Udayan', 'What is in the launch notes?', { kind: 'question' });
     const got = [];
     const stop = owner.connect(x => got.push(x));
@@ -290,6 +312,78 @@ describe('step 6 on a real board (Convex)', () => {
     const t = await owner.trust(out.pairCode);
     assert.deepEqual(t.map(x => x.code), [out.pairCode]);
     assert.equal((await owner.verify(m)).newDevice, false);
+  });
+
+  it('3: a vouch holds only when the laptop that made it is trusted, the same person’s, still on the team, and both signatures check', () => {
+    const a = newKeyPair();
+    const b = newKeyPair();
+    const code = newInviteCode();
+    const vk = vouchKeyFrom(code);
+    const until = Date.now() + 86_400_000;
+    const P = 'p_' + '1'.repeat(24);
+    const vouch = {
+      by: 'd_a',
+      key: vk.publicKey,
+      until,
+      sig: signText(a.privateKey, vouchText({ pid: P, key: vk.publicKey, until })),
+      proof: signText(vk.privateKey, vouchedText({ did: 'd_b', publicKey: b.publicKey, key: vk.publicKey })),
+    };
+    const A = { id: 'd_a', person_id: P, public_key: a.publicKey, status: 'active' };
+    const B = { id: 'd_b', person_id: P, public_key: b.publicKey, status: 'active', vouch };
+    const pins = { d_a: { person_id: P, key: a.publicKey, trusted: true } };
+    assert.equal(vouchHolds(B, pins, [A, B]), true);
+    // The vouching laptop isn't trusted here, or is pinned as someone else's.
+    assert.equal(vouchHolds(B, { d_a: { ...pins.d_a, trusted: false } }, [A, B]), false);
+    assert.equal(vouchHolds(B, { d_a: { ...pins.d_a, person_id: 'p_' + '2'.repeat(24) } }, [A, B]), false);
+    // The project says the new laptop is someone else's.
+    assert.equal(vouchHolds({ ...B, person_id: 'p_' + '2'.repeat(24) }, pins, [A, B]), false);
+    // The vouching laptop has been cut off, or isn't on the list at all.
+    assert.equal(vouchHolds(B, pins, [{ ...A, status: 'removed' }, B]), false);
+    assert.equal(vouchHolds(B, pins, [B]), false);
+    // The same one-time key used for two laptops counts for neither.
+    const C = { ...B, id: 'd_c', public_key: newKeyPair().publicKey };
+    assert.equal(vouchHolds(B, pins, [A, B, C]), false);
+    // A proof for another laptop's key, a key the project made up, or a vouch signed for someone else: no.
+    assert.equal(vouchHolds({ ...B, public_key: newKeyPair().publicKey }, pins, [A, B]), false);
+    const fake = newKeyPair();
+    const forged = { ...vouch, key: fake.publicKey, proof: signText(fake.privateKey, vouchedText({ did: 'd_b', publicKey: b.publicKey, key: fake.publicKey })) };
+    assert.equal(vouchHolds({ ...B, vouch: forged }, pins, [A, { ...B, vouch: forged }]), false);
+    const other = { ...vouch, sig: signText(a.privateKey, vouchText({ pid: 'p_' + '2'.repeat(24), key: vk.publicKey, until })) };
+    assert.equal(vouchHolds({ ...B, vouch: other }, pins, [A, { ...B, vouch: other }]), false);
+    // Only the invite's code makes the one-time key: the project keeps sha256(code), which isn't it.
+    assert.notEqual(vouchKeyFrom(sha256(code)).publicKey, vk.publicKey);
+  });
+
+  it('3: the project can’t give a laptop invite a vouch its laptop didn’t sign, and a new laptop can’t claim one it can’t prove', async () => {
+    const code = newInviteCode();
+    const vk = vouchKeyFrom(code);
+    const until = Date.now() + 3600_000;
+    const sig = signText(newKeyPair().privateKey, vouchText({ pid: kabir.identity.pid, key: vk.publicKey, until }));
+    await assert.rejects(
+      kabir.call('mutation', anyApi.team.invite, { hash: sha256(code), kind: 'laptop', vouch: { key: vk.publicKey, until, sig } }),
+      e => e.code === 'bad-proof',
+    );
+    // A real vouch, but the laptop that joins proves a key other than the one made from the code.
+    const real = newInviteCode();
+    const realKey = vouchKeyFrom(real).publicKey;
+    const ok = signText(kabir.identity.privateKey, vouchText({ pid: kabir.identity.pid, key: realKey, until }));
+    await kabir.call('mutation', anyApi.team.invite, { hash: sha256(real), kind: 'laptop', vouch: { key: realKey, until, sig: ok } });
+    const j = newKeyPair();
+    const time = Date.now();
+    const http = new ConvexHttpClient(team.url, { logger: false });
+    const did = 'd_' + randomBytes(12).toString('hex');
+    await assert.rejects(
+      http.action(anyApi.auth.join, {
+        invite: real,
+        publicKey: j.publicKey,
+        time,
+        proof: signText(j.privateKey, joinText({ invite: real, publicKey: j.publicKey, time })),
+        pid: 'p_' + randomBytes(12).toString('hex'),
+        did,
+        vouchProof: signText(newKeyPair().privateKey, vouchedText({ did, publicKey: j.publicKey, key: realKey })),
+      }),
+      e => e.data?.code === 'bad-proof',
+    );
   });
 
   it('3: a message the project sends again is refused, after a restart too', async () => {
@@ -326,8 +420,7 @@ describe('step 6 on a real board (Convex)', () => {
 
   // ----- 6 -----
   it('6: every laptop of a person gets every note, not just the first to take it', async () => {
-    const { c: second, out } = await newLaptop(dev);
-    await dev.approve(out.pairCode);
+    const { c: second } = await newLaptop(dev);
     const m = await owner.send('Dev', 'For both of your laptops');
     const one = [];
     let stop = dev.connect(x => one.push(x));
@@ -341,8 +434,7 @@ describe('step 6 on a real board (Convex)', () => {
   });
 
   it('6: one laptop answers each question: the first to claim it on the board', async () => {
-    const { c: second, out } = await newLaptop(ana);
-    await ana.approve(out.pairCode);
+    const { c: second } = await newLaptop(ana);
     const q = await owner.send('Ana', 'Who owns pricing?', { kind: 'question' });
     assert.equal(await ana.claimAnswer(q.id), true);
     assert.equal(await second.claimAnswer(q.id), false);
@@ -382,28 +474,32 @@ describe('step 6 on a real board (Convex)', () => {
 
   // ----- 7 -----
   it('7: only the owner approves or cuts off the owner’s laptops; an admin can’t', async () => {
-    const { c: second, out } = await newLaptop(owner);
-    await assert.rejects(ana.approve(out.pairCode), e => e.code === 'forbidden');
-    await owner.approve(out.pairCode);
+    const { c: second } = await newLaptop(owner);
+    // One that waits (it joined a board older than 0.1.2) is the owner's alone to let in.
+    const pairCode = await waitingFrom(second);
+    await assert.rejects(ana.approve(pairCode), e => e.code === 'forbidden');
+    await owner.approve(pairCode);
     await assert.rejects(ana.removeDevice(second.identity.did), e => e.code === 'forbidden');
     await assert.rejects(ana.removeDevice(owner.identity.did), e => e.code === 'forbidden');
     await owner.removeDevice(second.identity.did);
   });
 
   it('7: another laptop of someone is theirs alone to approve, even for an admin', async () => {
-    const { out } = await newLaptop(kabir);
-    await assert.rejects(ana.approve(out.pairCode), e => e.code === 'forbidden');
-    await assert.rejects(owner.approve(out.pairCode), e => e.code === 'forbidden');
-    await kabir.approve(out.pairCode);
+    const { c } = await newLaptop(kabir);
+    const pairCode = await waitingFrom(c);
+    await assert.rejects(ana.approve(pairCode), e => e.code === 'forbidden');
+    await assert.rejects(owner.approve(pairCode), e => e.code === 'forbidden');
+    await kabir.approve(pairCode);
   });
 
   it('7: a person cuts off their own agent; guests and agents can’t add laptops; an agent never approves', async () => {
     const agent = await addAgent(dev, 'Helper');
     await assert.rejects(gita.invite({ kind: 'laptop' }), e => e.code === 'forbidden');
     await assert.rejects(agent.invite({ kind: 'laptop' }), e => e.code === 'forbidden');
-    const { out } = await newLaptop(dev);
-    await assert.rejects(agent.approve(out.pairCode), e => e.code === 'forbidden');
-    await dev.approve(out.pairCode);
+    const { c } = await newLaptop(dev);
+    const pairCode = await waitingFrom(c);
+    await assert.rejects(agent.approve(pairCode), e => e.code === 'forbidden');
+    await dev.approve(pairCode);
     await dev.removeDevice(agent.identity.did);
     agent.pass = null;
     await assert.rejects(agent.me(), e => e.code === 'cut-off');
@@ -434,6 +530,8 @@ describe('step 6 on a real board (Convex)', () => {
     const meera = new Client(tmpHome());
     clients.push(meera);
     await meera.join(team.url, code);
+    // As if Meera had joined before the board's 0.1.2: still waiting for her code to be approved.
+    await admin().mutation(anyApi.devtools.pend, { did: meera.identity.did, newPerson: true });
     const { people } = await kabir.people();
     assert.ok(!people.some(p => p.name === 'Meera'));
     await assert.rejects(kabir.send(meera.identity.pid, 'hello'), e => e.code === 'no-person');
@@ -565,7 +663,6 @@ describe('step 6 on a real board (Convex)', () => {
       closers.push(() => convex.close());
       const s = new BoardSession(convex, await newBrowserKey(), { onEnd: () => {} });
       const out = await s.redeem(tokenFrom(new URL(url).hash), 'Test browser');
-      await kabir.approve(out.pairCode);
       await s.signIn();
       return { s, did: out.did };
     };
@@ -587,13 +684,20 @@ async function signedBy(from, to, text) {
   return m;
 }
 
-/** An agent of `person`'s, approved by them. */
+/** An agent of `person`'s, in with their line. */
 async function addAgent(person, name) {
   const code = await person.invite({ kind: 'agent', name });
   const agent = new Client(tmpHome());
   const out = await agent.join(person.identity.url, code);
-  await person.approve(out.pairCode);
+  assert.equal(out.status, 'active');
   return agent;
+}
+
+/** Plays a laptop that joined a board older than 0.1.2 and still waits: returns the code its screen shows. */
+async function waitingFrom(c) {
+  await admin().mutation(anyApi.devtools.pend, { did: c.identity.did });
+  c.pass = null;
+  return pairCodeOf(c.identity.publicKey);
 }
 
 // ---------- 4. Teammates' words from the command ----------

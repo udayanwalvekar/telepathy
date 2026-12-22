@@ -56,6 +56,25 @@ export const joinText = ({ invite, publicKey, time }) => ['TP-JOIN-1', invite, p
 /** A laptop that just joined proves it holds its key while it waits for its pairing code to be approved. */
 export const waitText = did => ['TP-WAIT-1', did].join('\n');
 
+/**
+ * A laptop vouches for the next laptop of its person (convex/lib.ts builds the same texts). The one-time key comes from
+ * the invite's code, which only the two laptops see (the team's project keeps only sha256 of the code, and this is a
+ * different hash of it), so the project can't make it, and so can't add a laptop to someone's name that teammates trust.
+ */
+export const vouchText = ({ pid, key, until }) => ['TP-VOUCH-1', pid, key, String(until)].join('\n');
+export const vouchedText = ({ did, publicKey, key }) => ['TP-VOUCH-2', did, publicKey, key].join('\n');
+// An Ed25519 private key as PKCS#8 DER is this header followed by its 32-byte seed (RFC 8410).
+const ED25519_PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
+/** The one-time key made from an invite's code: the same on the laptop that made the invite and the one that uses it. */
+export function vouchKeyFrom(inviteCode) {
+  const seed = createHash('sha256').update('TP-VOUCH-SEED-1\n' + inviteCode).digest();
+  const privateKey = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8, seed]), format: 'der', type: 'pkcs8' });
+  return {
+    publicKey: createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).toString('base64'),
+    privateKey: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+  };
+}
+
 /** The six-digit pairing code both screens show for a laptop, from its public key (convex/lib.ts makes the same). */
 export function pairCodeOf(publicKey) {
   const d = String(parseInt(sha256('TP-PAIR-1\n' + publicKey).slice(0, 8), 16) % 1_000_000).padStart(6, '0');

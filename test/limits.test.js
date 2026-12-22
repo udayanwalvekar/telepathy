@@ -81,7 +81,7 @@ describe('rate limits on the doors without a pass', () => {
     const m = new Client(home());
     clients.push(m);
     const out = await m.join(team.url, await owner.invite({ name: 'Meera' }));
-    assert.equal(out.status, 'pending');
+    assert.equal(out.status, 'active');
   });
 
   it('joining: a real invite with a proof that doesn’t match gets 5 tries in 10 minutes, and isn’t used up by them', async () => {
@@ -93,7 +93,7 @@ describe('rate limits on the doors without a pass', () => {
     clients.push(g);
     await assert.rejects(g.join(team.url, invite), e => e.code === 'slow-down');
     await admin().mutation(anyApi.devtools.clearLimits, {});
-    assert.equal((await g.join(team.url, invite)).status, 'pending');
+    assert.equal((await g.join(team.url, invite)).status, 'active');
   });
 
   it('signing in: forged sign-ins are counted apart (300 a minute) and never hold up a real laptop', async () => {
@@ -170,7 +170,7 @@ describe('rate limits on the doors without a pass', () => {
       const s = new BoardSession(convex, await newBrowserKey());
       await assert.rejects(s.redeem(token, 'Test'), e => e.code === 'slow-down');
       await admin().mutation(anyApi.devtools.clearLimits, {});
-      assert.match((await s.redeem(token, 'Test')).pairCode, /^\d{3}-\d{3}$/);
+      assert.equal((await s.redeem(token, 'Test')).status, 'active');
     } finally {
       await convex.close();
     }
@@ -201,11 +201,10 @@ describe('a join whose answer never arrived', () => {
     const retry = new Client(dir);
     clients.push(retry);
     const again = await retry.join(team.url, invite); // the invite is used: the server says so, and the kept key wins
-    assert.equal(again.status, 'pending');
+    assert.equal(again.status, 'active');
     assert.equal(again.pairCode, out.pairCode);
     assert.equal(retry.identity.did, first.identity.did);
     assert.ok(!fs.existsSync(path.join(dir, 'joining.json')));
-    await owner.approve(out.pairCode);
     await retry.signIn();
   });
 });

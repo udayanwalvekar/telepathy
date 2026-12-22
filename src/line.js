@@ -13,7 +13,8 @@
 //                                         new_device?, device_code?, question?, question_id?, files?, refused?,
 //                                         answer_error? }] }
 //                 kind 'answered' = answered for you and sent; 'draft' = waits for Send
-//                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (`telepathy trust`)
+//                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
+//                             it; `telepathy trust`)
 //               { type: 'result', req, ok, error?, to? }
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }

@@ -107,18 +107,17 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     await owner.setSettings({ rules });
   });
 
-  it('another laptop waits for approval; a lost laptop is cut off at once and its live line hears it', async () => {
+  it('another laptop is in at once with a line from your own laptop; a lost laptop is cut off at once and its live line hears it', async () => {
     const code = await kabir.invite({ kind: 'laptop' });
     const second = new Client(tmpHome());
     clients.push(second);
     const out = await second.join(team.url, code);
-    assert.equal(out.status, 'pending');
-    assert.match(out.pairCode, /^\d{3}-\d{3}$/);
-    await assert.rejects(second.me(), e => e.code === 'pending');
-    // Someone else can't approve Kabir's laptop; Kabir can, from the laptop he already has, by its code.
-    await assert.rejects(guest.approve(out.pairCode), e => e.code === 'forbidden');
-    await kabir.approve(out.pairCode);
+    // No code to approve: the line came from Kabir's own laptop, which vouched for this one.
+    assert.equal(out.status, 'active');
+    assert.equal(out.inviteKind, 'laptop');
+    assert.equal(out.vouched, true);
     assert.equal((await second.me()).person.name, 'Kabir');
+    assert.equal((await kabir.pending()).length, 0, 'nothing waits');
 
     let closed = null;
     let ready = false;
@@ -145,26 +144,76 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     assert.equal(changed.verified, false);
   });
 
-  it('a forwarded invite gets nobody in: the stranger waits, and the code on their screen is not the one approved', async () => {
+  it('the invite is the key: whoever uses it is in at once, and its maker gets a note saying who joined from where', async () => {
     const code = await owner.invite({ name: 'Priya' });
-    const stranger = new Client(tmpHome());
-    clients.push(stranger);
-    const out = await stranger.join(team.url, code);
-    assert.equal(out.status, 'pending');
-    await assert.rejects(stranger.me(), e => e.code === 'pending');
-    await assert.rejects(stranger.send('Udayan', 'hi'), e => e.code === 'pending');
-    // A member can't let a new person in, and a code nobody shows approves nothing.
-    await assert.rejects(kabir.approve(out.pairCode), e => e.code === 'forbidden');
-    await assert.rejects(owner.approve('000-000' === out.pairCode ? '111-111' : '000-000'), e => e.code === 'not-found');
+    const priya = new Client(tmpHome());
+    clients.push(priya);
+    const out = await priya.join(team.url, code, { label: 'Priya’s MacBook Air' });
+    assert.equal(out.status, 'active');
+    assert.deepEqual(out.invitedBy, { id: owner.identity.pid, name: 'Udayan' });
+    assert.equal((await priya.me()).person.name, 'Priya');
+    assert.ok((await owner.people()).people.some(p => p.name === 'Priya'), 'on the team at once');
+    const got = [];
+    const stop = owner.connect(m => got.push(m));
+    assert.equal(await priya.announceJoined({ ...out, label: 'Priya’s MacBook Air' }), true);
+    await waitFor(() => got.some(m => m.from === priya.identity.pid));
+    stop();
+    const note = got.find(m => m.from === priya.identity.pid);
+    assert.equal(note.text, 'Priya joined the team from Priya’s MacBook Air.');
+    assert.equal(note.verified, true);
   });
 
-  it('an invite works once', async () => {
+  it('an invite works once, for a day; a used or old one says so and names who to ask; a wrong one says nothing', async () => {
     const code = await owner.invite({ name: 'Once' });
     const a = new Client(tmpHome());
     const b = new Client(tmpHome());
     clients.push(a, b);
     await a.join(team.url, code);
-    await assert.rejects(b.join(team.url, code), e => e.code === 'bad-invite');
+    await assert.rejects(b.join(team.url, code), e => e.code === 'bad-invite' && e.message === 'This invite was already used. Ask Udayan for a new one.');
+    // One day: 24 hours from when it was made, then it lets nobody in.
+    const old = await owner.invite({ name: 'Late' });
+    const p = await admin().query(anyApi.devtools.peek, {});
+    assert.ok(p.invites > 0);
+    await admin().mutation(anyApi.devtools.age, { invite: sha256(old), ms: 24 * 3600_000 - 60_000 });
+    const c = new Client(tmpHome());
+    clients.push(c);
+    const late = await c.join(team.url, old);
+    assert.equal(late.status, 'active', 'still works just inside its day');
+    const older = await owner.invite({ name: 'Later' });
+    await admin().mutation(anyApi.devtools.age, { invite: sha256(older), ms: 24 * 3600_000 + 1000 });
+    const d = new Client(tmpHome());
+    clients.push(d);
+    await assert.rejects(d.join(team.url, older), e => e.code === 'bad-invite' && /ran out: each one works for a day\. Ask Udayan for a new one\.$/.test(e.message));
+    await assert.rejects(d.join(team.url, 'tp_' + '0'.repeat(32)), e => e.code === 'bad-invite' && !/Udayan/.test(e.message));
+  });
+
+  it('an invite from a laptop that has since been cut off lets nobody in', async () => {
+    const code = await kabir.invite({ kind: 'laptop' });
+    const spare = new Client(tmpHome());
+    clients.push(spare);
+    await spare.join(team.url, code);
+    const fromSpare = await spare.invite({ kind: 'laptop' });
+    await kabir.removeDevice(spare.identity.did);
+    const third = new Client(tmpHome());
+    clients.push(third);
+    await assert.rejects(third.join(team.url, fromSpare), e => e.code === 'bad-invite' && /cut off/.test(e.message));
+  });
+
+  it('a laptop left waiting from before 0.1.2 is still let in only by whoever invited them, or an admin', async () => {
+    const code = await owner.invite({ name: 'Old' });
+    const waiting = new Client(tmpHome());
+    clients.push(waiting);
+    await waiting.join(team.url, code);
+    await admin().mutation(anyApi.devtools.pend, { did: waiting.identity.did, newPerson: true });
+    waiting.pass = null;
+    await assert.rejects(waiting.me(), e => e.code === 'pending');
+    await assert.rejects(waiting.send('Udayan', 'hi'), e => e.code === 'pending');
+    const pairCode = (await owner.pending()).find(d => d.id === waiting.identity.did).pairCode;
+    // A member can't let a new person in, and a code nobody shows approves nothing.
+    await assert.rejects(kabir.approve(pairCode), e => e.code === 'forbidden');
+    await assert.rejects(owner.approve('000-000' === pairCode ? '111-111' : '000-000'), e => e.code === 'not-found');
+    await owner.approve(pairCode);
+    assert.equal((await waiting.me()).person.name, 'Old');
   });
 
   it("removing a person cuts off every laptop of theirs and their agents", async () => {
@@ -172,8 +221,8 @@ describe('Telepathy on Convex: keys, passes, rules and the live line', () => {
     const agent = new Client(tmpHome());
     clients.push(agent);
     const out = await agent.join(team.url, code);
-    // Dev approves his own agent; the agent itself can't approve anything or change the rules.
-    await dev.approve(out.pairCode);
+    // In at once with Dev's own line; the agent itself can't change the rules.
+    assert.equal(out.status, 'active');
     await assert.rejects(agent.setSettings({ guidelines: 'x' }), e => e.code === 'forbidden');
     assert.equal((await agent.me()).person.agent_of, dev.identity.pid);
     await owner.removePerson(dev.identity.pid);

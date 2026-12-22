@@ -85,7 +85,7 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
     assert.match(s, /EXITED 130/);
   });
 
-  it('four pickers, one sign-in-free server, the board’s code checked here, and a summary that fits in 80 columns', async () => {
+  it('four pickers, one sign-in-free server, the board opened with no code, and a summary that fits in 80 columns', async () => {
     start();
     await until(/What’s your team called\?/);
     type('Atlas');
@@ -115,20 +115,21 @@ describe('the owner’s first run, in a terminal', { skip }, () => {
       assert.ok(s.includes(l), l);
     assert.doesNotMatch(s, /What’s it for\?/);
 
-    // A browser opens the link and shows its pairing code.
+    // A browser opens the link: that's the sign-in, so setup finishes with no code to check.
     const convex = new ConvexClient(backend.url, { unsavedChangesWarning: false });
     try {
       const browser = new BoardSession(convex, await newBrowserKey());
-      const { pairCode } = await browser.redeem(tokenFrom(new URL(link).hash), 'Test browser');
-      s = await until(new RegExp(`Does your browser show ${pairCode}\\?`));
-      save('05-board-code');
-      keys('Enter');
+      const out = await browser.redeem(tokenFrom(new URL(link).hash), 'Test browser');
+      assert.equal(out.status, 'active');
       s = await until(/EXITED \d+/, 30_000);
       save('06-done');
       assert.match(s, /EXITED 0/);
+      assert.match(s, /✓ Board open in your browser/);
+      assert.doesNotMatch(s, /Does your browser show|six-digit/);
       assert.match(s, /Atlas is set up/);
+      assert.match(s, /works\s+once,\s+for\s+one\s+day/);
       assert.match(s, /Kabir:\s*\n\s*Join my team on Telepathy: http/);
-      await browser.signIn(); // approved: the browser now signs in
+      await browser.signIn();
     } finally {
       await convex.close();
     }

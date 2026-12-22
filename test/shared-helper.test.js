@@ -28,7 +28,8 @@ import { HELPER_STOPPED, LineHub } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { ask, ping, sockPath, stopDaemon } from '../src/relay.js';
-import { freshTeam, testDeployment, tmpHome, waitFor } from './convex-helpers.js';
+import { anyApi } from 'convex/server';
+import { admin, freshTeam, testDeployment, tmpHome, waitFor } from './convex-helpers.js';
 import { ROOT } from './sandbox.js';
 
 const CLI = path.join(ROOT, 'src', 'cli.js');
@@ -501,15 +502,10 @@ describe('the shared helper: its life, its line, its door', () => {
     const two = [chat(home), chat(home)];
     await waitFor(() => two.every(c => c.state() === 'not-joined'), 10000);
     const helper = (await ping(home)).pid;
-    // The laptop joins: the helper makes way, and the chats come back to one that waits for the laptop's approval
-    // (still connecting, not cut off), then goes live.
+    // The laptop joins, and is in at once: the helper makes way, and the chats come back to one that's live.
     const dev = new Client(home);
-    const r = await dev.join(team.url, await owner.invite({ name: 'Dev' }));
+    await dev.join(team.url, await owner.invite({ name: 'Dev' }));
     await waitFor(async () => (await ping(home))?.pid !== helper && (await ping(home))?.joined === true, 10000);
-    await waitFor(() => two.every(c => c.state() === 'connecting'), 10000);
-    await sleep(2500);
-    assert.ok(two.every(c => c.state() === 'connecting'), two.map(c => c.state()).join());
-    await owner.approve(r.pairCode);
     await waitFor(() => two.every(c => c.state() === 'live'), 20000);
     // Cut off by the team: every chat says so.
     const { devices } = await owner.devices();
@@ -517,6 +513,27 @@ describe('the shared helper: its life, its line, its door', () => {
     await waitFor(() => two.every(c => c.state() === 'cut-off'), 15000);
     for (const c of two) await c.close();
     await dev.close();
+  });
+
+  it('a laptop that joined a board older than 0.1.2 and waits for approval is still connecting, not cut off, until it’s in', async () => {
+    const home = tmpHome();
+    const two = [chat(home), chat(home)];
+    await waitFor(() => two.every(c => c.state() === 'not-joined'), 10000);
+    const helper = (await ping(home)).pid;
+    // Its key arrives as such a join leaves it: on the team, waiting for its code to be approved.
+    const elsewhere = tmpHome();
+    const joining = new Client(elsewhere);
+    await joining.join(team.url, await owner.invite({ name: 'Esha' }));
+    await admin().mutation(anyApi.devtools.pend, { did: joining.identity.did, newPerson: true });
+    await joining.close();
+    fs.copyFileSync(path.join(elsewhere, 'identity.json'), path.join(home, 'identity.json'));
+    await waitFor(async () => (await ping(home))?.pid !== helper && (await ping(home))?.joined === true, 10000);
+    await waitFor(() => two.every(c => c.state() === 'connecting'), 10000);
+    await sleep(2500);
+    assert.ok(two.every(c => c.state() === 'connecting'), two.map(c => c.state()).join());
+    await owner.approve(joining.identity.did);
+    await waitFor(() => two.every(c => c.state() === 'live'), 20000);
+    for (const c of two) await c.close();
   });
 
   it('the socket and the lock are this user’s alone, and a chat must name a live process of its own', async () => {

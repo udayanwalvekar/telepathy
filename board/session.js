@@ -64,7 +64,7 @@ const wrap = e => {
 };
 
 /**
- * One browser's session with the board: redeem a link, wait for approval, sign in, and read.
+ * One browser's session with the board: redeem a link (that's the sign-in), sign in, and read.
  * `convex` is a ConvexClient. `key` is { alg, privateKey, publicKey, did? }.
  * Live views go through `watch`: each gets the current pass, comes back with a new one when the pass is renewed,
  * and stops for good when the browser is cut off (onEnd is told why).
@@ -82,7 +82,7 @@ export class BoardSession {
     this._timer = null;
   }
 
-  /** Redeems a one-time link with this browser's key. The browser now waits for its pairing code to be approved. */
+  /** Redeems a one-time link with this browser's key: the browser is then on the team, as its person's. */
   async redeem(token, label = 'Browser') {
     const did = 'd_' + randomHex(12);
     const time = Date.now();
@@ -96,7 +96,7 @@ export class BoardSession {
     }
   }
 
-  /** Live: this browser's approval. Calls back with { status, pairCode?, until? }. Returns stop(). */
+  /** Live: whether this browser is still on the team. Calls back with { status }. Returns stop(). */
   async watchApproval(cb) {
     const sig = await signWith(this.key, waitText(this.key.did));
     return this.convex.onUpdate('board:pairing', { did: this.key.did, sig }, cb, () => {});

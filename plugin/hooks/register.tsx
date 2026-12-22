@@ -629,7 +629,7 @@ export const register: Register = on => {
           </Text>
           <Text dimColor>{`${kindWord(n)} · sent ${sent}`}</Text>
           {n.verified && n.new_device ? (
-            <Text color="warning">{`New laptop: signed by a laptop of theirs this one hasn’t seen before (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
+            <Text color="warning">{`New laptop: signed by a laptop of theirs that none of their other laptops vouched for (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
           ) : n.verified ? (
             <Text dimColor>Proof checked: signed by a laptop of theirs this one already knew.</Text>
           ) : (
