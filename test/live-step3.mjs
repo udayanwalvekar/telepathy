@@ -17,10 +17,10 @@ import { Answerer } from '../src/answerer.js';
 import { openBackend } from '../src/backend.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = process.argv[2] ?? path.join(os.homedir(), 'Handbooks/open-agent-slack/step3');
+const OUT = process.argv[2] ?? fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-live-'));
 fs.mkdirSync(OUT, { recursive: true });
-// ccd: his own account only (personal_200, "Udayan's Ultra plan"); every other account is passed over.
-const CCD_SKIP = 'main,second,kumar,anshul-g,sudesh-s-two-hundred-dol,vikram,community,storage,kabir,saksham';
+// With ccd as the answerer's Claude: set CCD_SKIP to the ccd accounts it must pass over (none by default).
+const CCD_SKIP = process.env.CCD_SKIP ?? '';
 const say = (...a) => {
   const line = `[${new Date().toISOString().slice(11, 19)}] ${a.join(' ')}`;
   console.log(line);
