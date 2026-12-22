@@ -140,7 +140,13 @@ describe('setup and join, part by part', () => {
         .readFileSync(path.join(ROOT, 'SETUP.md'), 'utf8')
         .matchAll(/@udayanwalvekar\/telepathy@([0-9]+\.[0-9]+\.[0-9]+)/g),
     ].map(m => m[1]);
-    assert.ok(named.length >= 2);
-    assert.deepEqual([...new Set(named)], [v]);
+    // Any npm version the page names is this one; the owner's command runs this version from npm, or (until it is
+    // published there) from GitHub at a full commit.
+    assert.deepEqual([...new Set(named)], named.length ? [v] : []);
+    const page = fs.readFileSync(path.join(ROOT, 'SETUP.md'), 'utf8');
+    assert.ok(
+      new RegExp(`npx -y -- (@udayanwalvekar/telepathy@${v.replace(/\./g, '\\.')}|github:udayanwalvekar/telepathy#[0-9a-f]{40}) setup --json`).test(page),
+      'SETUP.md names the owner’s command',
+    );
   });
 });
