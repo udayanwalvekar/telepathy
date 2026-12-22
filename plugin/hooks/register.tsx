@@ -107,9 +107,11 @@ type Result = { ok: boolean; error?: string; to?: string; code?: string; code_re
 let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
 let seq = 0
 const waiting = new Map<number, (r: Result) => void>()
-// The person's words that may still go after the chat stopped waiting: whose card and what, to say how it ended.
+// What may still land after the chat stopped waiting for it, to say how it ended: the person's words (whose card, and
+// what), or what they saved (the words for when it's kept).
 type Words = { n: CardNote; what: 'reply' | 'answer' }
-const late = new Map<number, Words>()
+type Kept = { saved: string }
+const late = new Map<number, Words | Kept>()
 const inFlight = new Set<string>()
 // What's in the owner's work-email field so far, for its Save button.
 let workEmail = ''
@@ -140,9 +142,9 @@ async function wasLocked($: $) {
   }
 }
 
-/** Asks the helper for something. No answer in time isn't a no: the helper goes on with it. When it's the person's `words`,
- * the chat still says how that ended if the answer comes later. */
-function helper($: $, cmd: Record<string, unknown>, ms = 20_000, words?: Words): Promise<Result> {
+/** Asks the helper for something. No answer in time isn't a no: the helper goes on with it. With `what` it was, the chat
+ * still says how that ended if the answer comes later. */
+function helper($: $, cmd: Record<string, unknown>, ms = 20_000, what?: Words | Kept): Promise<Result> {
   const token = child
   if (!token) return Promise.resolve({ ok: false, error: 'Telepathy isn’t running in this chat' })
   const req = ++seq
@@ -150,7 +152,7 @@ function helper($: $, cmd: Record<string, unknown>, ms = 20_000, words?: Words):
     waiting.set(req, resolve)
     const timer = $.clock.after(ms, () => {
       if (!waiting.delete(req)) return
-      if (words) late.set(req, words)
+      if (what) late.set(req, what)
       resolve({ ok: false, code: 'no-answer', error: 'Telepathy didn’t answer in time' })
     })
     $.process.send({ token, text: JSON.stringify({ ...cmd, req }) + '\n' }).catch(() => {
@@ -202,9 +204,10 @@ async function handle($: $, raw: string) {
     waiting.delete(ev.req)
     const r = { ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red }
     done?.(r)
-    const words = late.get(ev.req)
+    const what = late.get(ev.req)
     late.delete(ev.req)
-    if (words) void sayEnded($, words, r).catch(() => {})
+    if (what && 'saved' in what) void sayKept($, what.saved, r).catch(() => {})
+    else if (what) void sayEnded($, what, r).catch(() => {})
   } else if (ev.type === 'code-red') {
     await heardCodeRed($, ev)
   } else if (ev.type === 'permissions') {
@@ -467,14 +470,20 @@ const toggle = ($: $, item: PermissionsAsk['items'][number]) =>
 const answerPermissions = ($: $, ask: PermissionsAsk) =>
   once('permissions', async () => {
     const sent = permissionsAnswer(ask, await read($, choosing))
-    const out = await helper($, sent)
-    if (!out.ok) {
-      // Their email isn't the team's own after all: the list is what they go through.
-      if (out.code === 'checklist') await update($, choosing, c => ({ ...c, open: true, list: true }))
-      return $.ui.toast(`Not saved: ${reason(out)}`, { timeoutMs: 10_000 })
-    }
-    await answered($, savedWords(ask, sent))
+    const saved = savedWords(ask, sent)
+    await sayKept($, saved, await helper($, sent, 20_000, { saved }))
   })
+
+/** What's known of what they saved, like sayEnded: a slow board can still keep it after the wait. */
+async function sayKept($: $, saved: string, out: Result) {
+  if (out.ok) return answered($, saved)
+  // Their email isn't the team's own after all: the list is what they go through.
+  if (out.code === 'checklist') await update($, choosing, c => ({ ...c, open: true, list: true }))
+  $.ui.toast(notSaved(out), { timeoutMs: 10_000 })
+}
+
+const notSaved = (out: Result) =>
+  out.code === 'no-answer' ? 'No word yet on whether that was saved. If it was, this card goes away.' : `Not saved: ${reason(out)}`
 
 async function answered($: $, words: string) {
   workEmail = ''
@@ -495,15 +504,14 @@ const saveDomain = ($: $, email: string | null) =>
   once('permissions', async () => {
     const typed = email?.trim()
     if (typed === '') return $.ui.toast('Type your work email first.')
-    const out = await helper($, { op: 'team-domain', ...(typed ? { email: typed } : { none: true }) })
-    if (!out.ok) return $.ui.toast(`Not saved: ${reason(out)}`, { timeoutMs: 10_000 })
-    await answered($, typed ? domainSavedWords(typed) : NO_DOMAIN)
+    const saved = typed ? domainSavedWords(typed) : NO_DOMAIN
+    await sayKept($, saved, await helper($, { op: 'team-domain', ...(typed ? { email: typed } : { none: true }) }, 20_000, { saved }))
   })
 
 const answerAuto = ($: $, ask: AutoAsk, yes: boolean) =>
   once(ask.id, async () => {
     const out = await helper($, { op: yes ? 'auto-yes' : 'auto-no', id: ask.id })
-    if (!out.ok) return $.ui.toast(`Not saved: ${reason(out)}`)
+    if (!out.ok) return $.ui.toast(notSaved(out))
     await update($, autoAsking, asks => asks.filter(a => a.id !== ask.id))
     if (yes) await update($, autoOff, off => off.filter(id => id !== ask.id))
     $.ui.toast(yes ? autoYesWords(ask) : autoNoWords(ask), { timeoutMs: 10_000 })
