@@ -1,8 +1,9 @@
-// A person's Touch ID on this Mac, asked for when the owner switches Code Red on, and when anyone lets tasks run by
-// themselves on their Mac (telepathy runs on). A small program (touch-id.swift, compiled here the
-// first time) keeps a key in the Mac's Secure Enclave that signs only after a finger on the sensor. The board knows the
-// key's public half and switches on for nothing else, so an agent on this Mac can make the window appear, and can't
-// answer it. For runs there's no board in it: the signed yes stays on this Mac, and src/runner.js checks it.
+// A person's Touch ID on this Mac, asked for when the owner switches Code Red on or changes the list of projects agents
+// may speak up about, and when anyone lets tasks run by themselves on their Mac (telepathy runs on). A small program
+// (touch-id.swift, compiled here the first time) keeps a key in the Mac's Secure Enclave that signs only after a finger
+// on the sensor. The board knows the key's public half and takes nothing else for these, so an agent on this Mac can
+// make the window appear, and can't answer it. For runs there's no board in it: the signed yes stays on this Mac, and
+// src/runner.js checks it.
 //
 // What this can't stop is a program of this person's that goes round Telepathy, and an agent could write one:
 //   - it can read the deploy key, or put its own program or key in ~/.telepathy/touch-id before setup puts one on the board
@@ -31,6 +32,7 @@ export const touchProgram = home => path.join(dirOf(home), sha256(fs.readFileSyn
 
 const no = message => new TelepathyError('touch-id', `Nothing changed. ${message}`);
 const CODE_RED = { needs: 'Switching Code Red on needs a Mac with Touch ID for now. Off works from any laptop.', refused: 'Touch ID wasn’t given, so Code Red stays off.' };
+const PROJECT = { needs: 'Changing the list of projects needs a Mac with Touch ID for now.', refused: 'Touch ID wasn’t given.' };
 const RUNS = { needs: 'Letting tasks run by themselves on a Mac needs its Touch ID. If the lid is closed, open it and try again.', refused: 'Touch ID wasn’t given.' };
 
 function run(bin, args, ms) {
@@ -76,9 +78,9 @@ async function ask(home, args, ms, words = CODE_RED) {
 export const touchKey = async (home, words) => (await ask(home, ['key', dirOf(home)], 30_000, words)).public_key;
 
 /** Puts this Mac's key on the board, with the board's own deploy key (`target`, see setup/convex.js). */
-export async function registerTouch(home, target, label) {
+export async function registerTouch(home, target, label, words) {
   const { adminCall } = await import('./setup/convex.js');
-  const public_key = await touchKey(home);
+  const public_key = await touchKey(home, words);
   await adminCall(target, 'mutation', 'codeRed:setOnKey', { public_key, label });
   return public_key;
 }
@@ -86,6 +88,39 @@ export async function registerTouch(home, target, label) {
 /** Shows the window, "switch Code Red ON for <team>", and resolves with { at, sig } once the owner's finger agreed. */
 export const touchOn = (home, { board, team, version, activation }) =>
   ask(home, ['on', dirOf(home), board, team ? cleanName(team) : 'your team', String(version), activation ?? ''], 75_000);
+
+/** Makes sure the key on the board is this Mac's, putting it there when there's none yet and this is the Mac that made the
+ * team. `takes`: what the board says about it (codeRed.status, on_with). `what`: what it's for. */
+export async function readyTouch(c, takes, what = { goes: 'Code Red goes on', cant: 'Code Red can’t go on' }) {
+  const here = async () => {
+    const target = (await import('./setup/convex.js')).savedTarget(c.dir);
+    return target?.url === c.identity.url ? target : null; // this is the Mac that made the team
+  };
+  if (!takes.key) {
+    const target = await here();
+    if (!target)
+      throw new TelepathyError('touch-id', `Nothing changed. Run telepathy setup on the computer that made this team: it sets up Touch ID there. If that computer has no Touch ID, ${what.cant} for now.`);
+    await registerTouch(c.dir, target, (await import('./setup/common.js')).laptopName(), what.words);
+  } else if (!hasTouchKey(c.dir) || (await touchKey(c.dir, what.words)) !== takes.key.public_key) {
+    // Said without making a key here: a second one would be of no use.
+    const label = cleanName(takes.key.label);
+    throw new TelepathyError(
+      'other-mac',
+      (await here())
+        ? `Nothing changed. ${what.goes} only with the Touch ID key made on ${label}, and that key isn’t here any more. SETUP.md says how to make a new one: "If the Touch ID key is gone".`
+        : `Nothing changed. ${what.goes} only from ${label}, with Touch ID there.`,
+    );
+  }
+}
+
+/** The owner's yes to putting `project` on the team's list, or taking it off: shows the window, which names it, and
+ * resolves with { at, sig } once their finger agreed. `onAsk(team)` is called right before. */
+export async function touchProject(c, takes, { project, listed }, onAsk = () => {}) {
+  await readyTouch(c, takes, { goes: 'The list of projects changes', cant: 'the list can’t change', words: PROJECT });
+  const team = takes.team ? cleanName(takes.team) : 'your team';
+  onAsk(team);
+  return ask(c.dir, ['project', dirOf(c.dir), takes.board, team, listed ? 'add' : 'remove', project], 75_000, PROJECT);
+}
 
 /**
  * The person's yes to tasks running by themselves on this Mac (`did`: this laptop), with these connected tools: shows the

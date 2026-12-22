@@ -18,7 +18,7 @@ import { internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server';
 import { httpAction, internalMutation, internalQuery, mutation, query } from './_generated/server';
-import { SKEW_MS, callerByPass, cleanText, codeRedOnText, getSetting, log, person, refuse, requireLaptop, sha256, verifySig } from './lib';
+import { SKEW_MS, callerByPass, cleanText, codeRedOnText, getSetting, log, person, refuse, requireLaptop, sha256, thisBoard, touchKey, verifySig } from './lib';
 import { stopRuns } from './runs';
 
 const MAX_KEYS = 20;
@@ -37,10 +37,6 @@ async function view(ctx: QueryCtx, row: Doc<'codeRed'> | null) {
     changed_by_key: row?.changedByKey ?? null,
   };
 }
-
-/** This board, as the owner's Touch ID signs for it: a yes for one team's board is no use on another's. */
-const thisBoard = () => (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
-const onKey = (ctx: QueryCtx) => ctx.db.query('codeRedTouch').first();
 
 type Person = { pid: string; role: string; agentOf?: string };
 const isOwner = (p: Person) => p.role === 'owner' && !p.agentOf;
@@ -127,7 +123,7 @@ export const status = query({
     const counts = { laptops_heard: laptops.filter(l => l.heard).length, laptops_total: laptops.length };
     if (!owner) return { ...base, ...counts };
     const names = async (pid?: string) => (pid ? ((await person(ctx, pid))?.name ?? null) : null);
-    const touch = await onKey(ctx);
+    const touch = await touchKey(ctx);
     return {
       ...base,
       ...counts,
@@ -158,7 +154,7 @@ export const on = mutation({
     if (row?.on) return { status: 'ok' as const, changed: false, state: await view(ctx, row) };
     if (Math.abs(Date.now() - a.at) > SKEW_MS) throw refuse('stale', 'That was asked more than a minute ago, or this laptop’s clock is off. Code Red stays off.');
     if (a.seen !== (row?.version ?? 0)) throw refuse('changed', 'Code Red changed while you were asking. It’s off now: say it again if you still want it on.');
-    const touch = await onKey(ctx);
+    const touch = await touchKey(ctx);
     if (!touch || !(await verifySig('p256', touch.publicKey, codeRedOnText(thisBoard(), a.seen, row?.activation ?? null, a.at), a.sig))) throw noTouch();
     await flip(ctx, row, true, { by: c.person.pid });
     return { status: 'ok' as const, changed: true, state: await view(ctx, await current(ctx)) };
@@ -173,7 +169,7 @@ export const setOnKey = internalMutation({
   args: { public_key: v.string(), label: v.string() },
   handler: async (ctx, a) => {
     if (!/^[A-Za-z0-9+/]{120,130}={0,2}$/.test(a.public_key)) throw refuse('bad-request', 'That isn’t a Touch ID key');
-    const was = await onKey(ctx);
+    const was = await touchKey(ctx);
     if (was && was.publicKey !== a.public_key) throw refuse('exists', `Code Red already has a Touch ID key, made on ${was.label}.`);
     if (was) return { changed: false };
     const label = cleanText(a.label) || 'a Mac';

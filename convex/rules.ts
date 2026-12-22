@@ -9,7 +9,7 @@
 export const KINDS = ['note', 'question', 'task', 'result'] as const;
 export type Kind = (typeof KINDS)[number];
 export type Rule = { from: string; to: string; kinds?: Kind[] };
-export type Rules = { messaging: Rule[]; limits: { messages_per_hour?: number; retention_days?: number } };
+export type Rules = { messaging: Rule[]; limits: { messages_per_hour?: number; retention_days?: number; heads_ups_per_day?: number } };
 type P = { pid: string; name: string; role: string; group?: string };
 
 export const DEFAULT_RULES: Rules = {
@@ -55,5 +55,8 @@ export function checkRules(r: unknown): string | null {
     const n = rules.limits?.[k];
     if (n !== undefined && !(Number.isInteger(n) && n > 0)) return `"limits.${k}" must be a whole number above 0`;
   }
+  // 0 switches it off for the whole team.
+  const h = rules.limits?.heads_ups_per_day;
+  if (h !== undefined && !(Number.isInteger(h) && h >= 0)) return '"limits.heads_ups_per_day" must be a whole number, 0 or more';
   return null;
 }

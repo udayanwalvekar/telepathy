@@ -33,6 +33,8 @@ export type CardNote = {
   board_line?: string
   /** An answer that went by itself because the person said yes to that for this teammate: the rule's id. */
   auto?: string
+  /** Its sender's agent sent it by itself, as a heads-up. */
+  heads_up?: boolean
   /** A task on a board that keeps task records (a reply ends it there; Ask Claude takes it for this chat). */
   task_records?: boolean
 }

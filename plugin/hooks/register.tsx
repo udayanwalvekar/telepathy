@@ -21,6 +21,7 @@ import {
   cardLine,
   firstLine,
   frameNote,
+  fromWord,
   handedOver,
   kindWord,
   WORDS_IN_SUBAGENT,
@@ -77,6 +78,8 @@ import {
   savedWords,
   saysYes,
 } from './permissions.js'
+import type { Touch } from './speak-up.js'
+import { foldersOf, nudgeWords } from './speak-up.js'
 
 type $ = EngineInterface
 
@@ -101,7 +104,7 @@ const runNoteShort = (note: string, kind: string) =>
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
 
-type Result = { ok: boolean; error?: string; to?: string; code?: string; code_red?: CodeRed }
+type Result = { ok: boolean; error?: string; to?: string; code?: string; code_red?: CodeRed; touches?: Touch[] }
 
 // This chat's relay to the laptop's helper, and answers still on their way. A reload starts a fresh relay.
 let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
@@ -119,7 +122,7 @@ let workEmail = ''
 let pressed: { card: string; at: number } | undefined
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
-let noticeShown = false // the helper knows this chat drew the card about traces
+const noticesShown = new Set<string>() // the cards about traces and heads-ups this chat drew, as the helper knows
 // The notes put off with Later, as the helper last said: the quiet line by the prompt says when the first is back.
 let putOff: { from_name?: string; until: number }[] = []
 let laterShown = ''
@@ -202,7 +205,7 @@ async function handle($: $, raw: string) {
   } else if (ev.type === 'result') {
     const done = waiting.get(ev.req)
     waiting.delete(ev.req)
-    const r = { ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red }
+    const r = { ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red, touches: ev.touches }
     done?.(r)
     const what = late.get(ev.req)
     late.delete(ev.req)
@@ -226,6 +229,20 @@ async function handle($: $, raw: string) {
     const words = updatedWords(ev.version)
     if (words) $.ui.toast(words)
   }
+}
+
+/** The lines heads-ups that went leave in a command's output, one each: `said` in its JSON, or the line itself. Whole:
+ * 400 characters at most, and a name. */
+function saidIn(printed: string | undefined) {
+  return (printed ?? '').split('\n').flatMap(l => {
+    if (/^Told .+: “/.test(l)) return [oneLine(l, 500)]
+    try {
+      const said = JSON.parse(l.slice(l.indexOf('{'))).said
+      return typeof said === 'string' ? [oneLine(said, 500)] : []
+    } catch {
+      return []
+    }
+  })
 }
 
 /** In a copy of the repo (or the copy setup installed), its own command; otherwise empty: the one setup put in
@@ -674,6 +691,39 @@ export const register: Register = on => {
     return why ? { deny: why } : next(e)
   })
 
+  // ---- Speaking up first ----------------------------------------------------------------------------------------
+
+  // Claude changed a file: if it touches something a teammate is on, Claude hears who, right after the change, and
+  // decides whether to give them a heads-up (speak-up.js). Asked only once the change is made: one that failed touches
+  // nobody, and the next try is asked about.
+  on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
+    const path = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
+    const r = await next(e)
+    if (r.deny !== undefined || r.isError || !child) return r
+    const nudge = nudgeWords((await helper($, { op: 'touching', path }, 2500).catch(() => undefined))?.touches)
+    return nudge ? { ...r, context: [...(r.context ?? []), nudge] } : r
+  }).catch(($, e, next) => next(e))
+
+  // Commands. A heads-up went: the person sees it said so, whatever Claude says about it, a subagent's too (Claude Code
+  // cuts a long toast short: the whole of it is in Claude's own line, and on their board). Any other command that may
+  // have changed files (sed, a script) is asked about like a change is: the helper looks at which files changed since.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const since = await $.clock.now().catch(() => undefined)
+    const cwd = await $.session.cwd().catch(() => undefined)
+    const r = await next(e)
+    if (r.deny !== undefined) return r
+    if (/\bheads-up\b/.test(e.command) && /telepathy|cli\.js/i.test(e.command)) {
+      // One of several may have gone before another was refused.
+      for (const said of saidIn(r.isError ? r.text : r.result?.stdout)) $.ui.toast(said)
+      return r
+    }
+    // One that failed may have changed files before it did.
+    if (!child || r.isReadOnly || since === undefined || cwd === undefined) return r
+    const dirs = foldersOf(cwd, e.command)
+    const nudge = nudgeWords((await helper($, { op: 'touching', dirs, since }, 2500).catch(() => undefined))?.touches, { command: true })
+    return nudge ? { ...r, context: [...(r.context ?? []), nudge] } : r
+  }).catch(($, e, next) => next(e))
+
   // The person's own words: Enter at the prompt, or their phone through Remote Control. Recorded before they go in,
   // so the turn they start is known as theirs.
   on('prompt.submit', async ($, e, next) => {
@@ -832,14 +882,14 @@ export const register: Register = on => {
       )
     }
 
-    // Telepathy's own words about traces, whole: that they're kept (src/trace.js), or the owner's day (src/trace-day.js).
-    // Nothing is recorded until the first was on screen, and this is where that's known, so the helper is told (again at
-    // the next drawing, if it couldn't be).
+    // Telepathy's own words, whole: about traces, that they're kept (src/trace.js) or the owner's day (src/trace-day.js), or
+    // about heads-ups (speak-up.js). Neither traces nor heads-ups start until their card was on screen, and this is where
+    // that's known, so the helper is told (again at the next drawing, if it couldn't be).
     const traceCard = (n: CardNote) => {
-      if (n.board_line === 'trace' && !noticeShown) {
-        noticeShown = true
+      if (n.board_line !== 'trace-day' && !noticesShown.has(n.id)) {
+        noticesShown.add(n.id)
         void helper($, { op: 'shown', id: n.id }).then(r => {
-          if (!r.ok) noticeShown = false
+          if (!r.ok) noticesShown.delete(n.id)
         })
       }
       return (
@@ -861,7 +911,7 @@ export const register: Register = on => {
 
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
-      if (n.board_line === 'trace' || n.board_line === 'trace-day') return traceCard(n)
+      if (n.board_line === 'trace' || n.board_line === 'trace-day' || n.board_line === 'speak-up') return traceCard(n)
       if (n.board_line) {
         // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
         // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing
@@ -902,7 +952,7 @@ export const register: Register = on => {
         <Box flexDirection="row" flexShrink={1} flexGrow={1}>
           <Box flexDirection="row" flexShrink={0}>
             <Text color={tone}>{`▌ ${n.verified ? '✦' : '⚠'} `}</Text>
-            <Text bold>{name}</Text>
+            <Text bold>{fromWord(n)}</Text>
             <Text dimColor>{` · ${kindWord(n)} · ${ago(n.sent_at, now)}`}</Text>
           </Box>
           {warn.length > 0 && (
@@ -1238,7 +1288,7 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
           <Text color={n.verified ? 'claude' : 'warning'} bold>
-            {`${n.verified ? '✦' : '⚠'}  ${cleanName(n.from_name)}`}
+            {`${n.verified ? '✦' : '⚠'}  ${fromWord(n)}`}
           </Text>
           <Text dimColor>{`${kindWord(n)} · sent ${sent}`}</Text>
           {n.verified && n.new_device ? (
@@ -1253,6 +1303,11 @@ export const register: Register = on => {
           )}
           {n.answer_error && <Text color="warning">{`Your agent didn’t answer it: ${n.answer_error}`}</Text>}
           {n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
+          {n.heads_up && (
+            <Text dimColor wrap="wrap">
+              {`Their agent sent this by itself: what it’s changing touches something you’re on. A reply goes to ${cleanName(n.from_name)}. To stop these, tell Claude to mute heads-ups from them.`}
+            </Text>
+          )}
           {n.kind === 'task' && n.verified && n.task_records && (
             <Text dimColor wrap="wrap">
               {`A task: ${cleanName(n.from_name)} asks for something to be done. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it. It runs by itself only while Code Red is on, on a laptop you turned on for it.`}

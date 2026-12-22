@@ -160,7 +160,7 @@ export default defineSchema({
     answeredBy: v.optional(v.string()),
     // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it;
     // "permissions" when what someone allows changed, to the team's owner.
-    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'))),
+    system: v.optional(v.union(v.literal('joined'), v.literal('permissions'), v.literal('projects'))),
     // When its person first dealt with it in Claude, and how: read it (Read on its card), replied (Reply), or handed it
     // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
     seenAt: v.optional(v.number()),
@@ -179,6 +179,8 @@ export default defineSchema({
     // An end nobody wrote. 'stopped': the laptop's run was stopped before it finished; 'run-lost': nobody knows how it ended.
     taskWhy: v.optional(v.union(v.literal('nobody-took-it'), v.literal('no-end-heard'), v.literal('stopped'), v.literal('run-lost'))),
     taskResult: v.optional(v.string()), // the message that ended it
+    // A heads-up its sender's agent gave by itself: nobody asked for it, and its card says so (speakUp.ts).
+    headsUp: v.optional(v.literal(true)),
   })
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
@@ -229,6 +231,15 @@ export default defineSchema({
     .index('by_person', ['trace', 'by', 'thread', 'work', 'run', 'part'])
     // One person's over time, for the owner's day: theirs are read apart, so a busy agent doesn't crowd out the others.
     .index('by_who', ['by']),
+
+  // Speaking up first (speakUp.ts). One row per person who changed something: switched off, whose heads-ups they muted
+  // (people's ids, or "*"), and the folders and files they look after.
+  // No row: on, nobody muted, no areas.
+  speakUp: defineTable({ pid: v.string(), off: v.optional(v.boolean()), mutes: v.array(v.string()), areas: v.array(v.string()) }).index('by_pid', ['pid']),
+  // The projects a heads-up may be about, each by its exact address (github.com/acme/web). None listed: none go.
+  speakUpProjects: defineTable({ project: v.string(), by: v.string(), at: v.number() }).index('by_project', ['project']),
+  // Each heads-up of the last day, to count them (from: the person, for their agents' too). Never its words.
+  headsUps: defineTable({ from: v.string(), to: v.string(), mid: v.string(), at: v.number() }).index('by_from', ['from', 'at']).index('by_at', ['at']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),

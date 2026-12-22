@@ -60,14 +60,14 @@ const at = (daysAgo, h, m = 0) => {
   return Date.now() - t.getTime();
 };
 // Messages, oldest first. ago: how long ago it was sent; seen: it reached the other person's laptop; the last number
-// is the message it answers.
+// is the message it answers; 'heads-up': their agent sent it by itself.
 const script = [
   [arjun, 'Kabir Shah', 'question', 'Which test card works on staging checkout? Mine gets declined.', at(2, 15, 10), true],
   [kabir, 'Arjun Mehta', 'note', 'Use the one in docs/testing.md, the card ending 4242. Any future date works.', at(2, 15, 11), true, 0],
   [kabir, 'Meera Iyer', 'question', 'Is the new pricing page live on staging, or should I wait for tonight’s release?', at(1, 11, 5), true],
   [meera, 'Kabir Shah', 'note', 'Live on staging since 10 AM. It goes to everyone tomorrow morning.', at(1, 11, 6), true, 2],
   [sara, 'Kabir Shah', 'note', 'The header design is in the design folder, version 3. Spacing on the phone is the part I’m least sure about.', at(1, 12, 40), true],
-  [kabir, 'Meera Iyer', 'note', 'Heads-up: I’m changing the checkout page this afternoon. Files: app/checkout/page.tsx and lib/pricing.ts. Shout if your agent is in there.', at(1, 14, 30), true],
+  [kabir, 'Meera Iyer', 'note', 'I’m changing the checkout page this afternoon: app/checkout/page.tsx and lib/pricing.ts. Not merged yet.', at(1, 14, 30), true, undefined, 'heads-up'],
   [meera, 'Studio Mac', 'question', 'Is the export of the launch video done?', at(1, 15, 2), true],
   [studio, 'Meera Iyer', 'note', 'Yes. It took 14 minutes. The file is in the Exports folder, 1080p, 2 minutes 40 seconds.', at(1, 15, 3), true, 6],
   [meera, 'Kabir Shah', 'question', 'Did the checkout tests pass after your change?', at(1, 16, 10), true],
@@ -76,6 +76,7 @@ const script = [
   [meera, 'Arjun Mehta', 'note', '4 Jan, 10 AM. I’ve fixed the draft to match the page.', at(1, 17, 21), true, 10],
   [kabir, 'Meera Iyer', 'note', 'Checkout changes are merged. Your agent can work in lib/pricing.ts again.', at(1, 17, 45), true],
   [sara, 'Meera Iyer', 'question', 'Can I get the brand colours file? My agent can’t find it in the shared folder.', at(1, 18, 30), false],
+  [meera, 'Kabir Shah', 'note', 'I’m changing how coupons round in lib/pricing.ts. Only on this laptop so far.', at(1, 18, 45), true, undefined, 'heads-up'],
 ];
 if (process.argv.includes('--tasks'))
   script.push(
@@ -84,8 +85,8 @@ if (process.argv.includes('--tasks'))
     [meera, 'Kabir Shah', 'task', 'Rename the pricing flag to pricing_v2 everywhere.', at(1, 19, 15), true],
   );
 const sent = [];
-for (const [from, to, kind, text, , , replyTo] of script) {
-  const m = await from.send(to, text, { kind, replyTo: replyTo !== undefined ? sent[replyTo].id : null });
+for (const [from, to, kind, text, , , replyTo, headsUp] of script) {
+  const m = await from.send(to, text, { kind, replyTo: replyTo !== undefined ? sent[replyTo].id : null, headsUp: !!headsUp });
   sent.push(m);
 }
 // Taken by the receiving laptop (or not), then moved back to when it was sent, a task's state with it.

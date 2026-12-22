@@ -74,6 +74,16 @@ export async function verifySig(alg: Alg | undefined, publicKey: string, text: s
 export const codeRedOnText = (board: string, version: number, activation: string | null, at: number) =>
   ['TP-CODE-RED-ON-1', board, String(version), activation ?? '', String(at)].join('\n');
 
+/** What the owner's Touch ID signs to put a project on the team's list, or take it off (speakUp.ts). The same text as
+ * src/crypto.js and src/touch-id.swift. */
+export const projectText = (board: string, listed: boolean, project: string, at: number) =>
+  ['TP-PROJECT-1', board, listed ? 'add' : 'remove', project, String(at)].join('\n');
+
+/** This board, as the owner's Touch ID signs for it: a yes for one team's board is no use on another's. */
+export const thisBoard = () => (process.env.CONVEX_CLOUD_URL ?? '').replace(/\/+$/, '');
+/** The owner's Touch ID key, put here by setup with the deployment's own key (codeRed.setOnKey). */
+export const touchKey = (ctx: QueryCtx) => ctx.db.query('codeRedTouch').first();
+
 /** The pairing code both screens show for a new laptop: six digits from its public key. The person approving
  * checks it matches what the new laptop shows, so a forwarded invite gets nobody in. */
 export async function pairCode(publicKey: string): Promise<string> {
