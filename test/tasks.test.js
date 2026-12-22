@@ -387,3 +387,27 @@ describe('tasks to yourself, who may give you tasks, and "what happened to my ta
     assert.equal(cli(meera.dir, ['tasks', '--everyone']).json.code, 'forbidden');
   });
 });
+
+// Last in the file: its sixty tasks push the ones before off the lists above.
+describe('after a busy few seconds', () => {
+  it('more changes than the board gives at once, and a late one lands among them: heard, and each once', async () => {
+    const busy = [];
+    for (let i = 0; i < 60; i++) busy.push(await owner.send('Kabir', `Bump package ${i}`, { kind: 'task', chat: process.ppid }));
+    const sender = new Client(owner.dir);
+    sender.keepCursor('tasks', Date.now());
+    const heard = [];
+    const stop = sender.connect(() => {}, { onTask: t => heard.push(t) });
+    try {
+      await waitFor(() => busy.every(m => heard.some(t => t.id === m.id)), 8000);
+      const times = busy.map(m => heard.find(t => t.id === m.id).at).sort((a, b) => a - b);
+      const newest = heard.find(t => t.at === times.at(-1));
+      // Written again with a time in the first half of the burst: well before the newest page.
+      await admin().mutation(anyApi.devtools.ageTask, { mid: newest.id, ms: times.at(-1) - times[20] - 1 });
+      await waitFor(() => heard.some(t => t.id === newest.id && t.at === times[20] + 1), 4000);
+      assert.equal(new Set(heard.map(t => `${t.id}:${t.state}:${t.at}`)).size, heard.length, 'each change is heard once');
+    } finally {
+      stop();
+      await sender.close();
+    }
+  });
+});

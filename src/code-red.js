@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { anyApi } from 'convex/server';
 import { cleanName } from '../plugin/hooks/core.js';
 import { CANT_TELL, NOTHING_RUNS, codeRedWords, heardWords } from '../plugin/hooks/code-red.js';
-import { TelepathyError } from './client.js';
+import { TelepathyError, hiddenError } from './client.js';
 import { sha256 } from './crypto.js';
 import { hasTouchKey, registerTouch, touchKey, touchOn } from './touch-id.js';
 
@@ -86,9 +86,9 @@ async function sayHeard(c, s, stillOpen) {
 }
 
 /** One call to the board, with an end to the waiting. */
-const ask = (c, kind, fn, args = {}, ms = ANSWER_MS) => within(c.call(kind, fn, args), ms);
+const ask = (c, kind, fn, args = {}, ms = ANSWER_MS) => within(c.call(kind, fn, args), ms, c);
 
-async function within(answer, ms = ANSWER_MS) {
+async function within(answer, ms = ANSWER_MS, c = null) {
   let timer;
   const late = new Promise((_, no) => {
     timer = setTimeout(() => no(new TelepathyError('no-answer', CANT_TELL)), ms);
@@ -96,7 +96,9 @@ async function within(answer, ms = ANSWER_MS) {
   try {
     return await Promise.race([answer, late]);
   } catch (e) {
-    if (/Could not find/i.test(String(e?.message ?? '')))
+    // A board from before Code Red. A production board says only "Server Error": the board's version decides, asked
+    // afresh (the owner may have updated the board since this laptop last asked).
+    if (/Could not find/i.test(String(e?.message ?? '')) || (hiddenError(e) && c?.boardHas && (await c.boardHas('codeRed', { fresh: true }).catch(() => null)) === false))
       throw new TelepathyError('old-board', 'Your team’s board doesn’t have Code Red yet. It comes when the owner updates the board.');
     // Anything that isn't the board's own refusal: it never said, so this laptop doesn't know.
     if (!e?.code || e.code === 'error') throw new TelepathyError('no-answer', CANT_TELL);

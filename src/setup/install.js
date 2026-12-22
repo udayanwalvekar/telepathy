@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { newer } from '../releases.js';
 import { APP_ROOT } from './convex.js';
 
 export const PKG = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
@@ -33,21 +34,78 @@ const readJson = f => {
  * Where this copy of Telepathy came from, as something `npx` can run on another laptop: the npm package at this exact
  * version, a GitHub repo at a commit, or (before it's published) this folder. TELEPATHY_SOURCE or --source wins.
  */
-export function sourceSpec(given) {
+export function sourceSpec(given, root = APP_ROOT) {
   const s = given || process.env.TELEPATHY_SOURCE;
   if (s) return s;
-  const parts = APP_ROOT.split(path.sep);
+  const parts = root.split(path.sep);
   const nm = parts.lastIndexOf('node_modules');
-  if (nm < 0) return APP_ROOT; // a checkout of the repo
+  if (nm < 0) return root; // a checkout of the repo
+  // The installed copy: what setup, join or an update put there, and wrote down beside it.
+  const marker = readJson(path.join(parts.slice(0, nm).join(path.sep), MARKER));
+  if (marker?.version === PKG.version && isOfficial(marker.spec)) return marker.spec;
   // Installed by npm or npx: its lock file says where from.
   const lock = readJson(path.join(parts.slice(0, nm + 1).join(path.sep), '.package-lock.json'));
-  const entry = lock?.packages?.[`node_modules/${PKG.name}`];
+  const entry = lockEntry(lock?.packages, root);
   const resolved = entry?.resolved ?? '';
   const gh = /github\.com[/:]([^/]+\/[^/#.]+)(?:\.git)?#([0-9a-f]{7,40})/.exec(resolved);
   if (gh) return `github:${gh[1]}#${gh[2]}`;
   if (resolved.startsWith('file:'))
     return path.resolve(path.join(parts.slice(0, nm).join(path.sep)), resolved.slice(5));
+  // What npx was asked to run, from the folder it made for it (its package.json names it).
+  const asked = readJson(path.join(parts.slice(0, nm).join(path.sep), 'package.json'))?.dependencies?.[PKG.name];
+  if (isOfficial(asked)) return asked;
   return `${PKG.name}@${PKG.version}`;
+}
+
+/**
+ * This copy's entry in npm's lock file. npm keys it "node_modules/<name>", but when the folder it installed into is
+ * reached through a symlink (a home folder or npm cache behind one), the key is a path through the real folder
+ * instead ("../../../real/_npx/<id>/node_modules/<name>"). Any key that ends where this copy really is counts.
+ */
+export function lockEntry(packages, root = APP_ROOT) {
+  if (!packages) return null;
+  const key = `node_modules/${PKG.name}`;
+  if (packages[key]) return packages[key];
+  let real = root;
+  try {
+    real = fs.realpathSync(root);
+  } catch {}
+  for (const [k, v] of Object.entries(packages)) {
+    if (!k.endsWith(`/${key}`)) continue;
+    const tail = k.split('/').filter(p => p && p !== '..' && p !== '.').join(path.sep);
+    if (real.endsWith(path.sep + tail)) return v;
+  }
+  return null;
+}
+
+/**
+ * Whether npm can install this source, asked before anything is used up (an invite works once). Nothing to ask when
+ * this laptop already has it from there. Otherwise a folder or package file must be there, and the official package at
+ * a version must be one npm's registry has. A GitHub source was just fetched to run this, so it's taken as it is.
+ * Returns null when it can, else why not, in plain words.
+ */
+export function cannotInstall(home, spec, { view = npmView } = {}) {
+  if (!spec) return 'there’s nothing to install';
+  const marker = readJson(path.join(appDir(home), 'telepathy-source.json'));
+  if (marker?.spec === spec && readJson(path.join(installedRoot(home), 'package.json'))?.version === marker.version) return null;
+  if (path.isAbsolute(spec)) return fs.existsSync(spec) ? null : 'there’s nothing there';
+  if (/^(github:|git\+|https?:)/.test(spec)) return null;
+  const r = view(spec);
+  return r.ok ? null : r.why || 'npm can’t find it';
+}
+
+/** Asks npm's registry whether a package at a version exists. */
+function npmView(spec) {
+  const npm = npmCommand();
+  const r = spawnSync(npm.cmd, [...npm.args, 'view', '--json', '--loglevel=error', '--', spec, 'version'], {
+    encoding: 'utf8',
+    env: { ...process.env, npm_config_update_notifier: 'false' },
+    timeout: 60_000,
+  });
+  if (r.status === 0 && r.stdout.trim()) return { ok: true };
+  const said = `${r.stdout}${r.stderr}`;
+  if ((r.status === 0 && !r.stdout.trim()) || /E404|is not in this registry/.test(said)) return { ok: false, why: 'npm’s registry doesn’t have it' };
+  return { ok: false, why: `npm couldn’t look it up: ${(r.stderr || String(r.error ?? '')).trim().split('\n').at(-1)?.slice(0, 200)}` };
 }
 
 /**
@@ -63,6 +121,16 @@ export function joinSource(given) {
   return `${PKG.name}@${PKG.version}`;
 }
 
+/**
+ * What setup and join install when they're run again: --source, else the official copy that's running (this laptop may
+ * have moved on since the first run), else what the first run used, else `first()`.
+ */
+export function sourceFor(given, saved, first = sourceSpec) {
+  if (given) return given;
+  const own = sourceSpec();
+  return isOfficial(own) ? own : (saved ?? first());
+}
+
 /** The only install sources Telepathy ever tells anyone else to run (the same rule as convex/version.ts). */
 export const OFFICIAL_INSTALL = /^(?:@udayanwalvekar\/telepathy@\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?|github:udayanwalvekar\/telepathy#[0-9a-f]{40})$/;
 export const isOfficial = spec => typeof spec === 'string' && OFFICIAL_INSTALL.test(spec);
@@ -72,14 +140,25 @@ export const npxLine = (spec, rest) => `npx -y -- "${spec}" ${rest}`;
 
 const appDir = home => path.join(home, 'app');
 export const binDir = home => path.join(home, 'bin');
-export const installedRoot = home => path.join(appDir(home), 'node_modules', ...PKG.name.split('/'));
+/** Where the installed copy is (or, given another folder, where it would be in that one: an update's app.next). */
+export const installedRoot = (home, dir = appDir(home)) => path.join(dir, 'node_modules', ...PKG.name.split('/'));
 
-/** Installs Telepathy into ~/.telepathy/app at exactly this source, unless that version is already there. */
-export function installApp(home, spec, { log } = {}) {
+/** What was installed, from where: { spec, version, at }. Beside the installed copy, never inside it. */
+const MARKER = 'telepathy-source.json';
+export const readMarker = (home, dir = appDir(home)) => readJson(path.join(dir, MARKER));
+export const writeMarker = (home, marker, dir = appDir(home)) => fs.writeFileSync(path.join(dir, MARKER), JSON.stringify(marker, null, 2));
+
+/**
+ * Installs Telepathy into ~/.telepathy/app at exactly this source, unless that version is already there. A laptop that
+ * updated itself past the copy running this, since it looked (stopIfOlder in older.js), keeps the newer one; `older`:
+ * the person asked to go back.
+ */
+export function installApp(home, spec, { log, older = false } = {}) {
   const root = installedRoot(home);
   const have = readJson(path.join(root, 'package.json'));
-  const marker = readJson(path.join(appDir(home), 'telepathy-source.json'));
+  const marker = readMarker(home);
   if (have?.version && marker?.spec === spec && marker.version === have.version) return { root, changed: false };
+  if (!older && isOfficial(spec) && isOfficial(marker?.spec) && newer(have?.version, VERSION)) return { root, changed: false };
   fs.mkdirSync(appDir(home), { recursive: true, mode: 0o700 });
   if (!fs.existsSync(path.join(appDir(home), 'package.json')))
     fs.writeFileSync(
@@ -92,7 +171,8 @@ export function installApp(home, spec, { log } = {}) {
     [...npm.args, ...npmInstallArgs(home, spec)],
     {
       encoding: 'utf8',
-      env: { ...process.env, npm_config_update_notifier: 'false' },
+      // npm finds its node on the PATH, and the PATH Claude Code gives a command may not have one.
+      env: { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter), npm_config_update_notifier: 'false' },
       timeout: 10 * 60_000,
     },
   );
@@ -102,18 +182,15 @@ export function installApp(home, spec, { log } = {}) {
       `Installing Telepathy (${spec}) failed:\n${(r.stderr || r.stdout || String(r.error ?? '')).slice(-1500)}`,
     );
   const version = readJson(path.join(root, 'package.json'))?.version;
-  fs.writeFileSync(
-    path.join(appDir(home), 'telepathy-source.json'),
-    JSON.stringify({ spec, version, at: Date.now() }, null, 2),
-  );
+  writeMarker(home, { spec, version, at: Date.now() });
   return { root, changed: true };
 }
 
 /** npm's words for installing a source into ~/.telepathy/app. `--` before the source: it can never be read as a flag. */
-export const npmInstallArgs = (home, spec) => [
+export const npmInstallArgs = (home, spec, dir = appDir(home)) => [
   'install',
   '--prefix',
-  appDir(home),
+  dir,
   '--install-links',
   '--no-audit',
   '--no-fund',
@@ -124,11 +201,11 @@ export const npmInstallArgs = (home, spec) => [
 ];
 
 /** npm, from beside the node that's running us (npx brought both), else from the PATH. */
-function npmCommand() {
-  const beside = path.join(path.dirname(process.execPath), 'npm');
+export function npmCommand(node = process.execPath) {
+  const beside = path.join(path.dirname(node), 'npm');
   if (fs.existsSync(beside)) return { cmd: beside, args: [] };
-  const cli = path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
-  if (fs.existsSync(cli)) return { cmd: process.execPath, args: [cli] };
+  const cli = path.join(path.dirname(node), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (fs.existsSync(cli)) return { cmd: node, args: [cli] };
   return { cmd: 'npm', args: [] };
 }
 
@@ -146,6 +223,9 @@ export function installCommand(home, root, { onProfile } = {}) {
     '# Telepathy: made by `telepathy setup` / `telepathy join`. Runs the copy in ~/.telepathy/app.',
     `N=${q(process.execPath)}`,
     '[ -x "$N" ] || N=node',
+    // An update moves the app folder aside for an instant. If the power went right then, the copy before it comes back.
+    `A=${q(appDir(home))}`,
+    '[ -d "$A" ] || [ ! -d "$A.previous" ] || mv "$A.previous" "$A"',
     ...(process.env.TELEPATHY_HOME
       ? [
           `TELEPATHY_HOME="\${TELEPATHY_HOME:-${process.env.TELEPATHY_HOME.replace(/["$`\\]/g, '')}}"`,
@@ -256,16 +336,57 @@ export function installClaudeAddon(root, { home } = {}) {
     if (add.status !== 0)
       return { ok: false, why: `Claude Code didn’t add the add-on: ${(add.stderr || add.stdout).trim().slice(-300)}` };
   } else run(['plugin', 'marketplace', 'update', 'telepathy']);
+  // `install` leaves one that's already there at the version it has, so `update` always follows.
   const inst = run(['plugin', 'install', 'telepathy@telepathy']);
-  if (inst.status !== 0) {
-    const upd = run(['plugin', 'update', 'telepathy@telepathy']);
-    if (upd.status !== 0)
-      return {
-        ok: false,
-        why: `Claude Code didn’t install the add-on: ${(inst.stderr || inst.stdout).trim().slice(-300)}`,
-      };
+  const upd = run(['plugin', 'update', 'telepathy@telepathy']);
+  if (inst.status !== 0 && upd.status !== 0)
+    return {
+      ok: false,
+      why: `Claude Code didn’t install the add-on: ${(inst.stderr || inst.stdout).trim().slice(-300)}`,
+    };
+  if (home) {
+    // Where it went, for updates: the helper that runs them doesn't know which Claude config folder a chat uses.
+    const dirs = readJson(path.join(home, ADDON_RECORD))?.config_dirs ?? [];
+    const dir = path.resolve(process.env.CLAUDE_CONFIG_DIR || defaultClaudeDir());
+    if (!dirs.includes(dir))
+      fs.writeFileSync(path.join(home, ADDON_RECORD), JSON.stringify({ config_dirs: [...dirs, dir] }, null, 2), { mode: 0o600 });
   }
   return { ok: true, claude };
+}
+
+const ADDON_RECORD = 'claude-addon.json';
+const defaultClaudeDir = () => path.join(os.homedir(), '.claude');
+
+/**
+ * After an update: the Claude Code add-on moves to the version that came with this copy, in every Claude config folder
+ * setup put it in. Only where it's still installed and still Telepathy's own: one the person removed stays removed.
+ */
+export function refreshClaudeAddon(root, { home }) {
+  // A laptop set up before this was written down: the usual folder, and the one the chat that ran the update uses.
+  const recorded = readJson(path.join(home, ADDON_RECORD))?.config_dirs;
+  const dirs = recorded ?? [...new Set([defaultClaudeDir(), path.resolve(process.env.CLAUDE_CONFIG_DIR || defaultClaudeDir())])];
+  const claude = which('claude', [path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.claude', 'local')]);
+  const done = [];
+  let why;
+  for (const dir of dirs) {
+    const known = readJson(path.join(dir, 'plugins', 'known_marketplaces.json'))?.telepathy;
+    const at = known?.source?.path ?? known?.installLocation;
+    const installed = readJson(path.join(dir, 'plugins', 'installed_plugins.json'))?.plugins?.['telepathy@telepathy'];
+    if (!claude || !installed?.length || !at || path.resolve(String(at)) !== path.resolve(installedRoot(home))) continue;
+    const env = { ...process.env };
+    delete env.CLAUDE_CONFIG_DIR;
+    if (dir !== defaultClaudeDir()) env.CLAUDE_CONFIG_DIR = dir;
+    let ok = true;
+    for (const args of [['marketplace', 'update', 'telepathy'], ['update', 'telepathy@telepathy']]) {
+      const r = spawnSync(claude, ['plugin', ...args], { encoding: 'utf8', timeout: 120_000, env, cwd: home });
+      if (r.status === 0) continue;
+      ok = false;
+      why = `Claude Code didn’t update the add-on: ${(r.stderr || r.stdout || String(r.error ?? '')).trim().slice(-300)}`;
+    }
+    if (ok) done.push(dir);
+  }
+  if (!recorded && done.length) fs.writeFileSync(path.join(home, ADDON_RECORD), JSON.stringify({ config_dirs: done }, null, 2), { mode: 0o600 });
+  return { updated: done, ...(why ? { why } : {}) };
 }
 
 const CODEX_NOTE = `
@@ -323,6 +444,39 @@ export function installCodexSkill(root, { home } = {}) {
     paths,
     ...(skipped.length ? { skipped, why: `left alone (not written by Telepathy’s setup): ${skipped.join(', ')}` } : {}),
   };
+}
+
+/**
+ * After an update: the Codex skills setup wrote, at the version that came with this copy. One the person deleted stays
+ * deleted, and one they changed stays as they left it.
+ */
+export function refreshCodexSkills(root, { home }) {
+  const record = path.join(home, 'codex-skills.json');
+  const wrote = readJson(record) ?? {};
+  const updated = [];
+  let why;
+  for (const [dest, hash] of Object.entries(wrote)) {
+    let had;
+    let text;
+    try {
+      had = fs.readFileSync(dest, 'utf8');
+      text = codexSkillText(fs.readFileSync(path.join(root, 'plugin', 'skills', path.basename(path.dirname(dest)), 'SKILL.md'), 'utf8'));
+    } catch {
+      continue;
+    }
+    const of = t => createHash('sha256').update(t).digest('hex');
+    if (had === text || of(had) !== hash) continue;
+    try {
+      fs.writeFileSync(dest, text);
+    } catch (e) {
+      why = `The Codex skill at ${dest} couldn’t be updated (${e.code ?? e.message}).`;
+      continue;
+    }
+    wrote[dest] = of(text);
+    updated.push(dest);
+  }
+  if (updated.length) fs.writeFileSync(record, JSON.stringify(wrote, null, 2), { mode: 0o600 });
+  return { updated, ...(why ? { why } : {}) };
 }
 
 /** Opens a page in the person's browser, unless told not to (TELEPATHY_NO_OPEN=1, --no-open, or no screen). */

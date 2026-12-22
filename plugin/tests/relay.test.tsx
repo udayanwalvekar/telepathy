@@ -46,7 +46,7 @@ test('hello first, the relay started again when it ends, the node relay after th
   expect(opens[0]!.slice(0, 2)).toEqual(['/bin/sh', '-c'])
   expect(opens[0]!.slice(3)).toEqual(['telepathy-relay', '', ''])
   // ...and the hello for the chat it named, before anything else went to the helper.
-  expect(sent[0]).toBe('{"op":"hello","chat":4242}\n')
+  expect(sent[0]).toBe('{"op":"hello","chat":4242,"can":["updated"]}\n')
   expect(sent.length).toBe(1)
   // Started again after each end; from the third quick end on, the node relay.
   expect(opens.map(a => a[5])).toEqual(['', '', '', 'node', 'node'])

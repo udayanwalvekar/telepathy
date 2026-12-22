@@ -25,6 +25,7 @@ export function kindWord(note: { kind?: string; reply_to?: string | null }): str
 export const RELAY_SCRIPT: string
 export function relayArgv(cli?: string, opts?: { node?: boolean }): string[]
 export function helloFor(raw: string): string | null
+export function updatedWords(version: unknown): string | null
 export const RELAY_GIVE_UP: number
 export function relayRetry(
   prev: { wait: number; quick: number; failures: number } | undefined,
