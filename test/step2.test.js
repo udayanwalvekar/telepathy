@@ -32,6 +32,7 @@ import { runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
 import { freshTeam } from './convex-helpers.js';
 import { Client } from '../src/client.js';
+import { markTold } from '../src/trace.js';
 
 const made = [];
 const tmp = () => {
@@ -327,6 +328,7 @@ function chat(home, session, backend) {
 describe('step 2: each chat’s helper, through the one backend door', () => {
   it('works with any board that gives connect, send, people and the verified flag', async () => {
     const home = tmp();
+    markTold(home); // the card about traces, seen before
     const sent = [];
     const listeners = [];
     const fake = {
@@ -386,6 +388,7 @@ describe('step 2: end to end on a real board (Convex), two open chats', () => {
     owner = team.owner;
     kabir = await team.add('Kabir');
     kabirHome = kabir.dir;
+    markTold(kabirHome);
   });
   after(() => team.cleanup([owner, kabir]));
 

@@ -2,6 +2,7 @@
 // functions, so each one starts by finding who is calling from their pass, and refuses everything else.
 import { ConvexError } from 'convex/values';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import { isTrace, readTraceparent } from './spans';
 
 export const SKEW_MS = 60_000; // a signed request older or newer than this is refused
 export const PASS_MS = 12 * 3600_000; // a pass lasts 12 hours, then the laptop signs in again
@@ -40,7 +41,7 @@ export const cleanText = (s: string, max = 80) =>
     .slice(0, max)
     .trim();
 
-export const refuse = (code: string, message: string, more: Record<string, string> = {}) =>
+export const refuse = (code: string, message: string, more: Record<string, string | number> = {}) =>
   new ConvexError({ ...more, code, message });
 
 const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -115,6 +116,22 @@ export const messageText = (m: {
   replyTo?: string | null;
   sentAt: number;
 }) => JSON.stringify(['TP-MSG-2', m.mid, m.from, m.fromDevice, m.to, m.kind, m.text, m.replyTo ?? null, m.sentAt]);
+
+/**
+ * The trace a message's sender signed: its id is made from its traceparent, and the message's proof covers the id, so
+ * nobody can pass another trace off as the one its sender signed (and laptops that know nothing of traces check the
+ * message as they always did). Null when the two don't belong together.
+ */
+export async function signedTrace(mid: string, traceparent: string): Promise<string | null> {
+  const t = readTraceparent(traceparent);
+  return t && mid === 'm_' + (await sha256('TP-TRACE-1\n' + traceparent)).slice(0, 24) ? t.trace : null;
+}
+/** The trace a stored message belongs to: the one it was filed under (signed, or its parent's), or, for a message from
+ * before traces, one worked out from its id. The laptop works it out the same way (src/crypto.js traceOf). */
+export async function traceOf(m: { mid: string; trace?: string }): Promise<string> {
+  if (m.trace) return readTraceparent(m.trace)?.trace ?? (isTrace(m.trace) ? m.trace : traceOf({ mid: m.mid }));
+  return (await sha256('TP-TRACE-0\n' + m.mid)).slice(0, 32);
+}
 
 export const person = (ctx: QueryCtx, pid: string) =>
   ctx.db.query('people').withIndex('by_pid', q => q.eq('pid', pid)).unique();

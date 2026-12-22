@@ -29,6 +29,7 @@ import { clean, cleanName } from '../plugin/hooks/core.js';
 import { mayAsk, readLocks } from './locks.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
+import { Tracer } from './trace.js';
 
 const READER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'reader.js');
 
@@ -120,11 +121,13 @@ export function checkStart(init, { cwd, allowApiKey = false } = {}) {
   return wrong;
 }
 
+const OUT_OF_TIME = 'out of time';
+
 /**
  * Starts Claude Code once and reads its stream. The question goes in on stdin (never on the command line, which any
  * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up.
  */
-export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, signal }) {
+export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, signal, onEvent }) {
   return new Promise(resolve => {
     const stdio = ['pipe', 'pipe', 'pipe'];
     if (token) stdio.push('pipe'); // fd 3: the login, through a private pipe (what ccd does too)
@@ -165,6 +168,7 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
           continue;
         }
         out.events.push(ev);
+        onEvent?.(ev);
         if (ev.type === 'system' && ev.subtype === 'init' && !out.init) {
           out.init = ev;
           const wrong = checkStart(ev, { cwd, allowApiKey });
@@ -177,7 +181,7 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
       }
     });
     child.stderr.on('data', d => (out.stderr = (out.stderr + d).slice(-4000)));
-    const timer = setTimeout(() => kill('out of time'), timeoutMs);
+    const timer = setTimeout(() => kill(OUT_OF_TIME), timeoutMs);
     const onAbort = () => kill(String(signal.reason ?? 'stopped'));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
@@ -261,6 +265,14 @@ const LOCKS_CHANGED = 'Your locks changed while it was answering, so it stopped 
 export const HELPER_STOPPED = 'Telepathy’s helper stopped before it finished.';
 const STOPPING = 'telepathy-stopping'; // the abort reason close() gives a run
 
+/** How a run that sent nothing ended, for its trace: words from fixed lists, never the error itself. */
+function traceEnd(out, signal) {
+  if (signal.aborted) return ['stopped', { why: signal.reason === STOPPING ? 'helper-stopped' : 'stopped' }];
+  if (out.killed === OUT_OF_TIME) return ['timeout', { why: 'timeout' }];
+  if (out.wrong.length) return out.init ? ['stopped', { why: 'locks' }] : ['error', { why: 'claude' }];
+  return ['error', { why: /not logged in|run \/login/i.test(String(out.result?.result ?? '')) ? 'no-login' : 'claude' }];
+}
+
 /** The text that goes back to the asker: marked as answered for the owner, scrubbed, with the files used. */
 export function answerText({ owner, body, files, how = 'send' }) {
   const mark =
@@ -293,8 +305,9 @@ export class Answerer {
     slots = 2, // answers running at once on this laptop, across every chat and listener
     watchMs = 500, // how often a running answer checks the locks haven't changed
     onResult, // (out, m): a question from the queue was dealt with here (see handle's results)
+    tracer = new Tracer({ home, backend }), // records each answer's steps and times, never words (src/trace.js)
   }) {
-    Object.assign(this, { home, backend, owner, env, claude, runBase, extraEnv, allowApiKey, timeoutMs, slots, watchMs, onResult });
+    Object.assign(this, { home, backend, owner, env, claude, runBase, extraEnv, allowApiKey, timeoutMs, slots, watchMs, onResult, tracer });
     this.dir = path.join(home, 'answers');
     this.queueDir = path.join(this.dir, 'queue');
     this.slotDir = path.join(this.dir, 'slots');
@@ -511,6 +524,7 @@ export class Answerer {
     }
     const slot = this.takeSlot(m.id);
     if (!slot) return { handled: false, wait: true };
+    let trace;
     try {
       const asker = cleanName(d.asker);
       const rec = this.claim(m, asker);
@@ -523,8 +537,13 @@ export class Answerer {
           this.log('other-laptop', { qid: m.id });
           return { handled: true, by: 'other-laptop' };
         }
-        return { handled: true, record: await this.run(m, rec, d.locks) };
+        // Nothing of the record goes up before the answer ends; with drafts, nothing ever does unless one is sent.
+        const since = m.queued_at ?? Date.now();
+        trace = this.tracer.start({ mid: m.id, trace: m.trace, work: 'answer', since, hold: true, onlySent: d.locks.mode === 'approve' });
+        trace.step('wait', { at: since }).end();
+        return { handled: true, record: await this.run(m, rec, d.locks, trace) };
       } catch (e) {
+        trace?.finish('error', { why: 'other' });
         Object.assign(rec, { status: 'failed', error: e.message });
         this.save(rec);
         this.log('failed', { qid: m.id, error: e.message });
@@ -568,7 +587,8 @@ export class Answerer {
     this.watching.unref?.();
   }
 
-  async run(m, rec, locks) {
+  async run(m, rec, locks, trace) {
+    Object.assign(rec, { trace: trace.trace, trace_run: trace.id });
     let settings = { guidelines: '', goals: [] };
     try {
       settings = (await this.backend.settings()) ?? settings;
@@ -592,24 +612,27 @@ export class Answerer {
     const stop = new AbortController();
     this.running.set(m.id, { stop, sig });
     this.watchLocks();
+    trace.step('start');
     let out;
     try {
       out = await runClaude({
         command,
         args: runArgs({ model: locks.model, mcpConfig, systemPromptFile }),
-        env: runEnv(this.env, { configDir, extra: this.extraEnv }),
+        env: runEnv(this.env, { configDir, extra: { ...this.extraEnv, TRACEPARENT: trace.traceparent } }),
         cwd: work,
         prompt: questionPrompt({ id: m.id, asker: rec.from_name, text: m.text }),
         token: this.token(command),
         timeoutMs: this.timeoutMs,
         allowApiKey: this.allowApiKey,
         signal: stop.signal,
+        onEvent: ev => trace.follow(ev),
       });
     } finally {
       this.running.delete(m.id);
       fs.rmSync(runDir, { recursive: true, force: true });
     }
     const reads = this.reads(run);
+    trace.readerLog(reads);
     const files = [...new Set(reads.filter(r => r.ok).flatMap(r => (Array.isArray(r.used) ? r.used : r.used ? [r.used] : [])))];
     const refused = reads.filter(r => !r.ok).map(r => ({ tool: r.tool, path: r.path ?? r.query ?? '', why: r.why, ...(r.pattern ? { pattern: r.pattern } : {}) }));
     // What Claude itself tried, from its own stream: every tool call, and any Claude Code refused before it ran.
@@ -635,6 +658,7 @@ export class Answerer {
       Object.assign(rec, { status: 'failed', error: why });
       this.save(rec);
       this.log('failed', { qid: m.id, run, error: why });
+      trace.finish(...traceEnd(out, stop.signal));
       return rec;
     }
     const body = scrub(out.result.result ?? '').text;
@@ -645,25 +669,30 @@ export class Answerer {
       Object.assign(rec, { status: 'failed', error: LOCKS_CHANGED });
       this.save(rec);
       this.log('failed', { qid: m.id, run, error: 'locks changed' });
+      trace.finish('stopped', { why: 'stopped' });
       return rec;
     }
     if (locks.mode === 'approve') {
-      Object.assign(rec, { status: 'draft' });
+      Object.assign(rec, { status: 'draft', drafted_at: Date.now() });
       this.save(rec);
       this.log('drafted', { qid: m.id, run, files, refused: refused.length });
+      trace.wait();
       return rec;
     }
-    return this.deliver(rec, 'send');
+    return this.deliver(rec, 'send', undefined, trace);
   }
 
   /** Sends an answer as a reply to its question, marked as answered for the owner. */
-  async deliver(rec, how, edited) {
+  async deliver(rec, how, edited, trace) {
     const body = edited !== undefined ? edited : rec.answer;
     const { text, count } = answerText({ owner: this.owner, body, files: rec.files ?? [], how });
-    const sent = await this.backend.send(rec.from, text, { kind: 'result', replyTo: rec.qid });
+    const step = trace?.step('send');
+    const sent = await this.backend.send(rec.from, text, { kind: 'result', replyTo: rec.qid, trace: rec.trace });
+    step?.end();
     Object.assign(rec, { status: 'sent', sent_text: text, sent_at: Date.now(), mid: sent?.id ?? null, how, removed: count });
     this.save(rec);
     this.log('sent', { qid: rec.qid, mid: rec.mid, how, files: rec.files, removed: count });
+    trace?.finish('ok');
     return rec;
   }
 
@@ -695,7 +724,14 @@ export class Answerer {
     }
     try {
       const text = edited !== undefined && String(edited).trim() && String(edited).trim() !== rec.answer.trim() ? String(edited) : undefined;
-      return await this.deliver(rec, text !== undefined ? 'edited' : 'approved', text);
+      // Its record waited with the draft; from the draft being ready to this Send, it waited for its person.
+      const trace = this.tracer.resume(rec.trace_run);
+      if (rec.drafted_at) {
+        trace?.step('approve', { at: rec.drafted_at }).end();
+        delete rec.drafted_at; // said once, also when the send fails and is tried again
+        this.save(rec);
+      }
+      return await this.deliver(rec, text !== undefined ? 'edited' : 'approved', text, trace);
     } finally {
       fs.rmSync(lock, { force: true });
     }
@@ -708,6 +744,7 @@ export class Answerer {
     Object.assign(rec, { status: 'dropped', dropped_at: Date.now() });
     this.save(rec);
     this.log('dropped', { qid });
+    this.tracer.resume(rec.trace_run)?.drop();
     return rec;
   }
 

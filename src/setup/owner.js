@@ -59,6 +59,7 @@ import { nextSteps } from './join.js';
 import { REGIONS, regionFor } from './region.js';
 import { STARTING_POINTS, USES, settingsFor } from './starting-points.js';
 import { Need, UI, tilde } from './ui.js';
+import { traceNotice } from '../trace-cli.js';
 
 const STATE = 'setup.json';
 const people = s =>
@@ -326,7 +327,7 @@ async function setup(flags, ui, home) {
 
     st.done.at ??= Date.now();
     save();
-    return handover(ui, { st, A, target, invites, point, installed, board, client });
+    return handover(ui, { st, A, target, invites, point, installed, board, client, traces: ui.interactive ? traceNotice(home) : null });
   } finally {
     await client.close();
   }
@@ -669,7 +670,7 @@ async function openBoard(ui, client, flags, st, save) {
   return { approved: false, link: link.url };
 }
 
-function handover(ui, { st, A, target, invites, point, installed, board, client }) {
+function handover(ui, { st, A, target, invites, point, installed, board, client, traces }) {
   const lines = A.people.map(n => ({
     name: n,
     line: invites[n]?.joined || invites[n]?.waiting ? null : invites[n]?.line,
@@ -724,6 +725,7 @@ function handover(ui, { st, A, target, invites, point, installed, board, client 
   ui.line('');
   ui.para(OWNER_READS, { style: ui.dim });
   for (const n of next) ui.para(n, { style: ui.dim });
+  if (traces) ui.para(traces, { style: ui.dim });
   return {
     status: 'done',
     team: A.team,

@@ -4,6 +4,7 @@
 import { takeRefusal, taskWords } from '../plugin/hooks/tasks.js';
 import { chatAbove } from './grants.js';
 import { hiddenError } from './client.js';
+import { traceOf } from './crypto.js';
 import { cancelTask, chatName, listTasks, sendTaking, setTasksFrom, takeOrTakeOver } from './tasks.js';
 
 const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -129,10 +130,12 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
   const words = pos.slice(2).join(' ').trim();
   if (verb !== 'done' && !words) fail(`Say why: telepathy task ${verb} ${id} <why>`, 'bad-request');
   const text = words || 'Done.';
+  // It stays in the task's trace (the board keeps it there too).
+  const trace = m.trace ? traceOf(m) : null;
   if (!recorded) {
     // No record to change: the reply carries how it ended in its own words.
     const said = verb === 'done' ? text : `${verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${text}`;
-    const r = await c.send(m.from, said, { kind: 'result', replyTo: id, chat: pid });
+    const r = await c.send(m.from, said, { kind: 'result', replyTo: id, chat: pid, trace });
     const who = name(m.from).split(' ')[0];
     return out(
       { ok: true, id: r.id, recorded: false },
@@ -140,7 +143,7 @@ export async function runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf }) 
     );
   }
   try {
-    const r = await sendTaking(c, m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb });
+    const r = await sendTaking(c, m.from, text, { kind: 'result', replyTo: id, chat: pid, session, ends: verb, trace });
     const who = name(m.from).split(' ')[0];
     if (r.task_recorded === false) return out({ ok: true, id: r.id, recorded: false }, `Sent to ${who}. Your team's board doesn't keep tasks yet, so it can't record how this one ended: its owner updates it with telepathy setup.`);
     return out({ ok: true, id: r.id, state: verb }, `${verb === 'done' ? 'Done' : verb === 'blocked' ? 'Blocked' : 'Didn’t finish'}: ${who} hears it, with your words.`);

@@ -74,6 +74,7 @@ const waiting = new Map<number, (r: Result) => void>()
 const inFlight = new Set<string>()
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
+let noticeShown = false // the helper knows this chat drew the card about traces
 // The notes put off with Later, as the helper last said: the quiet line by the prompt says when the first is back.
 let putOff: { from_name?: string; until: number }[] = []
 let laterShown = ''
@@ -511,7 +512,11 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await update($, lock, s => lockTurnStart(s, e))
+    if (e.agentId === undefined) {
+      await update($, lock, s => lockTurnStart(s, e))
+      // What this turn sends gets one trace: the helper keeps its random id on this laptop. Never waited for.
+      void helper($, { op: 'turn' }).catch(() => {})
+    }
     return next(e)
   })
 
@@ -620,8 +625,35 @@ export const register: Register = on => {
       )
     }
 
+    // Telepathy's own words about traces (src/trace.js), whole. Nothing is recorded until they were on screen, and this
+    // is where that's known, so the helper is told (again at the next drawing, if it couldn't be).
+    const traceCard = (n: CardNote) => {
+      if (!noticeShown) {
+        noticeShown = true
+        void helper($, { op: 'shown', id: n.id }).then(r => {
+          if (!r.ok) noticeShown = false
+        })
+      }
+      return (
+        <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+            <Box flexShrink={0}>
+              <Text color="claude">{'▌ ● '}</Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text wrap="wrap">{clean(n.text).text.replace(/\s+/g, ' ').trim()}</Text>
+            </Box>
+          </Box>
+          <Box flexShrink={0}>
+            <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+          </Box>
+        </Box>
+      )
+    }
+
     const card = (n: CardNote) => {
       if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
+      if (n.board_line === 'trace') return traceCard(n)
       if (n.board_line) {
         // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
         // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing

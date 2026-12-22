@@ -1,6 +1,6 @@
 // Housekeeping: expired passes end (so a live line on one hears it), old one-time numbers, board links and invites go,
-// browsers that waited too long for approval give up, and messages and log rows older than the team's retention are
-// trimmed, along with what they left in their conversation (keeps a small team inside Convex's free plan).
+// browsers that waited too long for approval give up, and messages, traces and log rows older than the team's retention
+// are trimmed, along with what they left in their conversation (keeps a small team inside Convex's free plan).
 import { cronJobs } from 'convex/server';
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
@@ -36,6 +36,11 @@ export const sweep = internalMutation({
     // The log keeps what happened for as long as the messages are kept.
     for (const l of await ctx.db.query('log').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
       await ctx.db.delete('log', l._id);
+    // Traces go with the messages they're about.
+    for (const l of await ctx.db.query('traceLinks').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(1000))
+      await ctx.db.delete('traceLinks', l._id);
+    for (const r of await ctx.db.query('traceRuns').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500))
+      await ctx.db.delete('traceRuns', r._id);
     const old = await ctx.db.query('messages').withIndex('by_creation_time', q => q.lt('_creationTime', cut)).take(500);
     for (const m of old) {
       await ctx.db.delete('messages', m._id);
