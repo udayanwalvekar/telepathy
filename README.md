@@ -146,7 +146,7 @@ Say "code red off" to your agent in any chat. In Claude Code you can also type `
 
 You're told how many laptops heard it. One that hasn't answered is never counted as if it had. It hears the news when it's back online with a chat open. A laptop on an older Telepathy doesn't follow Code Red at all. If the board can't be reached, you're told that, never that it's off.
 
-The owner can also ask their agent who switched it and when, or give another tool a key that can only stop it (see SETUP.md).
+Your board page shows whether it's on, who switched it and when. The owner can also see the last changes there, and give another tool a key that can only stop it (see SETUP.md).
 
 ### Does my laptop need to be on?
 

@@ -61,6 +61,7 @@ const replying = atom({ plugin: 'telepathy', key: 'replying' } as const, null as
 const reading = atom({ plugin: 'telepathy', key: 'reading' } as const, null as string | null)
 const editing = atom({ plugin: 'telepathy', key: 'editing' } as const, null as string | null)
 const entered = atom({ plugin: 'telepathy', key: 'entered' } as const, false)
+const codeRedSaid = atom({ plugin: 'telepathy', key: 'codeRedAt' } as const, null as number | null)
 
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
@@ -175,15 +176,16 @@ async function startLine($: $) {
   const cli = await ownCli($)
   let retry = relayRetry(undefined, Infinity)
   for (;;) {
-    const began = await $.clock.now()
-    const ran = await runRelay($, relayArgv(cli, { node: retry.node }))
-    if (ran === 'gone') return
-    retry = relayRetry(retry, (await $.clock.now()) - began, ran)
     try {
+      const began = await $.clock.now()
+      const ran = await runRelay($, relayArgv(cli, { node: retry.node }))
+      if (ran === 'gone') return
+      retry = relayRetry(retry, (await $.clock.now()) - began, ran)
       if (retry.giveUp) return void (await update($, line, (): LineInfo => ({ state: 'no-helper' })))
       await update($, line, (): LineInfo => ({ state: 'connecting' }))
       await $.clock.sleep(retry.wait)
     } catch {
+      // The chat ended, or the add-on is loading again: nothing is left to follow.
       return
     }
   }
@@ -367,8 +369,9 @@ async function closeIfOpen($: $, id: string) {
 
 // ---- Code Red -------------------------------------------------------------------------------------------------
 
-// When the switch last changed, as far as this chat has heard or said; undefined until it knows. A change that comes
-// while this chat's own /code-red is on its way waits in `codeRedHeld`: the command's answer is what's said.
+// When the switch last changed, as far as this chat has heard or said (`codeRedSaid` keeps it over a reload); undefined
+// until it knows. A change that comes while this chat's own /code-red is on its way waits in `codeRedHeld`: the
+// command's answer is what's said.
 let codeRedAt: number | undefined
 let codeRedHeld: CodeRed | undefined
 let codeReds = 0
@@ -376,16 +379,22 @@ let codeReds = 0
 // A toast holds three short lines, so each says one thing.
 const sayCodeRed = ($: $, text: string, timeoutMs = 10_000) => $.ui.toast(text, { timeoutMs })
 
-/** The switch changed (or this chat hears it for the first time, which isn't news). */
+async function tookCodeRed($: $, at: number) {
+  codeRedAt = Math.max(codeRedAt ?? 0, at)
+  await update($, codeRedSaid, () => codeRedAt ?? null).catch(() => undefined)
+}
+
+/** The switch, as this chat hears it: a change is said, and so is finding it on when the chat opens. Each once. */
 async function heardCodeRed($: $, s: CodeRed) {
   if (codeRedAt !== undefined && s.changed_at <= codeRedAt) return
   if (codeReds > 0) {
     if (!codeRedHeld || s.changed_at > codeRedHeld.changed_at) codeRedHeld = s
     return
   }
-  const isNews = codeRedAt !== undefined
-  codeRedAt = s.changed_at
-  if (isNews) sayCodeRed($, `${codeRedWords(s, await $.clock.now())}${s.on ? ` ${NOTHING_RUNS}` : ''}`)
+  const before = codeRedAt ?? (await read($, codeRedSaid).catch(() => null))
+  if (codeRedAt !== undefined && s.changed_at <= codeRedAt) return // a newer one came meanwhile
+  await tookCodeRed($, s.changed_at)
+  if (before === null ? s.on : s.changed_at > before) sayCodeRed($, `${codeRedWords(s, await $.clock.now())}${s.on ? ` ${NOTHING_RUNS}` : ''}`)
 }
 
 /**
@@ -419,7 +428,7 @@ async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
     const r = await askCodeRed($, what)
     const s = r.ok ? r.code_red : undefined
     if (!s) return sayCodeRed($, codeRedSettled(r) && r.error ? clean(r.error).text : CANT_TELL)
-    codeRedAt = Math.max(codeRedAt ?? 0, s.changed_at)
+    await tookCodeRed($, s.changed_at)
     const words = [codeRedWords(s, await $.clock.now())]
     if (s.on) words.push(NOTHING_RUNS)
     else if (what === 'on') words.push('To switch it on, type /code-red on again.')
