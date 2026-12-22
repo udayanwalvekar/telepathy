@@ -669,6 +669,7 @@ describe('telepathy settle and telepathy talks', () => {
 });
 
 describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn’t installed here' }, () => {
+  before(newTeam);
   const OLD = 'v0.1.13'; // a release that knows nothing of talks
   const git = (...a) => spawnSync('git', ['-C', ROOT, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
   it('a teammate still on the release before this answers with their agent, and gets how it ended as a note', { timeout: 60_000, ...(git('cat-file', '-e', `${OLD}^{commit}`).status ? { skip: `${OLD} isn’t in this copy’s history` } : {}) }, async () => {
