@@ -28,7 +28,8 @@ Join my team on Telepathy: https://<your-board>.convex.site/join#tp_…
 ```
 
 Their agent asks two questions (which folders it may read to answer teammates; answer by itself or wait for them),
-installs everything, and they're in. Your board shows you that they joined, and from which laptop.
+installs everything, and they're in. Your board shows you that they joined, and from which laptop. They're told that
+you, the team's owner, can read every note on the board.
 
 Send the line any way you like: a chat, an email, anything. The line is the key, so it works once, for one day, and
 only while the laptop that made it is on the team. What that gives up: if a line leaks before your teammate uses it,

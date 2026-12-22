@@ -30,7 +30,9 @@ import {
   lockPersonPrompt,
   lockTurnStart,
   lockWords,
+  laterLine,
   readsWords,
+  receiptWords,
   helloFor,
   relayArgv,
   relayRetry,
@@ -58,6 +60,9 @@ const waiting = new Map<number, (r: Result) => void>()
 const inFlight = new Set<string>()
 // The band's own id, so a reply box can take the keys the moment it is drawn.
 let band: string | undefined
+// The notes put off with Later, as the helper last said: the quiet line by the prompt says when the first is back.
+let putOff: { from_name?: string; until: number }[] = []
+let laterShown = ''
 // This chat has been locked at least once (also kept in the chat's state, for after a reload): if the lock check ever
 // fails here, calls are refused; in a chat that never was, a failed check lets the call through.
 let lockedOnce = false
@@ -93,6 +98,19 @@ function helper($: $, cmd: Record<string, unknown>): Promise<Result> {
   })
 }
 
+/**
+ * A quiet line on the bar by the prompt while notes are put off with Later: when the first is back. A bar line lasts a
+ * minute at most, so while one is up it's put up again every half minute (`again`).
+ */
+async function showLater($: $, again = false) {
+  const line = laterLine(putOff, await $.clock.now()) ?? ''
+  if (line === laterShown && !(again && line)) return
+  laterShown = line
+  try {
+    $.ui.toast(line || undefined, { place: 'bar', key: 'later', priority: 'low', timeoutMs: 60_000 })
+  } catch {}
+}
+
 async function handle($: $, raw: string) {
   let ev: any
   try {
@@ -107,6 +125,11 @@ async function handle($: $, raw: string) {
     const ids = new Set(list.map(n => n.id))
     await update($, replying, id => (id && ids.has(id) ? id : null))
     await update($, editing, id => (id && ids.has(id) ? id : null))
+    putOff = Array.isArray(ev.put_off) ? ev.put_off : []
+    await showLater($)
+  } else if (ev.type === 'receipt') {
+    // Someone dealt with a note this chat sent: "Kabir read your note". Never which of their chats.
+    $.ui.toast(receiptWords(ev))
   } else if (ev.type === 'line') {
     await update($, line, () => ({ state: ev.state, me: ev.me }))
   } else if (ev.type === 'result') {
@@ -319,8 +342,11 @@ export const register: Register = on => {
     const started = await next(e)
     if (e.isInteractive) {
       void startLine($)
-      // Ages on the cards ("4m") stay true.
-      $.clock.every(30_000, () => $.ui.invalidate('ui.render'))
+      // Ages on the cards ("4m") stay true, and so does the line saying when a note put off is back.
+      $.clock.every(30_000, () => {
+        $.ui.invalidate('ui.render')
+        void showLater($, true)
+      })
     }
     return started
   })

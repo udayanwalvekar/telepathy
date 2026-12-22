@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ConvexClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
+import { cleanName } from '../plugin/hooks/core.js';
 import { joinText, messageText, newId, newKeyPair, newVouchSecret, pairCodeOf, sha256, signInText, signText, verifyText, vouchKeyFrom, vouchText, vouchedText, waitText } from './crypto.js';
 
 export const homeDir = () => process.env.TELEPATHY_HOME || path.join(os.homedir(), '.telepathy');
@@ -173,6 +174,78 @@ export function vouchHolds(d, pins, devices, { vouches = {}, now = Date.now() } 
     verifyText(v.key, vouchedText({ did: d.id, publicKey: d.public_key, key: v.key }), v.proof)
   );
 }
+
+/** A name as people type it, for comparing: any case, accents off, one space between words, no "@" in front and no
+ * "'s" after ("Kabir's"). */
+const fold = s =>
+  String(s ?? '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/^@/, '')
+    .replace(/[’']s$/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Who a typed name means, forgiving but never a guess: an id, a full name or a first name, in any case and without
+ * accents; else the one first name that starts with it (five letters or more: "madha"); else the same without a
+ * trailing "ji" ("Madhavji"). Among teammates first, then you ("me" is always you). Returns every person that matched at
+ * the first step that matched anyone: one is the answer, two or more means ask which, none means nobody.
+ */
+export function matchPerson(people, who, meId = null) {
+  const raw = String(who ?? '').trim();
+  const want = fold(raw);
+  const me = people.filter(p => p.id === meId);
+  if (meId && (want === 'me' || want === 'myself')) return me;
+  const first = p => fold(p.name).split(' ')[0];
+  const steps = (list, w) => [
+    list.filter(p => p.id === raw),
+    list.filter(p => fold(p.name) === w),
+    list.filter(p => first(p) === w),
+    w.length >= 5 ? list.filter(p => first(p).startsWith(w)) : [],
+  ];
+  const find = (list, w) => steps(list, w).find(hits => hits.length) ?? [];
+  const among = list => {
+    const hits = find(list, want);
+    return hits.length || !/\S\s*ji$/.test(want) ? hits : find(list, want.replace(/\s*ji$/, ''));
+  };
+  const others = among(people.filter(p => p.id !== meId));
+  return others.length ? others : among(me);
+}
+
+/** Notes this laptop sent from a chat (~/.telepathy/sent/<id>.json: { chat, at }), so a receipt for one is said in the
+ * chat that sent it, and nowhere else. Kept 30 days. */
+const SENT_DAYS = 30;
+export const sentDir = dir => path.join(dir, 'sent');
+export function sentFrom(dir, id) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) return null;
+  return readJson(path.join(sentDir(dir), `${id}.json`), null);
+}
+function keepSent(dir, id, chat) {
+  try {
+    fs.mkdirSync(sentDir(dir), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(sentDir(dir), `${id}.json`), JSON.stringify({ chat: Number(chat), at: Date.now() }), { mode: 0o600 });
+  } catch {}
+}
+function pruneSent(dir, now = Date.now()) {
+  let names = [];
+  try {
+    names = fs.readdirSync(sentDir(dir));
+  } catch {
+    return;
+  }
+  for (const n of names)
+    try {
+      if (fs.statSync(path.join(sentDir(dir), n)).mtimeMs < now - SENT_DAYS * 86_400_000) fs.rmSync(path.join(sentDir(dir), n), { force: true });
+    } catch {}
+}
+
+/** Where this laptop's receipts reached (~/.telepathy/receipts.json: the board's time of the last one taken). A laptop
+ * with none yet starts a day back. */
+const RECEIPT_START_MS = 24 * 3600_000;
 
 export class Client {
   constructor(dir = homeDir()) {
@@ -441,20 +514,28 @@ export class Client {
     return hits.map(([id, p]) => ({ id, person_id: p.person_id, person: names[p.person_id] ?? null, code: pairCodeOf(p.key) }));
   }
 
-  /** Finds a teammate by id, full name or first name. Several matches: ask, never guess. */
+  /** Finds a teammate by what someone typed (see matchPerson). Two or more matches: ask which, never guess; none: say who
+   * is on the team. */
   async findPerson(who) {
     const { people } = this._people ?? (await this.people());
-    const w = String(who).trim().toLowerCase();
-    const hits = people.filter(p => p.id === who || p.name.toLowerCase() === w || p.name.toLowerCase().split(' ')[0] === w);
+    const hits = matchPerson(people, who, this.identity?.pid);
     if (hits.length === 1) return hits[0];
-    throw new TelepathyError('no-person', hits.length ? `More than one person matches "${who}"` : `Nobody on the team matches "${who}"`);
+    const list = ps => ps.map(p => cleanName(p.name)).join(', ');
+    const said = cleanName(String(who ?? ''));
+    throw new TelepathyError(
+      'no-person',
+      hits.length
+        ? `More than one person matches "${said}": ${list(hits)}. Say which one.`
+        : `Nobody on the team matches "${said}". On the team: ${list(people) || 'nobody yet'}.`,
+    );
   }
 
-  async send(to, text, { kind = 'note', replyTo = null } = {}) {
+  /** Sends a message. `chat`: the Claude Code chat it was sent from (its process), so a receipt is said there. */
+  async send(to, text, { kind = 'note', replyTo = null, chat = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const m = { id: newId('m_'), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    return this.call('mutation', api.messages.send, {
+    const out = await this.call('mutation', api.messages.send, {
       mid: m.id,
       to: m.to,
       kind,
@@ -463,6 +544,24 @@ export class Client {
       sentAt: m.sent_at,
       sig,
     });
+    if (chat) keepSent(this.dir, m.id, chat);
+    return out;
+  }
+
+  /** This person dealt with a message in Claude (how: read, replied or claude): it counts as seen, and its sender hears.
+   * (`seen`, without a call, is this laptop's record of messages it took.) */
+  markSeen(id, how) {
+    return this.call('mutation', api.messages.seen, { id, how });
+  }
+
+  receiptCursor() {
+    const r = readJson(file(this.dir, 'receipts.json'), null);
+    return r?.did === this.identity?.did && Number.isFinite(r?.since) ? r.since : Date.now() - RECEIPT_START_MS;
+  }
+  keepReceiptCursor(since) {
+    try {
+      writePrivate(file(this.dir, 'receipts.json'), { did: this.identity.did, since });
+    } catch {}
   }
 
   /**
@@ -471,7 +570,7 @@ export class Client {
    * be to or from this person. Returns { ok, why?, newDevice, deviceCode }: newDevice when the laptop is a new one for
    * someone who already had one, not yet trusted (`telepathy trust`).
    */
-  async verify(m, { incoming = true } = {}) {
+  async verify(m, { incoming = true, anyone = false } = {}) {
     // A line the board wrote itself carries no one's proof: it's never taken as a message from anyone.
     if (m.system) return { ok: false, why: 'board-line', boardLine: m.system };
     let pins = readPins(this.dir);
@@ -485,7 +584,9 @@ export class Client {
     // Seen cut off once, it stays cut off here, whatever the team's list says later.
     if (pin.removed) return { ok: false, why: 'cut-off-laptop' };
     if (pin.person_id !== m.from) return { ok: false, why: 'not-their-laptop' };
-    if (incoming ? m.to !== me : m.to !== me && m.from !== me) return { ok: false, why: 'not-to-you' };
+    // `anyone`: the owner reading a conversation they aren't in. The proof covers who it's to as well, so it still can't
+    // be relabelled.
+    if (!anyone && (incoming ? m.to !== me : m.to !== me && m.from !== me)) return { ok: false, why: 'not-to-you' };
     if (!verifyText(pin.key, messageText(m), m.sig)) return { ok: false, why: 'bad-proof' };
     return { ok: true, newDevice: pin.trusted === false, deviceCode: pairCodeOf(pin.key) };
   }
@@ -537,9 +638,53 @@ export class Client {
    * (onClose(4003)) or its clock is off or its key no longer matches (onClose('clock' | 'bad-key')): trying again
    * wouldn't help. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
+    // Receipts for what this person sent (onReceipt({ id, to, kind, how, at })): a live read of their messages first dealt
+    // with after the last one taken here. A board older than 0.1.3 has no receipts: nothing comes, nothing breaks.
+    let unreceipt = null;
+    let since = onReceipt ? this.receiptCursor() : 0;
+    let taken = 0;
+    const done = new Set();
+    const openReceipts = () => {
+      unreceipt?.();
+      unreceipt = null;
+      if (!onReceipt || stopped) return;
+      taken = 0;
+      const off = this.convex.onUpdate(
+        api.messages.receipts,
+        { pass: this.pass, since },
+        res => {
+          if (stopped || res?.status !== 'ok') return;
+          let last = since;
+          for (const r of res.receipts) {
+            if (r.at <= since || done.has(r.id)) continue;
+            done.add(r.id);
+            taken++;
+            try {
+              onReceipt(r);
+            } catch {}
+            last = Math.max(last, r.at);
+          }
+          last = Math.max(last, res.last ?? last);
+          if (last > since) this.keepReceiptCursor(last);
+          // The live read holds what came since it opened: once that's grown, it opens again from the newest.
+          if (res.more || taken >= 20) {
+            since = last;
+            openReceipts();
+          }
+        },
+        () => {},
+      );
+      let closed = false;
+      unreceipt = () => {
+        if (!closed) {
+          closed = true;
+          off();
+        }
+      };
+    };
     let wait = minWait;
     let timer = null;
     let signedInAt = 0;
@@ -624,15 +769,19 @@ export class Client {
         void drain();
       });
       // Convex's own unsubscribe fails if called twice: a line can be closed by a cut-off and again by stop().
-      let done = false;
+      let closed = false;
       unsubscribe = () => {
-        if (!done) {
-          done = true;
+        if (!closed) {
+          closed = true;
           sub();
+          unreceipt?.();
+          unreceipt = null;
         }
       };
+      openReceipts();
     };
     this.seen.prune();
+    pruneSent(this.dir);
     subscribe();
     return () => {
       stopped = true;

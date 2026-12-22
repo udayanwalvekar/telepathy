@@ -1,4 +1,7 @@
-// Older and newer Telepathy together, with the real 0.1.1 code (5acf0d3, what laptops on the first live board run):
+// Older and newer Telepathy together, with the real 0.1.1 code (5acf0d3, what laptops on the first live board run) and
+// the real 0.1.2 code (ca3599d):
+//   - a 0.1.1 and a 0.1.2 laptop on today's board: each joins, sends, listens and opens the board; a note it sends is
+//     dealt with in Claude (a receipt it can't hear), and a note that looks like it has a key is refused
 //   - a 0.1.2 laptop on a board still running 0.1.1: it joins, invites and adds a laptop the old way, with codes
 //   - a 0.1.1 laptop on a 0.1.2 board: it joins, sends, listens and opens the board; what it invites keeps the old
 //     terms its screen promises (seven days, a code to approve)
@@ -17,22 +20,33 @@ import { backendBinary, freshBackend } from './fresh-backend.js';
 import { ROOT, person } from './sandbox.js';
 
 const OLD = '5acf0d3a1954ce4e035e02d9139dd94f90174c2f';
-const haveOld = spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${OLD}^{commit}`]).status === 0;
+const V012 = 'ca3599dbc742cd464bc516efa8c8c14572340932';
+const have = c => spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${c}^{commit}`]).status === 0;
+const haveOld = have(OLD) && have(V012);
 const skip = !haveOld ? 'no 0.1.1 in this copy’s history' : !backendBinary() ? 'no Convex backend binary cached' : false;
 
 let oldDir;
 let Old;
+const older = {}; // version -> its Client class, from its own copy of the code
+const oldDirs = [];
+/** A copy of Telepathy at an older commit, with this copy's node_modules. */
+async function oldCode(commit, version) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-old-'));
+  oldDirs.push(dir);
+  const r = spawnSync('sh', ['-c', `git -C '${ROOT}' archive ${commit} | tar -x -C '${dir}'`]);
+  assert.equal(r.status, 0, String(r.stderr));
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version, version);
+  return { dir, Client: (await import(path.join(dir, 'src', 'client.js'))).Client };
+}
 before(async () => {
   if (skip) return;
-  oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-old-'));
-  const r = spawnSync('sh', ['-c', `git -C '${ROOT}' archive ${OLD} | tar -x -C '${oldDir}'`]);
-  assert.equal(r.status, 0, String(r.stderr));
-  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(oldDir, 'node_modules'));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(oldDir, 'package.json'), 'utf8')).version, '0.1.1');
-  Old = (await import(path.join(oldDir, 'src', 'client.js'))).Client;
+  ({ dir: oldDir, Client: Old } = await oldCode(OLD, '0.1.1'));
+  older['0.1.1'] = Old;
+  older['0.1.2'] = (await oldCode(V012, '0.1.2')).Client;
 });
 after(() => {
-  if (oldDir) fs.rmSync(oldDir, { recursive: true, force: true });
+  for (const d of oldDirs) fs.rmSync(d, { recursive: true, force: true });
 });
 
 describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
@@ -107,6 +121,63 @@ describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
     const j = JSON.parse(r.stdout.trim().split('\n').at(-1));
     assert.deepEqual([j.expires_in_days, j.needs_approval], [7, true], r.stdout);
   });
+});
+
+describe('0.1.1 and 0.1.2 laptops on today’s board (0.1.3: receipts, no keys in notes)', { skip }, () => {
+  let team, owner;
+  const clients = [];
+  before(async () => {
+    team = await freshTeam();
+    owner = team.owner;
+    clients.push(owner);
+  });
+  after(async () => {
+    for (const c of clients) await c.close().catch(() => {});
+    await team.cleanup([]);
+  });
+
+  for (const version of ['0.1.1', '0.1.2'])
+    it(`a ${version} laptop joins, sends, listens and opens the board; its note is dealt with in Claude; a key is refused`, async () => {
+      const name = version === '0.1.1' ? 'Tara' : 'Ravi';
+      const old = new older[version](tmpHome());
+      clients.push(old);
+      assert.equal((await old.join(team.url, await owner.invite({ name }), { label: `${name}’s laptop` })).status, 'active');
+      await takeBoardLines(owner);
+      await old.people();
+      // The 0.1.3 owner hears it, with its proof checked, and deals with it in Claude: the board keeps that.
+      const got = [];
+      let ready = false;
+      const stop = owner.connect(m => got.push(m), { onReady: () => (ready = true) });
+      await waitFor(() => ready);
+      const sent = await old.send('Udayan', `Hello from ${version}`);
+      await waitFor(() => got.some(m => m.id === sent.id));
+      stop();
+      assert.equal(got.find(m => m.id === sent.id).verified, true);
+      assert.equal((await owner.markSeen(sent.id, 'read')).first, true);
+      const thread = [owner.identity.pid, old.identity.pid].sort().join('|');
+      assert.equal((await owner.history(thread)).messages.find(m => m.id === sent.id).seen_how, 'read');
+      // It hears a 0.1.3 note, with the proof checked.
+      const heard = [];
+      const stop2 = old.connect(m => heard.push(m));
+      const back = await owner.send(name, `Hello back from 0.1.3, ${version}`);
+      await waitFor(() => heard.some(m => m.id === back.id));
+      stop2();
+      assert.equal(heard.find(m => m.id === back.id).verified, true);
+      // The board refuses a key from an older laptop too.
+      await assert.rejects(old.send('Udayan', 'the key is ' + 'AK' + 'IA' + 'ABCDEFGHIJKLMNOP'), e => /secret/.test(e.code ?? '') || /looks like it has a secret/.test(e.message));
+      // Its board link still opens the board as them, and a board page asking to mark things seen changes nothing.
+      const { url } = await old.boardLink();
+      const convex = new ConvexClient(team.url, { unsavedChangesWarning: false });
+      try {
+        const s = new BoardSession(convex, await newBrowserKey());
+        assert.equal((await s.redeem(tokenFrom(new URL(url).hash), 'Test browser')).status, 'active');
+        await s.signIn();
+        assert.equal((await s.read('board:start')).me.name, name);
+        s.close();
+      } finally {
+        await convex.close();
+      }
+    });
 });
 
 describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {

@@ -115,19 +115,25 @@ export default defineSchema({
     answeredBy: v.optional(v.string()),
     // A line the board itself wrote (no one's proof): "joined" when an invite let someone in, to whoever made it.
     system: v.optional(v.literal('joined')),
+    // When its person first dealt with it in Claude, and how: read it (Read on its card), replied (Reply), or handed it
+    // to Claude (Ask Claude). That's the one meaning of "seen": opening the board marks nothing. The sender hears it.
+    seenAt: v.optional(v.number()),
+    seenHow: v.optional(v.union(v.literal('read'), v.literal('replied'), v.literal('claude'))),
   })
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
     .index('by_to_open', ['to', 'open'])
     .index('by_to_rseq', ['to', 'rseq'])
-    .index('by_pair', ['from', 'to', 'sentAt']),
+    .index('by_pair', ['from', 'to', 'sentAt'])
+    // A sender's receipts: their messages by when they were first dealt with.
+    .index('by_from_seenAt', ['from', 'seenAt']),
 
   // One row per person: how many messages have been sent to them (each message's rseq).
   inboxes: defineTable({ pid: v.string(), n: v.number() }).index('by_pid', ['pid']),
 
   // One row per conversation (two people), kept up to date by every message, so the board lists conversations
   // without reading their messages. a and b are the two people's ids in sorted order; key is "a|b".
-  //   nA, nB:       how many messages went to a, to b      seenA, seenB: how many of those a, b has seen on the board
+  //   nA, nB:       how many messages went to a, to b      seenA, seenB: how many of those a, b has dealt with in Claude
   //   openA, openB: questions and tasks to a, to b with no reply yet
   threads: defineTable({
     key: v.string(),

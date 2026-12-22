@@ -5,11 +5,12 @@ process.removeAllListeners('warning'); // Node's built-in SQLite says it's exper
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { clean, cleanName } from '../plugin/hooks/core.js';
+import { clean, cleanName, receiptWords } from '../plugin/hooks/core.js';
 import { Answerer } from './answerer.js';
 import { openBackend } from './backend.js';
+import { anyApi as api } from 'convex/server';
 import { Client, boardWords, homeDir } from './client.js';
-import { takeGrant } from './grants.js';
+import { chatAbove, takeGrant } from './grants.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames } from './line.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
@@ -20,7 +21,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] === '--help' || argv[0] === '-h' ? 'help' : argv[0];
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
-const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text']);
+const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
 function parse(words) {
   const pos = [];
   const flags = {};
@@ -72,10 +73,25 @@ const PROBLEM = {
   'cut-off-laptop': 'signed by a laptop of theirs that was cut off',
 };
 const when = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+/** How someone dealt with your message in Claude, in a few words. */
+const seenWords = (how, name) => {
+  const who = String(name ?? 'They').split(' ')[0];
+  return how === 'replied' ? `${who} replied` : how === 'claude' ? `${who} handed it to Claude` : `${who} read it`;
+};
+/** Reading someone else's conversations is the team owner's: the board refuses anyone else, and this says so plainly. */
+async function ownerOnly(read) {
+  try {
+    return await read();
+  } catch (e) {
+    if (e?.code === 'forbidden')
+      fail('Only the team’s owner can read conversations they aren’t in. You can read your own: telepathy read <who>.', 'forbidden');
+    throw e;
+  }
+}
 /** A message as --text shows it: checked, cleaned, or held back with the reason. */
-async function shown(c, m, name) {
+async function shown(c, m, name, { anyone = false } = {}) {
   if (m.system) return boardLine(m);
-  const v = await c.verify(m, { incoming: false });
+  const v = await c.verify(m, { incoming: false, anyone });
   const base = { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null, verified: v.ok };
   if (!v.ok) return { ...base, problem: PROBLEM[v.why] ?? v.why };
   return { ...base, ...(v.newDevice ? { new_laptop: true, laptop_code: v.deviceCode } : {}), text: clean(m.text).text };
@@ -108,14 +124,23 @@ Set up and join (no other steps):
   telepathy join "<the whole invite line>"               join a team from this laptop (each teammate)
 
 Talk:
-  telepathy send <who> <text> [--kind note|task|result]  send a note
+  telepathy send <who> <text> [--kind note|task|result]  send a note, right away
   telepathy ask <who> <question>                         ask a question (their agent may answer for them)
   telepathy reply <message id | who> <text>              reply to a message
   telepathy inbox [--text]                               what waits for you, and conversations with new notes
   telepathy read <who> [--text]                          the latest messages between you and someone
-  telepathy listen                                       print notes as they arrive (and answer for you, per your locks)
+  telepathy listen                                       print notes as they arrive, and who read yours
+                                                         (and answer for you, per your locks)
     (who sent what by default; --text adds their words, in a terminal, or in a Claude Code chat whose add-on
      switches the chat's tools off first)
+  <who> is a name as you'd say it: a first name, a full name, "madhav" for Madhav, "Madhavji". Two matches: it asks.
+  A note that looks like it has a key, token or password in it is refused: share those another way.
+  Someone has read your note once they deal with it in Claude (Read, Reply or Ask Claude on its card); the chat you
+  sent it from hears "Kabir read your note". Looking at the board marks nothing as read.
+
+The owner (they read every conversation on the team):
+  telepathy inbox --everyone                             every conversation on the team, newest first
+  telepathy read <who> --with <who> [--text]             the messages between two teammates
 
 The team:
   telepathy people | whoami | devices                    who's on it; laptops and browsers
@@ -352,7 +377,7 @@ async function main() {
         const [who, ...words] = pos;
         if (!who || !words.length) fail(`Usage: telepathy ${cmd} <who> <text>`);
         const kind = cmd === 'ask' ? 'question' : flag('kind') ?? 'note';
-        const m = await c.send(who, words.join(' '), { kind });
+        const m = await c.send(who, words.join(' '), { kind, chat: chatAbove() });
         return out({ ok: true, id: m.id, kind: m.kind, to: m.to }, `Sent (${m.kind}).`);
       }
       case 'reply': {
@@ -372,11 +397,21 @@ async function main() {
         }
         if (!orig) fail('No message to reply to.', 'not-found');
         const to = orig.from === me ? orig.to : orig.from;
-        const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id });
+        const m = await c.send(to, words.join(' '), { kind: flag('kind') ?? (orig.kind === 'question' || orig.kind === 'task' ? 'result' : 'note'), replyTo: orig.id, chat: chatAbove() });
         return out({ ok: true, id: m.id, reply_to: orig.id }, 'Replied.');
       }
       case 'inbox': {
         const name = await nameOf();
+        if (flags.everyone) {
+          // The owner's view of the whole team: who talks with whom, no words. Anyone else is refused by the board.
+          const { threads } = await ownerOnly(() => c.call('query', api.board.threads, { scope: 'team' }));
+          const convs = threads.map(t => ({ between: [t.a, t.b], names: [name(t.a), name(t.b)], last_from: name(t.last_from), last_kind: t.last_kind, last_at: t.last_at }));
+          return out({ conversations: convs }, () =>
+            convs.length
+              ? [...convs.map(t => `  ${t.names.join(' and ')}: the last from ${t.last_from} (${t.last_kind}), ${when(t.last_at)}`), 'Their messages: telepathy read <who> --with <who>'].join('\n')
+              : 'Nobody on the team has sent anything yet.',
+          );
+        }
         const [{ items, more }, { threads }] = await Promise.all([c.waiting(), c.threads()]);
         const text = wantText();
         // Who and what by default; with --text, each waiting question's words, checked (the board's previews are not
@@ -413,23 +448,44 @@ async function main() {
       }
       case 'read': {
         const p = await c.findPerson(pos.join(' '));
+        // --with: the owner reading two teammates' conversation ("what did Kabir send Meera?"). Reading marks nothing.
+        const q = flag('with') ? await c.findPerson(flag('with')) : null;
+        const me = c.identity.pid;
+        const [x, y] = q ? [p.id, q.id] : [me, p.id];
+        if (x === y) fail('Name two different people.', 'bad-request');
+        const others = x !== me && y !== me;
         const name = await nameOf();
         const text = wantText();
-        const { messages } = await c.history([c.identity.pid, p.id].sort().join('|'));
+        const { messages } = await ownerOnly(() => c.history([x, y].sort().join('|')));
         const who = { id: p.id, name: name(p.id) };
+        const between = q ? { between: [who, { id: q.id, name: name(q.id) }] } : { with: who };
+        const label = q ? `${name(x)} and ${name(y)}` : `you and ${who.name}`;
+        const first = n => String(n).split(' ')[0];
+        const hint = q ? `telepathy read ${first(p.name)} --with ${first(q.name)} --text` : `telepathy read ${first(p.name)} --text`;
         if (!text) {
-          const list = messages.map(m => (m.system ? boardFixed(m, name) : { id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null }));
-          return out({ with: who, count: list.length, messages: list }, () =>
+          const list = messages.map(m =>
+            m.system
+              ? boardFixed(m, name)
+              : { id: m.id, from: m.from, from_name: name(m.from), to: m.to, to_name: name(m.to), kind: m.kind, sent_at: m.sent_at, reply_to: m.reply_to ?? null, ...(m.seen_at ? { seen: m.seen_how, seen_at: m.seen_at } : {}) },
+          );
+          return out({ ...between, count: list.length, messages: list }, () =>
             list.length
-              ? [...list.map(m => (m.board_line ? `${when(m.sent_at)}  Board: ${m.text}` : `${when(m.sent_at)}  ${m.from_name} · ${m.kind} (${m.id})`)), `Their words: telepathy read ${p.name.split(' ')[0]} --text`].join('\n')
-              : `No messages with ${who.name} yet.`,
+              ? [
+                  ...list.map(m =>
+                    m.board_line
+                      ? `${when(m.sent_at)}  Board: ${m.text}`
+                      : `${when(m.sent_at)}  ${m.from_name}${others ? ` to ${m.to_name}` : ''} · ${m.kind} (${m.id})${m.seen && m.from === me ? ` · ${seenWords(m.seen, m.to_name)}` : ''}`,
+                  ),
+                  `Their words: ${hint}`,
+                ].join('\n')
+              : `No messages between ${label} yet.`,
           );
         }
         const list = [];
-        for (const m of messages) list.push(await shown(c, m, name));
+        for (const m of messages) list.push(await shown(c, m, name, { anyone: others }));
         const notice = TERMINAL ? NOTICE_PERSON : NOTICE_AGENT;
-        return out({ with: who, notice, messages: list }, () =>
-          list.length ? `${notice}\n${quotedLines(list)}` : `No messages with ${who.name} yet.`,
+        return out({ ...between, notice, messages: list }, () =>
+          list.length ? `${notice}\n${quotedLines(list)}` : `No messages between ${label} yet.`,
         );
       }
       case 'listen': {
@@ -466,6 +522,11 @@ async function main() {
           },
         });
         if (!JSON_OUT) say('Listening. Ctrl-C to stop.');
+        // Who read what you sent: names and how, never their words.
+        const receipt = r => {
+          if (JSON_OUT) return say(JSON.stringify({ type: 'receipt', id: r.id, to: r.to, to_name: name(r.to), kind: r.kind, how: r.how, at: r.at }));
+          say(`\n✓ ${receiptWords({ ...r, to_name: name(r.to) })}`);
+        };
         c.connect(
           m => {
             if (m.kind === 'question') {
@@ -478,6 +539,7 @@ async function main() {
           },
           {
             onReady: () => void answerer.pump(),
+            onReceipt: receipt,
             onClose: why =>
               why === 'clock'
                 ? fail('This laptop’s clock is off by more than a minute, so the team’s board turns it away. Fix the clock, then listen again.', 'clock')

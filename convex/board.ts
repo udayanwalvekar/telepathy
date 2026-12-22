@@ -222,6 +222,9 @@ const messageView = (m: Message) => ({
   open: m.open === true,
   answered_at: m.answeredAt ?? null,
   answered_by: m.answeredBy ?? null,
+  // When its person first dealt with it in Claude, and how (read, replied, claude): the board's one meaning of seen.
+  seen_at: m.seenAt ?? null,
+  seen_how: m.seenHow ?? null,
   // A line the board wrote itself ("Riya Sen joined from …"), not a message from anyone.
   ...(m.system ? { system: m.system } : {}),
 });
@@ -372,8 +375,11 @@ export const one = query({
   },
 });
 
-/** Marks the messages to me in a conversation as seen, up to the `upTo`th. Only my own conversations; the owner
- * reading someone else's marks nothing. This is the board's only write. */
+/**
+ * Board pages from before 0.1.3 call this while a conversation is on screen. Since 0.1.3 looking at the board marks
+ * nothing: a note counts as seen once its person deals with it in Claude (messages.seen). This only answers how many of
+ * the messages to me in a conversation are seen, and changes nothing.
+ */
 export const markSeen = mutation({
   args: { pass: v.string(), thread: v.string(), upTo: v.number() },
   handler: async (ctx, a) => {
@@ -382,11 +388,6 @@ export const markSeen = mutation({
     if (!two || !two.includes(me.pid)) throw refuse('forbidden', 'You can only mark your own conversations as seen');
     const t = await ctx.db.query('threads').withIndex('by_key', q => q.eq('key', a.thread)).unique();
     if (!t) return { ok: false, seen: 0 };
-    const isA = t.a === me.pid;
-    const n = isA ? t.nA : t.nB;
-    const was = isA ? t.seenA : t.seenB;
-    const next = Math.min(n, Math.max(was, Math.floor(a.upTo)));
-    if (next !== was) await ctx.db.patch('threads', t._id, isA ? { seenA: next } : { seenB: next });
-    return { ok: true, seen: next };
+    return { ok: true, seen: t.a === me.pid ? t.seenA : t.seenB };
   },
 });

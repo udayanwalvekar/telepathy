@@ -4,8 +4,11 @@
 //
 //   <id>.json    the note as it arrived (written once, by whichever chat's line got it first)
 //   <id>.taken   which chat holds it: { session, pid, how, at }; released when that chat closes or the note is put off
-//   <id>.later   put off for everyone until { until }
+//   <id>.later   put off for everyone until { until }; a newer note from the same person brings it back at once
 //   <id>.done    dealt with: { how, session, at }; gone from every chat
+//
+// Beside it, ~/.telepathy/receipts-out (ReceiptQueue): what the person dealt with in Claude, waiting to be told to the
+// board, so the sender hears "Kabir read your note" even if the board was away when they did it.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -25,6 +28,9 @@ const alive = pid => {
     return e.code === 'EPERM';
   }
 };
+
+/** A teammate's own message (a note, question, task or result), not an answer card or a line the board wrote. */
+const isMessage = n => ['note', 'question', 'task', 'result'].includes(n?.kind) && !n.board_line;
 
 export class Inbox {
   constructor(dir, { session, pid = process.pid, now = () => Date.now(), isAlive = alive } = {}) {
@@ -52,9 +58,40 @@ export class Inbox {
     }
   }
 
-  /** Keeps a note that arrived. Several chats' lines get the same note: the first keeps it, the rest change nothing. */
+  /** Keeps a note that arrived. Several chats' lines get the same note: the first keeps it, the rest change nothing. A
+   * new message from someone brings back their notes put off with Later. */
   add(note) {
-    return this.create(this.file(note.id, 'json'), { ...note, received_at: this.now() });
+    const added = this.create(this.file(note.id, 'json'), { ...note, received_at: this.now() });
+    if (added && isMessage(note)) this.unputOff(note);
+    return added;
+  }
+
+  /** Notes from the same person, sent before this one and put off: back at once. */
+  unputOff(newer) {
+    for (const f of fs.readdirSync(this.dir)) {
+      if (!f.endsWith('.later')) continue;
+      const id = f.slice(0, -6);
+      if (!ID.test(id) || id === newer.id) continue;
+      const n = this.note(id);
+      if (n && n.from === newer.from && isMessage(n) && n.sent_at <= newer.sent_at) fs.rmSync(this.file(id, 'later'), { force: true });
+    }
+  }
+
+  /** Notes put off with Later and not back yet, for the line that says when: { id, from, from_name, until }. */
+  putOff() {
+    const out = [];
+    for (const f of fs.readdirSync(this.dir)) {
+      if (!f.endsWith('.later')) continue;
+      const id = f.slice(0, -6);
+      if (!ID.test(id) || this.isDone(id)) continue;
+      const later = readJson(this.file(id, 'later'));
+      if (!later || later.until <= this.now()) continue;
+      const h = this.holder(id);
+      if (h) continue;
+      const n = this.note(id);
+      if (n) out.push({ id, from: n.from, from_name: n.from_name, until: later.until });
+    }
+    return out.sort((a, b) => a.until - b.until);
   }
 
   holder(id) {
@@ -167,6 +204,59 @@ export class Inbox {
         const id = f.slice(0, -5);
         for (const ext of ['json', 'taken', 'later', 'done']) fs.rmSync(path.join(this.dir, `${id}.${ext}`), { force: true });
       }
+    }
+  }
+}
+
+/**
+ * What the person dealt with in Claude, kept until the board has it: one file per message (<id>.json: { how, at }), made
+ * once, so the first way they dealt with it is the one told (the board keeps only the first too). `told` once the board
+ * took it, or refused it for good. Kept 30 days.
+ */
+export class ReceiptQueue {
+  constructor(dir, { now = () => Date.now() } = {}) {
+    this.dir = dir;
+    this.now = now;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  file(id) {
+    if (!ID.test(id)) throw new Error('Not a message id');
+    return path.join(this.dir, `${id}.json`);
+  }
+
+  /** Queues it; false when this message was already queued (or told). */
+  add(id, how) {
+    try {
+      fs.writeFileSync(this.file(id), JSON.stringify({ how, at: this.now() }), { flag: 'wx', mode: 0o600 });
+      return true;
+    } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      throw e;
+    }
+  }
+
+  /** What waits to be told: [{ id, how }], oldest first. */
+  waiting() {
+    const out = [];
+    for (const f of fs.readdirSync(this.dir)) {
+      if (!f.endsWith('.json')) continue;
+      const r = readJson(path.join(this.dir, f));
+      if (r && !r.told) out.push({ id: f.slice(0, -5), how: r.how, at: r.at });
+    }
+    return out.sort((a, b) => a.at - b.at);
+  }
+
+  told(id, why = null) {
+    const r = readJson(this.file(id)) ?? {};
+    fs.writeFileSync(this.file(id), JSON.stringify({ ...r, told: this.now(), ...(why ? { why } : {}) }), { mode: 0o600 });
+  }
+
+  prune(days = 30) {
+    const cut = this.now() - days * 86400_000;
+    for (const f of fs.readdirSync(this.dir)) {
+      const r = readJson(path.join(this.dir, f));
+      if (!r || (r.told && r.told < cut)) fs.rmSync(path.join(this.dir, f), { force: true });
     }
   }
 }

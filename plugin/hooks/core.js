@@ -262,3 +262,30 @@ export function relayRetry(prev = { wait: 0, quick: 0, failures: 0 }, lastedMs =
   const failures = attached && code !== 3 ? 0 : (prev?.failures ?? 0) + 1;
   return { wait, quick, node: quick >= 3, failures, giveUp: failures >= RELAY_GIVE_UP };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Receipts and Later.
+
+const firstWord = name => cleanName(name).split(' ')[0];
+const kindName = kind => ({ question: 'question', task: 'task', result: 'result' })[kind] ?? 'note';
+
+/** What the chat that sent a message hears when its person deals with it in Claude: "Kabir read your note". */
+export function receiptWords(r) {
+  const who = firstWord(r?.to_name ?? 'They');
+  const what = kindName(r?.kind);
+  if (r?.how === 'replied') return `${who} replied to your ${what}`;
+  if (r?.how === 'claude') return `${who} handed your ${what} to Claude`;
+  return `${who} read your ${what}`;
+}
+
+/** The quiet line by the prompt while notes are put off with Later: when the first is back. Null when none is. */
+export function laterLine(putOff, now) {
+  const list = (Array.isArray(putOff) ? putOff : []).filter(p => p && p.until > now);
+  if (!list.length) return null;
+  const back = Math.min(...list.map(p => p.until));
+  const mins = Math.max(1, Math.ceil((back - now) / 60_000));
+  const when = mins >= 60 ? `in ${Math.round(mins / 60)} h` : `in ${mins} min`;
+  const people = [...new Set(list.map(p => firstWord(p.from_name ?? 'someone')))];
+  if (list.length === 1) return `◷ ${people[0]}’s note is back ${when}, sooner if they send another`;
+  return `◷ ${list.length} notes put off: the first is back ${when}`;
+}

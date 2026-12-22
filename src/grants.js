@@ -49,6 +49,16 @@ export function chatProcess(pid = process.ppid) {
   return pid;
 }
 
+/** The Claude Code chat this command runs in: the nearest of its parents that is Claude Code, or null (a terminal, a
+ * script). A receipt for a note it sends is said in that chat. */
+export function chatAbove(pid = process.pid) {
+  try {
+    const { parent, comm } = processes();
+    for (let p = parent.get(pid), n = 0; p && p > 1 && n < 12; p = parent.get(p), n++) if (/claude/i.test(comm.get(p) ?? '')) return p;
+  } catch {}
+  return null;
+}
+
 /** Uses up a grant made for one of this process's parents. True when there was one, still good. */
 export function takeGrant(home, parents = ancestors()) {
   for (const p of parents) {
