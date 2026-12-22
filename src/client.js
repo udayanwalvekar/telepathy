@@ -636,9 +636,10 @@ export class Client {
    * signing in fails (or the laptop still waits for its approval), it tries again after 2 seconds, then 4, 8 ... up to
    * a minute (or as long as the team's project says to wait). It stops for good when the laptop is cut off
    * (onClose(4003)) or its clock is off or its key no longer matches (onClose('clock' | 'bad-key')): trying again
-   * wouldn't help. Returns stop().
+   * wouldn't help. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
+   * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, also, minWait = 2000, maxWait = 60_000 } = {}) {
     let stopped = false;
     let unsubscribe = null;
     // Receipts for what this person sent (onReceipt({ id, to, kind, how, at })): a live read of their messages first dealt
@@ -768,6 +769,7 @@ export class Client {
         latest = res.messages;
         void drain();
       });
+      const closeAlso = also?.();
       // Convex's own unsubscribe fails if called twice: a line can be closed by a cut-off and again by stop().
       let closed = false;
       unsubscribe = () => {
@@ -776,6 +778,7 @@ export class Client {
           sub();
           unreceipt?.();
           unreceipt = null;
+          closeAlso?.();
         }
       };
       openReceipts();

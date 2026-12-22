@@ -21,8 +21,9 @@ import { ROOT, person } from './sandbox.js';
 
 const OLD = '5acf0d3a1954ce4e035e02d9139dd94f90174c2f';
 const V012 = 'ca3599dbc742cd464bc516efa8c8c14572340932';
+const V013 = '5d55e05cc9ed980add1e604bf120002f3ee11cbc';
 const have = c => spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${c}^{commit}`]).status === 0;
-const haveOld = have(OLD) && have(V012);
+const haveOld = have(OLD) && have(V012) && have(V013);
 const skip = !haveOld ? 'no 0.1.1 in this copy’s history' : !backendBinary() ? 'no Convex backend binary cached' : false;
 
 let oldDir;
@@ -44,6 +45,7 @@ before(async () => {
   ({ dir: oldDir, Client: Old } = await oldCode(OLD, '0.1.1'));
   older['0.1.1'] = Old;
   older['0.1.2'] = (await oldCode(V012, '0.1.2')).Client;
+  older['0.1.3'] = (await oldCode(V013, '0.1.3')).Client; // from before Code Red
 });
 after(() => {
   for (const d of oldDirs) fs.rmSync(d, { recursive: true, force: true });
@@ -120,6 +122,30 @@ describe('a 0.1.2 laptop on a board still running 0.1.1', { skip }, () => {
     });
     const j = JSON.parse(r.stdout.trim().split('\n').at(-1));
     assert.deepEqual([j.expires_in_days, j.needs_approval], [7, true], r.stdout);
+  });
+
+  it('a board with no Code Red: notes still arrive, nothing is said about the switch, and the command says why, never "off"', async () => {
+    const { openBackend } = await import('../src/backend.js');
+    const lina = new Client(tmpHome());
+    clients.push(lina);
+    const out = await lina.join(backend.url, await ownerClient.invite({ name: 'Lina' }), { label: 'Lina’s laptop' });
+    await ownerClient.approve(out.pairCode);
+    const got = [];
+    const states = [];
+    const stop = openBackend(lina.dir, lina).connect(async m => void got.push(m), { onCodeRed: s => states.push(s) });
+    await ownerClient.people();
+    const sent = await ownerClient.send('Lina', 'Hello from the old board');
+    await waitFor(() => got.some(m => m.id === sent.id));
+    stop();
+    assert.deepEqual(states, []);
+    for (const args of [[], ['off'], ['on']]) {
+      const r = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'src', 'cli.js'), 'code-red', ...args, '--json'], {
+        env: { ...process.env, TELEPATHY_HOME: lina.dir },
+        encoding: 'utf8',
+      });
+      const j = JSON.parse(r.stdout.trim().split('\n').at(-1));
+      assert.deepEqual([r.status, j.status, j.code, j.code_red], [1, 'error', 'old-board', undefined], r.stdout);
+    }
   });
 });
 
@@ -228,6 +254,32 @@ describe('a 0.1.1 laptop on a 0.1.2 board', { skip }, () => {
     } finally {
       await convex.close();
     }
+  });
+
+  it('while Code Red goes on and off, 0.1.1, 0.1.2 and 0.1.3 laptops send and hear notes as before, and count as not having heard it', async () => {
+    const { switchCodeRed, readCodeRed } = await import('../src/code-red.js');
+    const olds = [];
+    for (const [name, C] of [['Uma', older['0.1.1']], ['Zoya', older['0.1.2']], ['Omar', older['0.1.3']]]) {
+      const c = new C(tmpHome());
+      clients.push(c);
+      await c.join(team.url, await owner.invite({ name }), { label: `${name}’s laptop` });
+      await c.people();
+      const got = [];
+      olds.push({ c, got, name, stop: c.connect(m => void got.push(m)) });
+    }
+    await takeBoardLines(owner);
+    await owner.people();
+    for (const on of [true, false]) {
+      assert.equal((await switchCodeRed(owner, on)).state.on, on);
+      for (const o of olds) {
+        const m = await owner.send(o.name, `Code Red is ${on ? 'on' : 'off'}`);
+        await waitFor(() => o.got.some(x => x.id === m.id && x.verified));
+        assert.ok((await o.c.send('Udayan', 'Still here')).id);
+      }
+    }
+    for (const o of olds) o.stop();
+    const { laptops } = await readCodeRed(owner);
+    for (const o of olds) assert.equal(laptops.find(l => l.id === o.c.identity.did).heard, false, o.name);
   });
 
   it('what a 0.1.1 laptop invites keeps the terms its screen promised: seven days, and a code to approve', async () => {

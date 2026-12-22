@@ -37,6 +37,18 @@ import {
   relayArgv,
   relayRetry,
 } from './core.js'
+import type { CodeRed, CodeRedAnswer } from './code-red.js'
+import {
+  CANT_TELL,
+  CODE_RED_USAGE,
+  NOTHING_RUNS,
+  TYPE_IT_YOURSELF,
+  codeRedAnswer,
+  codeRedArgv,
+  codeRedSettled,
+  codeRedWords,
+  heardWords,
+} from './code-red.js'
 
 type $ = EngineInterface
 
@@ -51,7 +63,7 @@ const entered = atom({ plugin: 'telepathy', key: 'entered' } as const, false)
 const PANE = 'telepathy-note'
 const SHOWN = 3 // cards drawn at once; the rest are counted
 
-type Result = { ok: boolean; error?: string; to?: string }
+type Result = { ok: boolean; error?: string; to?: string; code?: string; code_red?: CodeRed }
 
 // This chat's relay to the laptop's helper, and answers still on their way. A reload starts a fresh relay.
 let child: Awaited<ReturnType<$['process']['open']>>['token'] | undefined
@@ -82,14 +94,14 @@ async function wasLocked($: $) {
   }
 }
 
-function helper($: $, cmd: Record<string, unknown>): Promise<Result> {
+function helper($: $, cmd: Record<string, unknown>, ms = 20_000): Promise<Result> {
   const token = child
   if (!token) return Promise.resolve({ ok: false, error: 'Telepathy isn’t running in this chat' })
   const req = ++seq
   return new Promise(resolve => {
     waiting.set(req, resolve)
-    const timer = $.clock.after(20_000, () => {
-      if (waiting.delete(req)) resolve({ ok: false, error: 'Telepathy didn’t answer in time' })
+    const timer = $.clock.after(ms, () => {
+      if (waiting.delete(req)) resolve({ ok: false, code: 'no-answer', error: 'Telepathy didn’t answer in time' })
     })
     $.process.send({ token, text: JSON.stringify({ ...cmd, req }) + '\n' }).catch(() => {
       timer.cancel()
@@ -135,8 +147,17 @@ async function handle($: $, raw: string) {
   } else if (ev.type === 'result') {
     const done = waiting.get(ev.req)
     waiting.delete(ev.req)
-    done?.({ ok: !!ev.ok, error: ev.error, to: ev.to })
+    done?.({ ok: !!ev.ok, error: ev.error, to: ev.to, code: ev.code, code_red: ev.code_red })
+  } else if (ev.type === 'code-red') {
+    await heardCodeRed($, ev)
   }
+}
+
+/** In a copy of the repo (or the copy setup installed), its own command; otherwise empty: the one setup put in
+ * ~/.telepathy/bin (it pins the node that ran setup), then whatever `telepathy` is on the PATH. */
+async function ownCli($: $) {
+  const inRepo = `${$.plugin.root}/../src/cli.js`
+  return (await $.fs.exists(inRepo)) ? inRepo : ''
 }
 
 /**
@@ -146,11 +167,7 @@ async function handle($: $, raw: string) {
  * a helper (it can't start): the chat then says so, and tries again only when it's opened again.
  */
 async function startLine($: $) {
-  const root = $.plugin.root
-  const inRepo = `${root}/../src/cli.js`
-  // In a copy of the repo (or the copy setup installed), its own command; otherwise the one setup put in
-  // ~/.telepathy/bin (it pins the node that ran setup), then whatever `telepathy` is on the PATH.
-  const cli = (await $.fs.exists(inRepo)) ? inRepo : ''
+  const cli = await ownCli($)
   let retry = relayRetry(undefined, Infinity)
   for (;;) {
     const began = await $.clock.now()
@@ -334,6 +351,70 @@ async function closeIfOpen($: $, id: string) {
   if ((await read($, reading)) === id) await $.ui.close({ id: PANE })
 }
 
+// ---- Code Red -------------------------------------------------------------------------------------------------
+
+// When the switch last changed, as far as this chat has heard or said; undefined until it knows. A change that comes
+// while this chat's own /code-red is on its way waits in `codeRedHeld`: the command's answer is what's said.
+let codeRedAt: number | undefined
+let codeRedHeld: CodeRed | undefined
+let codeReds = 0
+
+// A toast holds three short lines, so each says one thing.
+const sayCodeRed = ($: $, text: string, timeoutMs = 10_000) => $.ui.toast(text, { timeoutMs })
+
+/** The switch changed (or this chat hears it for the first time, which isn't news). */
+async function heardCodeRed($: $, s: CodeRed) {
+  if (codeRedAt !== undefined && s.changed_at <= codeRedAt) return
+  if (codeReds > 0) {
+    if (!codeRedHeld || s.changed_at > codeRedHeld.changed_at) codeRedHeld = s
+    return
+  }
+  const isNews = codeRedAt !== undefined
+  codeRedAt = s.changed_at
+  if (isNews) sayCodeRed($, `${codeRedWords(s, await $.clock.now())}${s.on ? ` ${NOTHING_RUNS}` : ''}`)
+}
+
+/**
+ * Asks the laptop's helper; when it can't say (it isn't running, it's older, it didn't answer), the command itself. An
+ * on is asked once, of the helper only: it may have gone through and been switched off by someone since, so a second try
+ * would undo their off. The command then only looks.
+ */
+async function askCodeRed($: $, what: 'status' | 'on' | 'off'): Promise<CodeRedAnswer> {
+  const r = await helper($, { op: 'code-red', do: what }, 6000)
+  if (codeRedSettled(r)) return r
+  try {
+    return codeRedAnswer((await $.process.run(codeRedArgv(await ownCli($), what === 'on' ? 'status' : what), { timeoutMs: 30_000 })).stdout)
+  } catch {
+    return { ok: false, code: 'no-answer' }
+  }
+}
+
+/** `/code-red [on|off]`. It speaks in toasts, never in a line Claude reads, and never touches this chat's tool lock. */
+async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
+  codeReds++
+  try {
+    if (what !== 'status') sayCodeRed($, `Switching Code Red ${what}…`, 2500)
+    const r = await askCodeRed($, what)
+    const s = r.ok ? r.code_red : undefined
+    if (!s) return sayCodeRed($, codeRedSettled(r) && r.error ? clean(r.error).text : CANT_TELL)
+    codeRedAt = Math.max(codeRedAt ?? 0, s.changed_at)
+    const words = [codeRedWords(s, await $.clock.now())]
+    if (s.on) words.push(NOTHING_RUNS)
+    else if (what === 'on') words.push('To switch it on, type /code-red on again.')
+    sayCodeRed($, words.join(' '))
+    // How many laptops heard it: after a change, once they've had a moment. (The command waited for that itself.)
+    const told = what === 'status' || heardWords(s) ? s : (await helper($, { op: 'code-red', do: 'heard' }, 6000)).code_red
+    const heard = told && told.changed_at === s.changed_at ? heardWords(told, true) : null
+    if (heard) sayCodeRed($, heard)
+  } finally {
+    codeReds--
+    const held = codeRedHeld
+    if (!codeReds && held) {
+      codeRedHeld = undefined
+      await heardCodeRed($, held)
+    }
+  }
+}
 
 export const register: Register = on => {
   // ---- The chat's life ------------------------------------------------------------------------------------------
@@ -348,7 +429,25 @@ export const register: Register = on => {
         void showLater($, true)
       })
     }
+    await $.command
+      .register({
+        name: 'code-red',
+        description: 'Code Red, your team’s one switch: is it on? /code-red off switches it off on every laptop',
+        argumentHint: '[on|off]',
+        immediate: true,
+      })
+      .catch(() => undefined)
     return started
+  })
+
+  // Typed in any chat, at any time, tools off or Claude in the middle of something. Off always goes; on only when the
+  // person typed it here or on their phone, never from another add-on, a schedule or a message.
+  on('command.run', { command: 'code-red' }, ($, e) => {
+    const what = e.args.trim().toLowerCase().replace(/[.!]+$/, '') || 'status'
+    if (what !== 'status' && what !== 'on' && what !== 'off') sayCodeRed($, CODE_RED_USAGE)
+    else if (what === 'on' && e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') sayCodeRed($, TYPE_IT_YOURSELF)
+    else void codeRedCommand($, what).catch(() => sayCodeRed($, CANT_TELL))
+    return {}
   })
 
   on('session.end', async ($, e, next) => {

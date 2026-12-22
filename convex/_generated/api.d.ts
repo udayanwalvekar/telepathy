@@ -11,6 +11,7 @@
 import type * as auth from "../auth.js";
 import type * as board from "../board.js";
 import type * as boardPage from "../boardPage.js";
+import type * as codeRed from "../codeRed.js";
 import type * as crons from "../crons.js";
 import type * as devtools from "../devtools.js";
 import type * as http from "../http.js";
@@ -34,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   board: typeof board;
   boardPage: typeof boardPage;
+  codeRed: typeof codeRed;
   crons: typeof crons;
   devtools: typeof devtools;
   http: typeof http;

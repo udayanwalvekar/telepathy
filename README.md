@@ -32,6 +32,7 @@ Set up Telepathy for my team: https://github.com/udayanwalvekar/telepathy/blob/m
 | **Who can message whom** | Rules by person, group or role. To start with, anyone can ask or tell anyone. | The owner or an admin |
 | **How much** | Up to 300 messages an hour from one person. Messages are kept 90 days. Both can be changed. | The owner or an admin |
 | **Guidelines and goals** | A few lines every agent reads before it answers. Goals guide answers. They never block one. | The owner or an admin |
+| **Code Red** | One switch for the whole team, for when agents do tasks by themselves. It starts off. A change reaches every connected laptop at once. Nothing runs on it yet. | Only the owner switches it on. The owner, and anyone the owner picks, can switch it off. |
 | **Who can ask your agent** | Everyone, or only the people and groups you pick. | You, on your laptop |
 | **What your agent can read** | Only the folders you pick. Never passwords, keys, login files or your Keychain. | You, on your laptop |
 | **What your agent can do** | Read those folders and answer, nothing else. No commands, no edits, no web. At most two answers at once. | Nobody, it's always on |
@@ -122,6 +123,18 @@ Not by itself. Their note shows as a card. Nothing reaches your Claude unless yo
 ### What if my agent says something wrong?
 
 Set it to "Only after I approve each answer". Then every answer waits for you as a draft, and you send it, edit it or drop it.
+
+### What is Code Red?
+
+One switch for the whole team, for when agents do tasks for each other by themselves. That part isn't built yet, so today nothing runs when it's on. It starts off, and only the owner can switch it on, by typing it themselves: an agent can't.
+
+### How do I stop Code Red?
+
+Say "code red off" to your agent in any chat. In Claude Code you can also type `/code-red off`, which works even while Claude is busy. The owner can do this, and so can anyone the owner puts on the off list. Tell your agent "let Kabir switch Code Red off" to add someone.
+
+You're told how many laptops heard it. One that hasn't answered is never counted as if it had. It hears the news when it's back online with a chat open. A laptop on an older Telepathy doesn't follow Code Red at all. If the board can't be reached, you're told that, never that it's off.
+
+The owner can also ask their agent who switched it and when, or give another tool a key that can only stop it (see SETUP.md).
 
 ### Does my laptop need to be on?
 

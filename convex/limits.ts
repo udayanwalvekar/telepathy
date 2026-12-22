@@ -10,7 +10,7 @@ import { internalMutation } from './_generated/server';
 
 type Rule = { key: string; max: number; ms: number };
 const MINUTE = 60_000;
-export type Door = 'join' | 'joinBad' | 'signIn' | 'signInBad' | 'redeem' | 'redeemBad';
+export type Door = 'join' | 'joinBad' | 'signIn' | 'signInBad' | 'redeem' | 'redeemBad' | 'stopKey' | 'stopKeyBad';
 
 /**
  * The limits for each door. Each door first checks, read-only, whether the knock could be real (an invite that exists
@@ -41,6 +41,10 @@ export function rulesFor(door: Door, subject?: string): Rule[] {
       ];
     case 'redeemBad':
       return [{ key: 'redeem:bad', max: 30, ms: MINUTE }];
+    case 'stopKey': // a real stop-only key looking at Code Red (an off that stops it is never turned away)
+      return subject ? [{ key: `stopKey:${subject}`, max: 30, ms: MINUTE }] : [];
+    case 'stopKeyBad':
+      return [{ key: 'stopKey:bad', max: 30, ms: MINUTE }];
   }
 }
 
@@ -54,6 +58,8 @@ export const knock = internalMutation({
       v.literal('signInBad'),
       v.literal('redeem'),
       v.literal('redeemBad'),
+      v.literal('stopKey'),
+      v.literal('stopKeyBad'),
     ),
     subject: v.optional(v.string()),
   },
