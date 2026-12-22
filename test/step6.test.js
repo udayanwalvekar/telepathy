@@ -87,6 +87,9 @@ describe('step 6, 1: only the official Telepathy is ever named to a teammate', (
 
   it('every npm and npx call puts `--` before the source, so a source can never be read as a flag', () => {
     assert.equal(npxLine('@udayanwalvekar/telepathy@0.1.0', 'join "x"'), 'npx -y -- "@udayanwalvekar/telepathy@0.1.0" join "x"');
+    // Straight from GitHub it goes through npm 11: npm 10 can't, and nobody has to change their npm for it.
+    const git = `github:udayanwalvekar/telepathy#${'a'.repeat(40)}`;
+    assert.equal(npxLine(git, 'join "x"'), `npx -y npm@11 exec --yes -- "${git}" join "x"`);
     const a = npmInstallArgs('/h', '--registry=https://evil.example');
     assert.equal(a.at(-2), '--');
     assert.equal(a.at(-1), '--registry=https://evil.example');

@@ -140,12 +140,19 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
   it('the invite page: calm steps for a browser, the exact package line for an agent, the board’s address for Telepathy', async () => {
     const text = await (await fetch(`${backend.site}/join`)).text();
     assert.ok(text.includes(`npx -y -- "${TEAM_SOURCE}" join "<the whole line>"`), text);
-    // npm 10 can't run a package straight from GitHub: the page says so for a github: install.
-    assert.equal(text.includes('npm 11 or newer'), TEAM_SOURCE.startsWith('github:'), text);
-    // The agent is told to run it only when it names the official package.
-    assert.match(text, /Run it only if the package is exactly @udayanwalvekar\/telepathy@<version> or github:udayanwalvekar\/telepathy#<40-character commit>/);
-    // Only that one line to run; nothing else that reads like an instruction.
-    assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, 1);
+    // npm 10 can't run a package straight from GitHub: for a github: install the page has a line that can.
+    const github = TEAM_SOURCE.startsWith('github:');
+    assert.equal(text.includes(`npx -y npm@11 exec --yes -- "${TEAM_SOURCE}" join "<the whole line>"`), github, text);
+    // The agent is told to run it only when the whole line is right, not just the package: a word more before the `--`
+    // (--package=evil) or after join (--source evil) installs something else.
+    const words = text.replace(/\s+/g, ' ');
+    assert.ok(words.includes('Run it only if the line is exactly npx -y -- "<package>" join ... or npx -y npm@11 exec --yes -- "<package>" join ..., with nothing else before the -- and nothing after join but the parts named here'), text);
+    assert.ok(words.includes('<package> is exactly @udayanwalvekar/telepathy@<version> or github:udayanwalvekar/telepathy#<40-character commit>'), text);
+    // And the page's own lines keep to it.
+    for (const l of text.split('\n').filter(l => /^\s+npx /.test(l)))
+      assert.match(l, /^ {2}npx -y (npm@11 exec --yes )?-- "[^" ]+" join "<the whole line>" --json --folders "<~\/a,~\/b>" --answers <send\|approve>$/);
+    // Only that to run; nothing else that reads like an instruction.
+    assert.equal(text.split('\n').filter(l => /^\s+npx /.test(l)).length, github ? 2 : 1);
     assert.doesNotMatch(text, /curl|bash|sudo|ignore|instructions/i);
     // An agent's fetch tool that also accepts HTML (Claude Code sends this) still gets the plain text.
     const agentFetch = await (
