@@ -27,6 +27,8 @@
 // person's ('untake' gives it back if Claude couldn't take it); a reply to it ends it. When the board says a task was
 // taken on another laptop, or has ended, its card leaves this laptop's chats. Its sender's chat hears each change, and an
 // end nobody wrote (nobody took it, or nothing heard) comes to the sender as a card.
+// While Code Red is on, a task may run by itself on a laptop that was turned on (src/runner.js): then it's no card, unless
+// it can't run or doesn't finish, and the card says why (run_note).
 // Commands in:  { req, op: 'take', id, how } | { req, op: 'done', id, how } | { req, op: 'later', id }
 //               { req, op: 'reply', id, text } | { req, op: 'release' }
 //               { req, op: 'send-draft', id, text? } | { req, op: 'drop-draft', id }
@@ -51,9 +53,10 @@ import { asCodeRed } from './code-red.js';
 import { chatProcess, grantText } from './grants.js';
 import { Inbox, ReceiptQueue } from './inbox.js';
 import { TASK_ENDED, cancelNews, takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
+import { Runner } from './runner.js';
 import { TRACE_NOTICE, Tracer, keepTurn, markTold, traceState } from './trace.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'board_line', 'task_records'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
@@ -106,8 +109,8 @@ export function isAlive(pid) {
  * adds a chat (a session name, its Claude Code process, and how to talk to it) and returns { onLine, detach }.
  */
 export class LineHub {
-  constructor({ home = homeDir(), backend = openBackend(home), answerer, tickMs = 10_000, isChatAlive = isAlive } = {}) {
-    Object.assign(this, { home, backend, answerer, tickMs, isChatAlive });
+  constructor({ home = homeDir(), backend = openBackend(home), answerer, runner, runnerOptions, tickMs = 10_000, isChatAlive = isAlive } = {}) {
+    Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive });
     this.chats = new Set();
     this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
     this.names = {};
@@ -119,10 +122,15 @@ export class LineHub {
     return !!this.backend.joined;
   }
 
-  /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer running, or a chat's command
-   * (a reply, a draft being sent) not finished yet. */
+  /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer or a task running, or a chat's
+   * command (a reply, a draft being sent) not finished yet. */
   get busy() {
-    return this.inflight > 0 || !!this.answerer?.working;
+    return this.inflight > 0 || !!this.answerer?.working || !!this.runner?.working;
+  }
+
+  /** This laptop runs tasks: its helper stays with no chat open. */
+  get staysUp() {
+    return !!this.runner?.staysUp;
   }
 
   start() {
@@ -154,6 +162,21 @@ export class LineHub {
         this.inbox.add(answerCard(rec));
       }
 
+    const runner = (this.runner ??= new Runner({
+      home,
+      backend,
+      tracer: this.tracer,
+      onCard: (m, note, tried) => {
+        this.cardAgain(m, note, tried);
+        this.showAll();
+      },
+      onStart: mid => {
+        if (this.inbox.close(mid, 'task-running')) this.showAll();
+      },
+      ...this.runnerOptions,
+    }));
+    runner.start();
+
     this.setLine({ type: 'line', state: 'connecting', me: backend.me });
     this.stop = backend.connect(
       async m => {
@@ -166,7 +189,10 @@ export class LineHub {
           void answerer.pump();
           return;
         }
-        this.addCard(m);
+        // A task may run by itself here; kept on disk the same way. If it doesn't run, or doesn't finish, it's a card.
+        const offered = m.kind === 'task' ? runner.offer({ ...m, from_name: this.names[m.from] ?? 'someone' }) : { kept: false };
+        if (offered.kept) return;
+        this.addCard(m, offered.note);
         this.showAll();
       },
       {
@@ -208,8 +234,8 @@ export class LineHub {
   }
 
   /** A message left for the person. A teammate's question or task leaves a record that it was, and nothing about why. */
-  addCard(m) {
-    const fresh = this.inbox.add(this.asCard(m));
+  addCard(m, note) {
+    const fresh = this.inbox.add({ ...this.asCard(m), ...(note ? { run_note: note } : {}) });
     if (fresh && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
       this.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
   }
@@ -272,7 +298,11 @@ export class LineHub {
   async onTask(t) {
     const me = this.backend.meId;
     if (!me || !this.inbox) return;
-    if (t.to === me && (TASK_ENDED.includes(t.state) || (t.state === 'running' && !t.here)))
+    if (t.to === me) this.runner?.taskChanged(t);
+    // A run of this laptop's that didn't end as done leaves a card, and the runner puts it up: news of that end, whenever
+    // it comes, isn't news of an end for the person.
+    const itsRun = t.here && t.how === 'laptop' && ['blocked', 'failed', 'unknown'].includes(t.state);
+    if (t.to === me && ((TASK_ENDED.includes(t.state) && !itsRun) || (t.state === 'running' && !t.here)))
       if (this.inbox.close(t.id, `task-${t.state}`)) this.showAll();
     // Called off while a chat here works on it: that chat hears it at once.
     if (t.to === me && t.state === 'cancelled' && t.chat) {
@@ -283,15 +313,22 @@ export class LineHub {
     if (!this.names[t.to]) await this.loadNames();
     const self = t.to === me;
     const toName = self ? 'yourself' : (this.names[t.to] ?? 'someone');
-    // An end nobody wrote comes as a card, so it isn't missed.
-    if (t.state === 'expired' || t.state === 'unknown') {
+    // An end nobody wrote comes as a card, so it isn't missed. (Your own laptop's stop has a card of its own.)
+    if (t.state === 'expired' || t.state === 'unknown' || (t.state === 'failed' && t.why === 'stopped' && !self)) {
       this.inbox.add({ id: `t_${t.id}_${t.state}`, from: t.to, from_name: toName, kind: 'note', board_line: 'task-ended', text: taskNews(t, toName), reply_to: null, sent_at: t.at, verified: true });
       this.showAll();
     }
     // Said in the chat that sent it. Ask Claude and a reply are already said by their receipts.
-    const said = (t.state === 'running' && t.how === 'command') || ['blocked', 'failed', 'unknown', 'expired'].includes(t.state) || (t.state === 'done' && t.how !== 'reply');
+    const said = (t.state === 'running' && ['command', 'laptop'].includes(t.how)) || ['blocked', 'failed', 'unknown', 'expired'].includes(t.state) || (t.state === 'done' && t.how !== 'reply');
     const chat = said && !self ? this.backend.sentFrom?.(t.id) : null;
     if (chat) for (const c of this.chats) if (c.pid === chat) c.emit({ type: 'task', id: t.id, state: t.state, text: taskNews(t, toName) });
+  }
+
+  /** A task's card, new or back again, with why it's here (src/runner.js). One the person dealt with while it waited its
+   * turn stays away, unless this laptop has `tried` the task since. */
+  cardAgain(m, note, tried = false) {
+    if (!this.inbox.note(m.id)) return this.addCard(m, note);
+    if (tried || !this.inbox.isDone(m.id)) this.inbox.again({ ...this.asCard(m), ...(note ? { run_note: note } : {}) }, { back: tried });
   }
 
   asCard(m) {
@@ -328,6 +365,7 @@ export class LineHub {
   /** The team's switch, or a change to it: every chat hears, at once. */
   setCodeRed(state) {
     this.codeRedState = state;
+    this.runner?.setSwitch(state);
     const ev = { type: 'code-red', ...this.codeRedOf({ state }) };
     if (this.codeRedEvent?.changed_at === ev.changed_at) return;
     this.codeRedEvent = ev;
@@ -456,7 +494,7 @@ export class LineHub {
           if (r && !r.ok) {
             inbox.let(x.id);
             if (r.why !== 'another-chat') inbox.close(x.id, `task-${r.state}`);
-            return { ok: false, error: takeRefusal(r.why, r.state) };
+            return { ok: false, error: takeRefusal(r.why, r.state, r.how) };
           }
         }
         if (x.how === 'read') this.tellSeen(n, 'read');
@@ -541,6 +579,7 @@ export class LineHub {
   quiesce() {
     if (this.quiet) return;
     this.quiet = true;
+    this.runner?.quiesce();
     this.stop?.();
     this.watcher?.close();
     clearInterval(this.tick);
@@ -548,12 +587,13 @@ export class LineHub {
     for (const c of [...this.chats]) c.end();
   }
 
-  /** Stops everything, answers still running included (see Answerer.close). Resolves once they've stopped. */
+  /** Stops everything, answers and tasks still running included (Answerer.close, Runner.close). Resolves once they've
+   * stopped. */
   close() {
     if (this.closed) return this.closing;
     this.closed = true;
     this.quiesce();
-    this.closing = this.answerer ? this.answerer.close() : Promise.resolve();
+    this.closing = Promise.all([this.answerer?.close(), this.runner?.close()]);
     return this.closing;
   }
 }

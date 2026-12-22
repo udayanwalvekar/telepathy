@@ -4,7 +4,7 @@ import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -262,5 +262,15 @@ export const untask = internalMutation({
     if (m) await ctx.db.patch('messages', m._id, { taskState: undefined, taskAt: undefined, taskHow: undefined, taskBy: undefined, taskChat: undefined });
     const s = await ctx.db.query('settings').withIndex('by_key', q => q.eq('key', 'tasks_recorded')).unique();
     if (s) await ctx.db.delete('settings', s._id);
+  },
+});
+
+/** Tests make a run look like it started earlier, for the limits on how many start in an hour and how long one goes on. */
+export const ageRun = internalMutation({
+  args: { rid: v.string(), ms: v.number() },
+  handler: async (ctx, a) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const r = await ctx.db.query('runs').withIndex('by_rid', q => q.eq('rid', a.rid)).unique();
+    if (r) await ctx.db.patch('runs', r._id, { startedAt: r.startedAt - a.ms });
   },
 });

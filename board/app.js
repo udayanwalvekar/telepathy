@@ -4,7 +4,6 @@
 import { ConvexClient } from 'convex/browser';
 import { BoardError, BoardSession, browserLabel, newBrowserKey, tokenFrom } from './session.js';
 import { lasted, layout, namer, titleOf } from './trace.js';
-import { NOTHING_RUNS } from '../plugin/hooks/code-red.js';
 import { TASK_ENDED, taskWords } from '../plugin/hooks/tasks.js';
 
 const cloud = document.querySelector('meta[name="tp-cloud"]')?.content || '';
@@ -701,7 +700,7 @@ function renderRed() {
       h('button.textbtn', { type: 'button', id: 'red-close', on: { click: () => F.red.close() } }, 'Close'),
     ),
     h('p', { text: S.redLost ? `Can’t reach your board since ${clock(S.redLost)}. Code Red was ${s.on ? 'on' : 'off'} then.` : said }),
-    h('p.mut', { text: 'While it’s on, your team’s agents can do tasks by themselves. ' + NOTHING_RUNS }),
+    h('p.mut', { text: 'While it’s on, tasks run by themselves on laptops that were turned on for it.' }),
     how ? h('p', { text: how }) : null,
     info
       ? [

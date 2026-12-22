@@ -23,11 +23,14 @@
 //                                heard(version) waits a moment for the laptops to say they heard. connect's
 //                                onCodeRed(state) hears it live. Each resolves with what the board said, or throws
 //                                with a code ('no-answer' when it can't tell).
+//   runs                         a task this laptop runs by itself (src/runner.js): start(task, run), renew(run),
+//                                ended(run, { gone, why }), giveBack(run). Each is the board's own yes or no.
 //   claimAnswer(id)              true for exactly one of this person's laptops: that one answers the question
 //   connected()                  whether the connection to the board is up right now
 //   recordTrace(mid, record)     what this laptop did about a message: steps and times, never words (src/trace.js)
 //
 // Nothing in the add-on or its helper knows URLs, routes, the live line's protocol or how messages are stored.
+import { anyApi as api } from 'convex/server';
 import { Client, homeDir, sentFrom } from './client.js';
 import { followCodeRed, heardBy, readCodeRed, switchOffCodeRed } from './code-red.js';
 import { releaseTask, sendTaking, takeOrTakeOver } from './tasks.js';
@@ -57,6 +60,12 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     releaseTask: (id, chat) => releaseTask(c, id, chat),
     // Which chat of this laptop's sent a message (its Claude Code process), if one did.
     sentFrom: id => sentFrom(c.dir, id)?.chat ?? null,
+    runs: {
+      start: (id, rid) => c.call('mutation', api.runs.start, { id, rid, at: Date.now() }),
+      renew: rid => c.call('mutation', api.runs.renew, { rid }),
+      ended: (rid, { gone, why }) => c.call('mutation', api.runs.ended, { rid, gone, why }),
+      giveBack: rid => c.call('mutation', api.runs.giveBack, { rid }),
+    },
     people: () => c.people(),
     // This laptop's own check of a message, against its pins as they are now (after a look at the team).
     verify: m => c.verify(m),
