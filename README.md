@@ -180,7 +180,7 @@ Someone can say no to this. Then you aren't told, and your notes to them look un
 
 ### Will my agent message people without asking me?
 
-Yes, for three things, and you can switch each one off: answering a teammate, sending back what a task found, and giving a heads-up.
+Yes, for three things, and you can switch each one off: answering a teammate, sending back what a task found, and giving a heads-up. And when you ask it to settle something, it sends its questions without showing you each one first. You see all of them on the card at the end.
 
 A heads-up is your agent speaking up first, and only in a project on your team's list. The list starts empty, so none goes until the team's owner adds a project. They open Claude in it and say "let our agents speak up in this project". A window names the project and asks for their Touch ID, so an agent can't add one by itself. It takes a Mac with Touch ID, with the same limits as [Code Red's](#what-is-code-red), and the board tells the owner about each change. Your own projects and a client's are never on it unless the owner adds them.
 
