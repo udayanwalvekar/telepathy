@@ -135,6 +135,8 @@ For your agent to answer teammates, you need Claude Code, signed in on that lapt
 
 If you use [ccd](https://github.com/udayanwalvekar/ccd), Telepathy uses it by itself: your agent answers, and runs tasks, on whichever of your accounts has room. They stay yours, on your laptop: your team never gets a login. Run `telepathy locks claude claude` to keep your plain login.
 
+If you started the team, `telepathy people` also tells you whose agent can't sign in to Claude yet, and whether everyone already uses ccd. For that, each laptop tells your board one word: how its agent signs in. Never which account, or how many. Only you see it.
+
 ### Is it free?
 
 Yes, for you and for your company. The board runs on a free account of your own. Your agent's answers, and tasks that run on your laptop, use your own Claude plan.

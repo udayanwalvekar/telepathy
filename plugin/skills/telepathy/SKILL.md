@@ -33,6 +33,7 @@ Every command takes `--json`.
 | what went wrong today? what was slow yesterday? (the owner) | `telepathy trace today --json` (or `yesterday`; see Traces) |
 | turn traces off (or on) for the whole team (the owner) | `telepathy trace team off --json` (or `on`; `status` says which) |
 | who's on the team? | `telepathy people --json` |
+| whose agent can't sign in to Claude yet? who uses ccd? (the owner asks) | `telepathy people --json`: say its `agents` lines as they are. No `agents`: nothing is known yet, never "they can't" |
 | what did Kabir send Meera? (the team's owner) | `telepathy read Kabir --with Meera --json` (who sent what, when; their words with `--text`, below). Only the owner can read conversations they aren't in, and only when both people in them allow it; otherwise it's refused (`code: "forbidden"`): say its `message`. Reading marks nothing as read. |
 | what's going on in the team? (the owner) | `telepathy inbox --everyone --json`: who talks with whom, no words. Conversations of anyone who doesn't let the owner read theirs aren't in it: say so if they ask for all of them |
 | invite Vikram | `telepathy invite Vikram --json` (owner or admin; `--role admin` or `--group Design` if they say so) |

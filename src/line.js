@@ -62,6 +62,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { cleanName } from '../plugin/hooks/core.js';
 import { IDS, cleanEmail, domainOf, isPublicMail, worded } from '../convex/permissions.js';
+import { loginWord } from './claude-login.js';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
 import { Talker } from './talks.js';
 import { answerAsk, askWords, asks, byItself, no, removeRule, yes } from './auto.js';
@@ -199,6 +200,7 @@ export class LineHub {
     this.looks = 0;
     this.lineEvent = backend.joined ? { type: 'line', state: 'connecting', me: backend.me } : { type: 'line', state: 'not-joined' };
     this.closed = false;
+    this.loginStop = new AbortController();
     this.over = new Set(); // talks that were stopped (onStopped)
   }
 
@@ -343,6 +345,7 @@ export class LineHub {
       if (this.lineEvent.state === 'live') void this.talker?.pump();
       void this.flushReceipts();
       void this.tellDay();
+      if (this.lineEvent.state === 'live') void this.tellLogin();
     }, this.tickMs);
     this.tick.unref?.();
     this.loadNames().then(() => this.showAll());
@@ -568,6 +571,27 @@ export class LineHub {
       this.inbox.add({ id: SPEAK_UP_CARD, from: '', from_name: 'Board', kind: 'speak-up', board_line: 'speak-up', text: SPEAK_UP_NOTICE, reply_to: null, sent_at: Date.now(), verified: false });
       this.showAll();
     } catch {}
+  }
+
+  /** The team's owner can see whether each agent can answer, and that it uses ccd: this laptop says how its own signs in, in
+   * one word, when it changes and once a day. Looked at every hour, and every ten minutes while it can't answer. */
+  async tellLogin() {
+    const { backend, home } = this;
+    const now = Date.now();
+    if (!backend.sayLogin || this.closed || this.tellingLogin || now < (this.loginAgain ?? 0)) return;
+    this.tellingLogin = true;
+    try {
+      this.loginAgain = now + 60 * 60_000;
+      if (!(await backend.keepsLogins())) return; // an older board: Claude Code isn't even asked
+      const how = await loginWord(home, this.answerer?.env, { signal: this.loginStop.signal });
+      this.loginAgain = now + (how === 'none' ? 10 : 60) * 60_000;
+      if (!how || this.closed || (this.saidLogin?.how === how && now - this.saidLogin.at < 86_400_000)) return;
+      if (await backend.sayLogin(how)) this.saidLogin = { how, at: now };
+    } catch {
+      this.loginAgain = now + 10 * 60_000; // it matters to nobody's work: later is fine
+    } finally {
+      this.tellingLogin = false;
+    }
   }
 
   /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */
@@ -992,6 +1016,7 @@ export class LineHub {
   close() {
     if (this.closed) return this.closing;
     this.closed = true;
+    this.loginStop.abort(); // a Claude Code asked for its login doesn't outlive the helper
     this.quiesce();
     this.closing = Promise.all([this.answerer?.close(), this.runner?.close(), this.talker?.close()]);
     return this.closing;

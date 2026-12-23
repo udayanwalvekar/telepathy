@@ -21,6 +21,9 @@
 //   takeTask(id, how, chat), releaseTask(id, chat)   one chat takes a task, or gives it back (src/tasks.js)
 //   speakUpLook(since)           what the laptop needs to see who a change touches (src/speak-up.js); throws
 //                                'no-speak-up' on a board without it
+//   keepsLogins()                whether the board keeps that
+//   sayLogin(how)                how this laptop's agent signs in to Claude, in one word, for the team's owner; false on a
+//                                board that doesn't keep it
 //   people()                     { people: [{ id, name, group, agent_of }], devices: [{ id, person_id }] }
 //   settings()                   the team's { rules, guidelines, goals }, for the answerer's instructions
 //   codeRed                      the team's Code Red switch: read() asks the board afresh, off() stops it,
@@ -88,6 +91,8 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
       ended: (rid, { gone, why }) => c.call('mutation', api.runs.ended, { rid, gone, why }),
       giveBack: rid => c.call('mutation', api.runs.giveBack, { rid }),
     },
+    keepsLogins: () => c.keepsLogins(),
+    sayLogin: how => c.sayLogin(how),
     speakUpLook: since => look(c, since),
     people: () => c.people(),
     // This laptop's own check of a message, against its pins as they are now (after a look at the team).

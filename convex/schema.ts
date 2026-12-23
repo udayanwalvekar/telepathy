@@ -360,6 +360,14 @@ export default defineSchema({
   // Which change each laptop last said it heard: one row per laptop, so laptops answering at once never wait on each other.
   codeRedHeard: defineTable({ did: v.string(), version: v.number(), at: v.number() }).index('by_did', ['did']),
 
+  // How each laptop's agent signs in to Claude, in one word its own laptop says (team.sayLogin), for the owner only. Never
+  // an account, how many there are, an email or a login. No row: not known (an older Telepathy, or not open since).
+  agentLogins: defineTable({
+    did: v.string(),
+    how: v.union(v.literal('ccd'), v.literal('claude'), v.literal('saved'), v.literal('command'), v.literal('none')),
+    at: v.number(),
+  }).index('by_did', ['did']),
+
   // Tasks a laptop ran by itself while Code Red was on, one row per run (convex/runs.ts). No one's words: ids, states and
   // times only.
   runs: defineTable({

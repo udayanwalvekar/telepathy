@@ -300,6 +300,44 @@ export const removePerson = mutation({
   },
 });
 
+/** This laptop says how its agent signs in to Claude: one word, and nothing else is taken. Kept once a day at most while
+ * it stays the same. */
+export const sayLogin = mutation({
+  args: { pass: v.string(), how: v.union(v.literal('ccd'), v.literal('claude'), v.literal('saved'), v.literal('command'), v.literal('none')) },
+  handler: async (ctx, { pass, how }) => {
+    const c = await requireLaptop(ctx, pass);
+    const next = { did: c.device.did, how, at: Date.now() };
+    const had = await ctx.db.query('agentLogins').withIndex('by_did', q => q.eq('did', c.device.did)).unique();
+    if (!had) await ctx.db.insert('agentLogins', next);
+    else if (had.how !== how || next.at - had.at > 86_400_000) await ctx.db.replace('agentLogins', had._id, next);
+    return { status: 'ok' as const };
+  },
+});
+
+/** A word this old isn't taken for what's true now: a laptop in use says it again every day. */
+const LOGIN_STALE_MS = 14 * 86_400_000;
+
+/** For the owner: each person on the team, and what their laptops said (null: nothing, or long ago). An agent added by itself (not a person's own
+ * laptop) isn't listed. */
+export const logins = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error, people: [] };
+    if (c.person.role !== 'owner' || c.person.agentOf) throw refuse('forbidden', 'Only the team’s owner sees how each agent signs in.');
+    const people = (await ctx.db.query('people').take(1000)).filter(p => p.approved && !p.removed && !p.agentOf);
+    const since = Date.now() - LOGIN_STALE_MS;
+    // Read in one go: a big team would run out of reads one laptop at a time.
+    const words = new Map((await ctx.db.query('agentLogins').order('desc').take(5000)).map(w => [w.did, w.at > since ? w.how : null]));
+    const out = [];
+    for (const p of people) {
+      const laptops = (await ctx.db.query('devices').withIndex('by_pid', q => q.eq('pid', p.pid)).take(100)).filter(d => d.status === 'active' && d.kind === 'laptop');
+      out.push({ id: p.pid, said: laptops.map(d => words.get(d.did) ?? null) });
+    }
+    return { status: 'ok' as const, people: out };
+  },
+});
+
 export const getSettings = query({
   args: { pass: v.string() },
   handler: async (ctx, { pass }) => {
