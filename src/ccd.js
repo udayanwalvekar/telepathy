@@ -101,7 +101,7 @@ function named([word, ...rest], env, versionOf) {
   const said = here.map(f => [f, versionOf(f)]).filter(([, v]) => v);
   const ok = said.find(([, v]) => newEnough(v));
   if (ok) return { words: [ok[0], ...rest] };
-  return { problem: said.length ? `ccd ${said[0][1]} is too old for this: run \`ccd update\` once` : 'ccd didn’t say which version it is, so it wasn’t started. See what `ccd version` says in a terminal' };
+  return { problem: said.length ? `ccd ${said[0][1]} is too old for this. Run \`ccd update\` once, then your agent can answer` : 'ccd didn’t say which version it is, so it wasn’t started. See what `ccd version` says in a terminal' };
 }
 /** Where a program called `word` can be: its own path, else the PATH's folders, else where ccd's installer puts it (a
  * helper started by the Mac has a short PATH). */

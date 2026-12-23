@@ -193,7 +193,7 @@ describe('an answer on a laptop with ccd', () => {
     assert.deepEqual([(await l.ask()).error, by(l).includes('claude-code')], [CCD_FULL, false]);
     const old = laptop({ version: '1.14.1', locks: { claude: ['ccd'] } });
     old.env.PATH = `${path.dirname(old.at)}:${old.env.PATH}`;
-    assert.deepEqual([(await old.ask()).error, old.starts()], ['ccd 1.14.1 is too old for this: run `ccd update` once', []]);
+    assert.deepEqual([(await old.ask()).error, old.starts()], ['ccd 1.14.1 is too old for this. Run `ccd update` once, then your agent can answer', []]);
     // One that can't say its version could be an old one, which would let the person's own words in: never started.
     const mute = laptop({ locks: { claude: ['ccd'] } });
     fs.writeFileSync(mute.at, fs.readFileSync(mute.at, 'utf8').replace("if (args[0] === 'version') {", "if (args[0] === 'version') { process.exit(1);"), { mode: 0o755 });

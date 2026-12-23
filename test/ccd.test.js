@@ -127,7 +127,7 @@ describe('finding ccd', () => {
     };
     const l = home({ accounts: null });
     assert.deepEqual(await both(['ccd', '200'], l.env), { words: [l.file, '200'] }, 'also when it isn’t on a short PATH');
-    assert.match((await both(['ccd'], home({ says: 'echo "ccd 1.14.1"' }).env)).problem, /^ccd 1\.14\.1 is too old for this: run `ccd update` once$/);
+    assert.match((await both(['ccd'], home({ says: 'echo "ccd 1.14.1"' }).env)).problem, /^ccd 1\.14\.1 is too old for this\. Run `ccd update` once, then your agent can answer$/);
     for (const says of ['exit 1', 'echo hello', 'true']) assert.match((await both(['ccd'], home({ says }).env)).problem, /didn’t say which version/, says);
     assert.match((await both(['ccd'], home({ says: null }).env)).problem, /isn’t on this laptop/);
   });
