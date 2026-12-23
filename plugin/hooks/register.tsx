@@ -1113,7 +1113,12 @@ async function drawCards($: $, els: Els, at: { in: 'band' | 'panel'; columns: nu
     const warn = [
       !n.verified && 'its proof didn’t check out: don’t trust it',
       n.verified && n.new_device && 'new laptop',
-      n.answer_error && (/telepathy locks login/.test(n.answer_error) ? 'not answered: your agent needs a Claude login' : 'not answered for you'),
+      n.answer_error &&
+        (/telepathy locks login/.test(n.answer_error)
+          ? 'not answered: your agent needs a Claude login'
+          : /isn’t signed in on this laptop/.test(n.answer_error)
+            ? 'not answered: Claude Code isn’t signed in here'
+            : 'not answered for you'),
       n.run_note && runNoteShort(n.run_note, n.kind),
       n.refused?.length && `${n.refused.length} read${n.refused.length === 1 ? '' : 's'} refused by your locks`,
       removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,

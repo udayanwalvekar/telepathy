@@ -23,7 +23,8 @@ import { newer } from '../releases.js';
 import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
-import { DEFAULT_LOCKS, loginFirst, readLocks, writeLocks } from '../locks.js';
+import { loginFirst } from '../claude-login.js';
+import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectEmail, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
 import {
   ConvexStepError,

@@ -23,7 +23,8 @@ import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames, endTalk, putAnswer } from './line.js';
-import { DEFAULT_LOCKS, checkFolder, describeLocks, loginFirst, readLocks, writeLocks } from './locks.js';
+import { loginWords } from './claude-login.js';
+import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
 import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
 import { traceOf } from './crypto.js';
@@ -211,8 +212,9 @@ Answering for you (your locks live only on this laptop):
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
   telepathy locks model <model> | claude <command...> | claude default | off
-  telepathy locks login                                  a Claude login of its own, for answers and for tasks that run by
-                                                         themselves
+  telepathy locks login                                  a different Claude account for answers (optional: they use this
+                                                         laptop's Claude Code login). Tasks that run by themselves need it
+  telepathy locks login forget                           forget that login: answers use Claude Code's own again
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
   telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: also
@@ -797,7 +799,7 @@ async function main() {
 
 /** An answer record as a command shows it: the teammate's question and the answer only when words may be shown. */
 function answerSummary(r, words) {
-  const { question, answer, sent_text, calls, denied, start, ...rest } = r;
+  const { question, answer, sent_text, calls, denied, start, account_emails, ...rest } = r;
   return words ? { ...rest, question: clean(String(question ?? '')).text, answer: clean(String(answer ?? '')).text } : rest;
 }
 
@@ -835,7 +837,7 @@ async function locksCommand(words) {
       await c.close();
     }
   };
-  const all = async () => [await inWords(), loginFirst(home, l)].filter(Boolean).join('\n');
+  const all = async () => [await inWords(), loginWords(home, l)].filter(Boolean).join('\n');
   const save = async () => {
     writeLocks(home, l);
     say(`Saved.\n${await all()}`);
@@ -897,8 +899,12 @@ async function locksCommand(words) {
     l.folders = [];
     return save();
   }
+  if (what === 'login' && verb === 'forget') {
+    fs.rmSync(path.join(home, 'answerer-login'), { force: true });
+    return say(['Forgotten. Your agent answers with this laptop’s Claude Code login from now on.', loginWords(home, l)].filter(Boolean).join('\n'));
+  }
   if (what === 'login') {
-    say('Your answerer runs Claude with its own empty settings, so it needs its own login. In a terminal run:\n  claude setup-token\nsign in, then paste the token it prints here. It is kept only on this laptop (mode 600).');
+    say('Your agent answers teammates with this laptop’s Claude Code login, unless you save a different one here (another Claude account, say). Tasks that run by themselves need one saved here. In a terminal run:\n  claude setup-token\nsign in, then paste the token it prints here. It is kept only on this laptop (mode 600).');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const token = (await new Promise(r => rl.question('Token: ', r))).trim();
     rl.close();

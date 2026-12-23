@@ -2,7 +2,8 @@
 // it. The work itself is the helper's (src/talks.js). Only names, times, counts and the person's own words are shown here:
 // what a teammate's side said is on the card.
 import { clean, cleanName, firstWord, oneLine } from '../plugin/hooks/core.js';
-import { loginFirst, readLocks } from './locks.js';
+import { loginFirst } from './claude-login.js';
+import { readLocks } from './locks.js';
 import { ping } from './relay.js';
 import { MAX_GOAL, newTalkId, readTalk, saveTalk } from './talks.js';
 

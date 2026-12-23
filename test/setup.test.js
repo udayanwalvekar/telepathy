@@ -11,8 +11,17 @@ import { backendBinary, freshBackend } from './fresh-backend.js';
 import { ROOT, allFiles, joinAllowing, person } from './sandbox.js';
 import { OWNER_READS } from '../src/setup/permissions.js';
 import { waitFor } from './convex-helpers.js';
+import { LOGIN_FIRST } from '../src/claude-login.js';
 
-const LOGIN_FIRST = 'Your agent can’t answer teammates until it has a Claude login of its own. In a terminal, run this once: telepathy locks login';
+/** This person's Claude Code, signed in or not with its own login: the real one, but `claude auth status` says `signedIn`. */
+function claudeCode(p, signedIn) {
+  const f = path.join(p.root, 'claude-code', 'claude');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const real = path.join(p.root, 'claude-bin', 'claude');
+  fs.writeFileSync(f, `#!/bin/sh\nif [ "$1" = auth ] && [ "$2" = status ]; then echo '{"loggedIn": ${signedIn}}'; exit 0; fi\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  p.env.TELEPATHY_CLAUDE = f;
+}
+const saysLogin = lines => (lines ?? []).filter(l => /locks login|signed in|Claude login/.test(l));
 
 const skip = !backendBinary() && 'no Convex backend binary cached';
 // What teammates are told to install (the owner runs a copy of the repo here): an official shape, at a version no
@@ -31,6 +40,8 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     kabir = person('kabir');
     vikram = person('vikram');
     stranger = person('stranger');
+    claudeCode(owner, true); // the owner's Claude Code is signed in: nothing to do about a login
+    claudeCode(kabir, false); // Kabir's isn't
     fs.mkdirSync(path.join(kabir.home, 'Projects', 'atlas'), { recursive: true });
     fs.writeFileSync(path.join(kabir.home, 'Projects', 'atlas', 'status.md'), 'Atlas went live on Monday.\n');
   });
@@ -85,7 +96,7 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.team, 'Atlas');
     assert.equal(r.json.you, 'Udayan', 'the name given on the first run was kept');
     assert.equal(r.json.tell_person[0], 'You’re on the board as Udayan.', 'their name came from the computer unless they gave one: it can’t be changed later');
-    assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'their agent can’t answer until it has a Claude login, so they’re told');
+    assert.deepEqual(saysLogin(r.json.tell_person), [], 'Claude Code is signed in, so the agent answers with that login: no step to tell them');
     assert.ok(r.json.tell_person.includes(OWNER_READS), JSON.stringify(r.json.tell_person));
     assert.deepEqual(
       r.json.invites.map(i => i.name),
@@ -193,7 +204,8 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(r.json.you, 'Kabir');
     assert.doesNotMatch(JSON.stringify(r.json), /\d{3}-\d{3}|pairing|approve/i, 'no code to tell anyone');
     assert.ok(r.json.tell_person.includes('Udayan sees that you joined, on their board.'), JSON.stringify(r.json.tell_person));
-    assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'and so is a teammate');
+    assert.equal(r.json.tell_person.includes(LOGIN_FIRST), r.json.installed.claude_addon, 'a teammate whose Claude Code isn’t signed in is told, in one line');
+    assert.deepEqual(saysLogin(r.json.tell_person), r.json.installed.claude_addon ? [LOGIN_FIRST] : []);
     assert.ok((await kabir.installed(['locks'])).stdout.includes(LOGIN_FIRST), 'telepathy locks says it too, until there’s a login');
     assert.ok(r.json.tell_person.includes('You allow everything the team asks for. Udayan can see this. To change it: telepathy permissions, or ask your agent.'), JSON.stringify(r.json.tell_person));
     const locks = JSON.parse(fs.readFileSync(path.join(kabir.tp, 'locks.json'), 'utf8'));
@@ -212,9 +224,17 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.deepEqual(c.json.people.map(x => x.name).sort(), ['Kabir', 'Udayan']);
     const p = await owner.installed(['pending', '--json']);
     assert.deepEqual(p.json.devices, []);
-    // Running join again says done again, and sends no second note.
+    // Kabir saves a login of his own (what `telepathy locks login` writes): from then on nobody tells him to.
+    const saved = path.join(kabir.tp, 'answerer-login');
+    fs.writeFileSync(saved, 'sk-ant-oat01-made-up-for-kabir-0123456789\n', { mode: 0o600 });
+    const locksNow = (await kabir.installed(['locks'])).stdout;
+    assert.ok(!locksNow.includes(LOGIN_FIRST) && locksNow.includes('It signs in with the Claude login you saved for it.'), locksNow);
+    // Running join again says done again, sends no second note, and leaves the saved login exactly as it was.
     const again = await kabir.run(['join', '--json']);
     assert.equal(again.json.status, 'done');
+    assert.deepEqual(saysLogin(again.json.tell_person), []);
+    assert.equal(fs.readFileSync(saved, 'utf8'), 'sk-ant-oat01-made-up-for-kabir-0123456789\n');
+    assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
   });
 
   it('someone with an invite that was already used is told so, and whom to ask', async () => {
@@ -292,10 +312,15 @@ describe('step 5: setup by an agent, and invites that let people in', { skip }, 
     assert.equal(bad.json.code, 'team-source', JSON.stringify(bad.json));
     const file = path.join(owner.tp, 'owner', 'invites.json');
     const before = JSON.parse(fs.readFileSync(file, 'utf8'));
-    // Since setup, the owner switched to approving answers first.
+    // Since setup, the owner switched to approving answers first, and saved a Claude login of their own.
     assert.equal((await owner.installed(['locks', 'mode', 'approve'])).code, 0);
+    const saved = path.join(owner.tp, 'answerer-login');
+    fs.writeFileSync(saved, 'sk-ant-oat01-made-up-for-the-owner-0123456789\n', { mode: 0o600 });
     const r = await owner.run(['setup', '--json', ...ownerFlags(), '--name', 'Udayan W']);
     assert.equal(r.json.status, 'done');
+    assert.equal(fs.readFileSync(saved, 'utf8'), 'sk-ant-oat01-made-up-for-the-owner-0123456789\n', 'setup run again leaves the saved login as it was');
+    assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+    assert.deepEqual(saysLogin(r.json.tell_person), []);
     // A name on the board can't be changed, so setup never says a new one is on it.
     assert.deepEqual([r.json.you, r.json.tell_person[0]], ['Udayan', 'You’re on the board as Udayan. “Udayan W” wasn’t used: a name on the board can’t be changed later.']);
     assert.doesNotMatch(r.stderr, /Putting Telepathy on your Convex project/);

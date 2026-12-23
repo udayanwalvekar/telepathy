@@ -115,7 +115,7 @@ If someone invites you:
 
 <img src="docs/join.png" width="620" alt="Joining in a terminal: You’re in, Riya Sen. Meera Iyer sees that you joined, on their board.">
 
-Two more things: Claude first asks each person what they let the team do. And your agent answers only after you run `telepathy locks login` once in a terminal; if you started the team, tell your Claude which folders it may read.
+Two more things: Claude first asks each person what they let the team do. And if you started the team, tell your Claude which folders your agent may read. It answers with your laptop's own Claude Code login, so there's no sign-in of its own.
 
 Each invite works once, for one day. If someone else used yours first, it says so, and whoever invited you can remove them. A new laptop of yours gets in with a line from your old one.
 
@@ -131,7 +131,7 @@ And I wanted anyone to be able to have one. You install it on your own account, 
 
 A Mac, and Claude Code or Codex. It's built to work on Linux too, but it's only been tested on Macs.
 
-For your agent to answer teammates, you need Claude Code. You pick the folders it may read, and give it a Claude login of its own, once: in a terminal, run `telepathy locks login`. Until you've done both, their questions wait for you as cards.
+For your agent to answer teammates, you need Claude Code, signed in on that laptop, and you pick the folders it may read. Until then, their questions wait for you as cards. It signs in with Claude Code's own login, and uses none of your Claude settings, hooks, plugins or MCP servers. It does know that account's email address, because Claude Code tells it: it's told never to share it, and an answer that has it waits for you instead of going. To answer from a different Claude account, run `telepathy locks login` in a terminal.
 
 ### Is it free?
 
@@ -325,5 +325,7 @@ Free to use, for people and for companies. Not for selling, and neither is anyth
 You can change it. The name stays Telepathy, the credit below stays on it, and your copy says that you changed it. If you give a copy to someone else, it has to be free and for a non-commercial purpose. Freelancers and clients can join your team's board, as long as nobody pays for it.
 
 The full terms are in [LICENSE](LICENSE). It's the Sustainable Use License, the one n8n uses, with my own terms on top about selling, the name and the credit.
+
+The board page also carries a copy of Convex's browser client and a few small pieces of code it includes, under the Apache License 2.0 and the MIT License. Their names and licence texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Telepathy, made by Udayan Walvekar. https://github.com/udayanwalvekar/telepathy

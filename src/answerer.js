@@ -3,11 +3,13 @@
 //
 //   - who:     only a question whose proof checked out, from someone your locks allow, and only once you've picked
 //              folders. Anything else shows as a card and gets no answer.
-//   - nothing of yours: a fresh `claude -p` run with its own empty working folder in the system temp folder, its own
-//              Claude config folder (so none of your CLAUDE.md, memory, settings, hooks, skills, agents, plugins, MCP
-//              servers or past chats), the switches below, and only a short list of your environment's variables
-//              (never an API key). Your login reaches it only through the command your locks name (ccd hands its
-//              token over a private pipe) or the token `telepathy locks login` saved.
+//   - nothing of yours: a fresh `claude -p` run with its own empty working folder in the system temp folder, the
+//              switches below (so none of your CLAUDE.md, memory, settings, hooks, skills, agents, plugins, MCP servers
+//              or past chats), and only a short list of your environment's variables (never an API key, a login token,
+//              a Claude config folder or a launcher's settings). It signs in with the login `telepathy locks login`
+//              saved, in a config folder of its own; else with this laptop's own Claude Code login, read by Claude
+//              Code itself from its usual folder, where a hook that runs all the same stops it; else the command your
+//              locks name signs in its own way (src/claude-login.js).
 //   - one tool: Claude Code's own tools are off (--tools ""), every other MCP server is ignored
 //              (--strict-mcp-config), and our reader (src/reader.js) is the only thing it can call. The run is checked
 //              against what Claude Code reports at its start, and killed if anything else is there.
@@ -31,7 +33,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
-import { claudeCommand, mayAsk, readLocks, savedLogin, usesSavedLogin } from './locks.js';
+import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
+import { API_KEY, SAVED_ENDED, SIGNED_OUT, answererLogin, personEnv } from './claude-login.js';
+import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
@@ -73,19 +77,16 @@ export const RUN_SETTINGS = {
   includeCoAuthoredBy: false,
 };
 
-/** The only variables of the person's environment the run gets. Launcher settings (CCD_*) pass too. In the shared
- * helper, a login token and CCD_* are never there (src/relay.js helperEnv): they come only from the person's own
- * terminal, through `telepathy listen`. */
-const PASS_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
-
-export function runEnv(personEnv, { configDir, extra = {} }) {
-  const env = {};
-  for (const [k, v] of Object.entries(personEnv)) if (PASS_ENV.includes(k) || k.startsWith('CCD_')) env[k] = v;
-  return { ...env, ...ISOLATION_ENV, CLAUDE_CONFIG_DIR: configDir, ...extra };
+/** The run's environment: a short list of the person's variables (src/claude-login.js personEnv: never a login token,
+ * an API key, a Claude config folder or a launcher's settings, whatever chat or terminal this runs in), the switches
+ * above, and its own config folder, unless it signs in with this laptop's Claude Code login (configDir null). */
+export function runEnv(env, { configDir = null, extra = {} } = {}) {
+  return { ...personEnv(env), ...ISOLATION_ENV, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}), ...extra };
 }
 
-/** The exact words the answerer's Claude Code starts with. */
-export function runArgs({ model, mcpConfig, systemPromptFile }) {
+/** The exact words the answerer's Claude Code starts with. `hookEvents`: it reports every hook that runs (on the
+ * person's own Claude Code folder, where one that runs stops the answer). */
+export function runArgs({ model, mcpConfig, systemPromptFile, hookEvents = false }) {
   return [
     '-p',
     '--input-format', 'text',
@@ -103,6 +104,7 @@ export function runArgs({ model, mcpConfig, systemPromptFile }) {
     '--disable-slash-commands', // no skills or commands
     '--no-session-persistence', // the run leaves no chat to resume
     '--system-prompt-file', systemPromptFile,
+    ...(hookEvents ? ['--include-hook-events'] : []),
   ];
 }
 
@@ -136,7 +138,7 @@ const OUT_OF_TIME = 'out of time';
  * Starts Claude Code once and reads its stream. The question goes in on stdin (never on the command line, which any
  * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up.
  */
-export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, signal, onEvent }) {
+export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, noHooks = false, signal, onEvent }) {
   return new Promise(resolve => {
     const stdio = ['pipe', 'pipe', 'pipe'];
     if (token) stdio.push('pipe'); // fd 3: the login, through a private pipe (what ccd does too)
@@ -185,6 +187,12 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
             out.wrong.push(...wrong);
             kill('its start report was wrong');
           }
+        }
+        // On the person's own Claude Code folder no hook may run: the switches skip them, and this stops one that runs anyway.
+        if (noHooks && ev.type === 'system' && /^hook_/.test(String(ev.subtype ?? ''))) {
+          const what = `a hook of this laptop’s Claude Code ran (${oneLine(String(ev.hook_name ?? ev.hook_event ?? ev.subtype), 80)})`;
+          if (!out.wrong.includes(what)) out.wrong.push(what);
+          kill('a hook ran');
         }
         if (ev.type === 'result') out.result = ev;
       }
@@ -319,19 +327,23 @@ const WAITS = {
   'cant-say': 'Your team’s board couldn’t say whether your agent may answer by itself, so this one waits for you.',
 };
 
-/** Why a locked run gave no answer, in words. */
-const noAnswer = (out, signedOut) =>
-  out.wrong.length
-    ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
-    : out.killed
-      ? `the answerer was stopped: ${out.killed}`
-      : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
-        ? signedOut()
-        : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
+/** Why a locked run gave no answer, in words. `ownLogin`: it signed in with this laptop's Claude Code login, where an
+ * API key, and nothing else wrong, gets its own plain line. */
+const noAnswer = (out, signedOut, ownLogin = false) =>
+  ownLogin && out.wrong.length === 1 && out.wrong[0].startsWith('login: an API key')
+    ? API_KEY
+    : out.wrong.length
+      ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
+      : out.killed
+        ? `the answerer was stopped: ${out.killed}`
+        : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
+          ? signedOut()
+          : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
 
 /** How a run that sent nothing ended, for its trace: words from fixed lists, never the error itself. */
 function traceEnd(out, signal) {
   if (signal.aborted) return ['stopped', { why: signal.reason === STOPPING ? 'helper-stopped' : 'stopped' }];
+  if (out.held) return ['stopped', { why: 'locks' }];
   if (out.killed === OUT_OF_TIME) return ['timeout', { why: 'timeout' }];
   if (out.wrong.length) return out.init ? ['stopped', { why: 'locks' }] : ['error', { why: 'claude' }];
   return ['error', { why: /not logged in|run \/login/i.test(String(out.result?.result ?? '')) ? 'no-login' : 'claude' }];
@@ -722,15 +734,10 @@ export class Answerer {
   }
 
   /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
-  signedOut(locks) {
-    const command = this.command(locks);
-    if (!usesSavedLogin(command)) return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
-    return `${savedLogin(this.home) ? 'its Claude login has stopped working' : 'it has no Claude login of its own yet'}. In a terminal, run this once: telepathy locks login`;
-  }
-
-  /** The login `telepathy locks login` saved, for runs started with plain `claude`. */
-  token(command) {
-    return usesSavedLogin(command) ? savedLogin(this.home) : null;
+  signedOut(command, login) {
+    if (login.kind === 'command') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
+    if (login.kind === 'saved') return SAVED_ENDED;
+    return SIGNED_OUT;
   }
 
   /** While answers run, the locks are read every watchMs: a run whose locks changed is stopped at once. */
@@ -750,45 +757,67 @@ export class Answerer {
   }
 
   /**
-   * One locked Claude run: an empty working folder and Claude config of its own, our reader over `folders`, and nothing
-   * else. Every answer goes through here, and every step of a talk (src/talks.js). Returns { run, out, reads, failed }:
+   * One locked Claude run: an empty working folder of its own, a Claude config of its own (or, on this laptop's Claude
+   * Code login, its usual folder with everything in it skipped), our reader over `folders`, and nothing else. Every answer goes through here, and every step of a talk (src/talks.js). Returns { run, out, reads, failed }:
    * `failed` says in words why it gave nothing, or is null.
    */
   async locked({ what, locks, folders = locks.folders, system, prompt, trace, signal }) {
     const runDir = fs.mkdtempSync(path.join(this.runBase, 'telepathy-answer-'));
     fs.chmodSync(runDir, 0o700);
     const run = path.basename(runDir);
+    const command = this.command(locks);
+    const login = answererLogin(this.home, command);
     let out;
+    let emails = null;
     try {
       const work = path.join(runDir, 'work'); // its own empty working folder
-      const configDir = path.join(runDir, 'claude'); // its own Claude Code config folder
       fs.mkdirSync(work, { mode: 0o700 });
-      fs.mkdirSync(configDir, { mode: 0o700 });
+      // The saved login, else this laptop's Claude Code login (its usual folder: no folder of the run's own), else the command's own.
+      const configDir = login.kind === 'claude-code' ? null : path.join(runDir, 'claude');
+      if (configDir) fs.mkdirSync(configDir, { mode: 0o700 });
       const readerConfig = path.join(runDir, 'reader.json');
       writePrivate(readerConfig, { folders, never_read: locks.never_read, log: this.readsLog, run, max_calls: 60 });
       const mcpConfig = path.join(runDir, 'mcp.json');
       writePrivate(mcpConfig, { mcpServers: { [SERVER]: { command: process.execPath, args: ['--no-warnings', READER, readerConfig] } } });
       const systemPromptFile = path.join(runDir, 'system.txt');
-      writePrivate(systemPromptFile, system);
-      const command = this.command(locks);
-      this.log('started', { ...what, run, command: command.join(' '), model: locks.model });
+      writePrivate(systemPromptFile, `${system}\n\n${NO_ACCOUNT_EMAIL}`); // Claude Code tells it that address (src/account-email.js)
+      this.log('started', { ...what, run, command: command.join(' '), login: login.kind, model: locks.model });
+      const extra = { ...this.extraEnv, ...(trace?.traceparent ? { TRACEPARENT: trace.traceparent } : {}) };
+      // The account's email, as Claude Code reports it signed in the same way (its own folder for a saved login), while it runs.
+      const statusDir = path.join(runDir, 'status');
+      if (login.kind === 'saved') fs.mkdirSync(statusDir, { mode: 0o700 });
+      const emailsAt =
+        login.kind === 'command'
+          ? Promise.resolve(null)
+          : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), cwd: work, token: login.token ?? null });
       out = await runClaude({
         command,
-        args: runArgs({ model: locks.model, mcpConfig, systemPromptFile }),
-        env: runEnv(this.env, { configDir, extra: { ...this.extraEnv, ...(trace?.traceparent ? { TRACEPARENT: trace.traceparent } : {}) } }),
+        args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
+        env: runEnv(this.env, { configDir, extra }),
         cwd: work,
         prompt,
-        token: this.token(command),
+        token: login.token ?? null,
         timeoutMs: this.timeoutMs,
         allowApiKey: this.allowApiKey,
+        noHooks: login.kind === 'claude-code',
         signal,
         onEvent: ev => trace?.follow(ev),
       });
+      emails = signal?.aborted ? null : await emailsAt; // stopped, nothing goes: no need to wait for it
     } finally {
       fs.rmSync(runDir, { recursive: true, force: true });
     }
     const bad = out.wrong.length || !out.result || out.result.is_error || out.killed;
-    return { run, out, reads: this.reads(run), failed: bad ? noAnswer(out, () => this.signedOut(locks)) : null };
+    // What it wrote, checked for the account's email before any caller can send it: held, it's gone, and its person gets the question.
+    // On a saved login or a named launcher (their own folders) Claude Code has no address to give: an unknown one holds nothing there.
+    const unknown = login.kind === 'claude-code' ? 'like' : 'go';
+    out.held = bad ? null : heldFor(out.result.result, emails, { unknown });
+    if (out.held) {
+      out.result = { ...out.result, result: '' };
+      this.log('held', { ...what, run, why: out.held });
+    }
+    const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(noAnswer(out, () => this.signedOut(command, login), login.kind === 'claude-code')) : null;
+    return { run, out, reads: this.reads(run), emails, unknown, failed };
   }
 
   async run(m, rec, locks, trace, plan, earlier = []) {
@@ -828,8 +857,9 @@ export class Answerer {
     const denied = (out.result?.permission_denials ?? []).map(d => ({ tool: d.tool_name, input: d.tool_input }));
     const ours = list => list.filter(c => c.tool?.startsWith(`mcp__${SERVER}__`)).length;
     const folders = foldersUsed(reads, locks.folders, ours(calls) - ours(denied));
-    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init) });
-    if (stop.signal.aborted || out.wrong.length || !out.result || out.result.is_error || out.killed) {
+    // The account's email stays with the record, on this laptop only, so a draft sent later is checked again (deliver).
+    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init), account_emails: ran.emails ?? null, email_unknown: ran.unknown });
+    if (stop.signal.aborted || out.held || out.wrong.length || !out.result || out.result.is_error || out.killed) {
       const why = stop.signal.aborted
         ? stop.signal.reason === STOPPING
           ? HELPER_STOPPED
@@ -887,6 +917,16 @@ export class Answerer {
   async deliver(rec, how, edited, trace) {
     const body = edited !== undefined ? edited : rec.answer;
     const { text, count } = answerText({ owner: this.owner, body, files: rec.files ?? [], how });
+    // What goes is checked again where it's sent, file names and all (the person's own edit is theirs): never the
+    // account's email. A record from before this check counts as one whose address isn't known.
+    const held = edited === undefined ? heldFor(text, rec.account_emails ?? null, { unknown: rec.email_unknown ?? 'like' }) : null;
+    if (held) {
+      Object.assign(rec, { status: 'failed', error: heldWords(held), answer: '' });
+      this.save(rec);
+      this.log('held', { qid: rec.qid, why: held });
+      trace?.finish('stopped', { why: 'locks' });
+      throw Object.assign(new Error(`Not sent: ${heldWords(held)}.`), { code: 'held' });
+    }
     const step = trace?.step('send');
     const sent = await this.backend.send(rec.from, text, { kind: 'result', replyTo: rec.qid, trace: rec.trace });
     step?.end();
