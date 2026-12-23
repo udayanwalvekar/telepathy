@@ -116,7 +116,7 @@ export function runWords(r) {
     case 'unknown':
       return `not sure how it ended${why ? `: ${why}` : ''}`;
     case 'not-started':
-      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working', 'no-room': ': none of your ccd accounts could take it' }[r.why] ?? ''}`;
+      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working', 'no-room': ': ccd couldn’t give it a Claude account with room' }[r.why] ?? ''}`;
     case 'stopping':
       return 'stopping';
     default:

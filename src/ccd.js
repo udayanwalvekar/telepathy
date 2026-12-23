@@ -25,8 +25,9 @@ const SOON_MS = 60_000; // and one that was too slow, this long
 export const PASS_OVER_MS = 60 * 60_000; // an account that turned out to be used up is passed over this long
 export const MOST_ACCOUNTS = 4; // how many accounts one answer tries
 
-/** ccd's settings folder, the way ccd finds it. */
-export const ccdHome = (env = process.env) => env.CCD_HOME || path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.config'), 'ccd');
+/** ccd's settings folder: the usual place only. One moved with CCD_HOME or XDG_CONFIG_HOME isn't seen: the helper, which
+ * starts the runs, has neither, and what a command says must be what the helper does. */
+export const ccdHome = (env = process.env) => path.join(env.HOME || os.homedir(), '.config', 'ccd');
 
 /** How many accounts were added to ccd here. Only that they're there is looked at: a login is never in this file. */
 export function ccdAccounts(env = process.env) {
@@ -83,20 +84,40 @@ async function versionSoon(file, env, ms) {
   });
 }
 
-/** Why a ccd the person named themselves (`telepathy locks claude ccd`) can't be used, or null. An older one would put
- * their own "claude_args" into a locked run. */
-export function ccdTooOld(command, env = process.env) {
-  if (!isCcd(command)) return null;
-  const version = named(command, env).map(f => versionAt(f, plainEnv(env), ASK_MS)).find(Boolean);
-  return version && !newEnough(version) ? `ccd ${version} is too old for this: run \`ccd update\` once` : null;
-}
-
+/**
+ * The ccd the person named themselves (`telepathy locks claude ccd 200`): { words } to start it with, by its full path, or
+ * { problem }, one line that says what to do. Only one that says it's new enough is ever started: an older one would put
+ * their own "claude_args" into a locked run, and one that says nothing could be older.
+ */
+export const namedCcd = (command, env = process.env) => named(command, env, f => versionAt(f, plainEnv(env), ASK_MS));
 /** The same without putting anything on hold, for the helper. */
-export async function ccdTooOldSoon(command, env = process.env) {
-  if (isCcd(command)) for (const f of named(command, env)) if (await versionSoon(f, plainEnv(env), ASK_MS)) break;
-  return ccdTooOld(command, env);
+export async function namedCcdSoon(command, env = process.env) {
+  for (const f of spots(command[0], env)) if (await versionSoon(f, plainEnv(env), ASK_MS)) break;
+  return named(command, env, f => look(f)?.had?.version ?? null);
 }
-const named = ([word], env) => (path.isAbsolute(word) ? [word] : String(env.PATH ?? '').split(path.delimiter).filter(d => path.isAbsolute(d)).map(d => path.join(d, word)));
+function named([word, ...rest], env, versionOf) {
+  const here = spots(word, env).filter(f => look(f));
+  if (!here.length) return { problem: 'ccd isn’t on this laptop. To use its Claude Code login: telepathy locks claude default' };
+  const said = here.map(f => [f, versionOf(f)]).filter(([, v]) => v);
+  const ok = said.find(([, v]) => newEnough(v));
+  if (ok) return { words: [ok[0], ...rest] };
+  return { problem: said.length ? `ccd ${said[0][1]} is too old for this: run \`ccd update\` once` : 'ccd didn’t say which version it is, so it wasn’t started. See what `ccd version` says in a terminal' };
+}
+/** Where a program called `word` can be: its own path, else the PATH's folders, else where ccd's installer puts it (a
+ * helper started by the Mac has a short PATH). */
+const spots = (word, env) =>
+  path.isAbsolute(word)
+    ? [word]
+    : [
+        ...new Set([
+          ...String(env.PATH ?? '')
+            .split(path.delimiter)
+            .filter(d => path.isAbsolute(d) && !/\/node_modules(\/|$)/.test(d))
+            .map(d => path.join(d, word)),
+          path.join(env.HOME || os.homedir(), '.local', 'bin', 'ccd'),
+          path.join(env.HOME || os.homedir(), '.local', 'share', 'ccd', 'ccd'),
+        ]),
+      ];
 
 const plainEnv = env => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? os.homedir(), LANG: env.LANG ?? 'en_US.UTF-8' });
 
@@ -106,16 +127,7 @@ function places(env) {
   // A test must never start anything on the accounts of whoever runs it.
   if (process.env.NODE_TEST_CONTEXT && home === os.userInfo().homedir) return [];
   if (!ccdAccounts(env)) return [];
-  return [
-    ...new Set([
-      ...String(env.PATH ?? '')
-        .split(path.delimiter)
-        .filter(d => path.isAbsolute(d) && !/\/node_modules(\/|$)/.test(d))
-        .map(d => path.join(d, 'ccd')),
-      path.join(home, '.local', 'bin', 'ccd'), // where its installer puts it: a helper started by the Mac has a short PATH
-      path.join(home, '.local', 'share', 'ccd', 'ccd'),
-    ]),
-  ];
+  return spots('ccd', env);
 }
 const good = version => !!version && newEnough(version);
 
@@ -130,7 +142,7 @@ export async function lookForCcd(env = process.env, { ms = ASK_MS } = {}) {
 
 /** What ccd is started with, on top of a run's own environment. `skip`: accounts it must not pick. */
 export const ccdEnv = (env, skip = []) => ({
-  CCD_HOME: ccdHome(env), // a run's environment is a short list, and may not have what this is worked out from
+  CCD_HOME: ccdHome(env), // the one that was looked at
   CCD_SKIP: [...new Set(['main', ...skip])].join(','),
   CCD_PLAIN: '1',
   CCD_SELF_UPDATE: '0', // nothing it starts may outlive the run. The person's own chats keep ccd up to date.
@@ -139,12 +151,13 @@ export const ccdEnv = (env, skip = []) => ({
 /** Whether a command the person chose (`telepathy locks claude ccd`) is ccd, which then gets the same switches. */
 export const isCcd = command => path.basename(command?.[0] ?? '') === 'ccd';
 
-/** The account ccd says it started on (`ccd-account=<name>` among its own lines), or null: it started nothing. */
-export const accountIn = stderr => [...String(stderr ?? '').matchAll(/^ccd-account=([\w.@-]+)\s*$/gm)].at(-1)?.[1] ?? null;
+/** The account ccd says it started on (`ccd-account=<name>`, its own line, before Claude Code says anything), or null: it
+ * started nothing. */
+export const accountIn = stderr => String(stderr ?? '').match(/^ccd-account=([\w.@-]+)\s*$/m)?.[1] ?? null;
 
 /** Claude Code's words when the account itself can't go on: used up, signed out, or switched off by its organisation. */
 const ACCOUNT_STOPPED =
-  /you.ve (hit|reached) your .{0,40}limit|usage limit reached|requires? (extra )?usage credits|organization has disabled|not logged in|run \/login|oauth token (has )?(expired|been revoked|revoked)|authentication_error|invalid bearer token/i;
+  /(hit|reached) your .{0,40}limit|usage limit reached|out of (extra )?usage|(needs|requires?) (extra )?usage credits|credit balance is too low|organization has disabled|not logged in|run \/login|oauth (access )?token (has )?(expired|been revoked|revoked)|authentication_error|invalid bearer token/i;
 export const accountStopped = result => result?.is_error === true && ACCOUNT_STOPPED.test(String(result.result ?? ''));
 
 /** The accounts that turned out to be used up although ccd saw room (a limit on one model hides in its figures). */
@@ -165,7 +178,7 @@ export class PassedOver {
  * One locked run through ccd, on as many of the person's accounts as it takes. `start(extraEnv, leftMs)` makes one try and
  * resolves what runClaude does. A run only reads, and its answer goes out later, so trying again repeats nothing.
  * Resolves { out, account }: the last try that says something; or { out: null, last }: no account of ccd's could, so the
- * next login is up. A run stopped from outside, or one whose locks didn't hold, is never tried again.
+ * next login is up. `full`: that's because they had no room, or couldn't be used (not because Claude Code itself failed). A run stopped from outside, or one whose locks didn't hold, is never tried again.
  */
 export async function throughCcd({ env, start, over, timeoutMs, signal, log = () => {} }) {
   const end = Date.now() + timeoutMs;
@@ -175,7 +188,7 @@ export async function throughCcd({ env, start, over, timeoutMs, signal, log = ()
     if (n && left < 20_000) break; // not worth starting: the next login gets a fair try instead
     const out = await start(ccdEnv(env, over.list()), left);
     last = out;
-    const account = accountIn(out.stderr);
+    const account = accountIn(out.head ?? out.stderr);
     if (signal?.aborted || out.init) {
       if (signal?.aborted || !account || out.wrong.length || !accountStopped(out.result)) return { out, account };
       over.add(account);
@@ -185,5 +198,5 @@ export async function throughCcd({ env, start, over, timeoutMs, signal, log = ()
     log('ccd-none', { code: out.code, ...(out.killed ? { killed: true } : {}) });
     break;
   }
-  return { out: null, account: null, last };
+  return { out: null, account: null, last, full: !accountIn(last.head ?? last.stderr) || accountStopped(last.result) };
 }

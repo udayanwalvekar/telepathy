@@ -20,7 +20,7 @@
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { ccdAccounts, ccdTooOld, findCcd, isCcd, lookForCcd } from './ccd.js';
+import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
 /** The only variables of the person's environment that Claude Code gets from the answerer (and the sign-in check). */
@@ -98,7 +98,7 @@ export const LOGIN_FIRST_OLD_CCD = 'Your agent can’t answer teammates yet. It 
 /** Whether the chat this runs in signs in through ccd (its settings are in the environment). Only for words. */
 const viaCcd = env => Object.keys(env ?? {}).some(k => k.startsWith('CCD_'));
 
-const signedOutWords = (l, env) => (mayUseCcd(l, env) && ccdAccounts(env) && ccdTooOld(['ccd'], env) ? LOGIN_FIRST_OLD_CCD : viaCcd(env) ? LOGIN_FIRST_CCD : LOGIN_FIRST);
+const signedOutWords = (l, env) => (mayUseCcd(l, env) && ccdAccounts(env) && /too old/.test(namedCcd(['ccd'], env).problem ?? '') ? LOGIN_FIRST_OLD_CCD : viaCcd(env) ? LOGIN_FIRST_CCD : LOGIN_FIRST);
 
 /** LOGIN_FIRST (or API_KEY_FIRST), or null when the answerer has a login: one saved, a command that signs in its own
  * way, Claude Code signed in, or Claude Code that can't say. */
@@ -128,7 +128,10 @@ export function loginWords(home, l = readLocks(home).locks, env = process.env) {
   const { kind } = answererLogin(home, command, () => ccdHere(l, env));
   if (kind === 'saved') return 'It signs in with the Claude login you saved for it.';
   if (kind === 'ccd') return CCD_WORDS;
-  if (isCcd(command)) return ccdTooOld(command, env) ?? 'It signs in with your ccd accounts, whichever has room.';
+  if (isCcd(command)) {
+    const { problem } = namedCcd(command, env);
+    return problem ? `Your agent can’t answer teammates yet: ${problem}.` : 'It signs in with your ccd accounts, whichever has room.';
+  }
   if (kind === 'command') return `It signs in the way ${path.basename(command[0])} does.`;
   const s = claudeCodeLogin(command, env);
   return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': signedOutWords(l, env), 'api-key': API_KEY_FIRST }[s] ?? null;

@@ -637,9 +637,10 @@ function standInCcd({ account = 'mine', exit = 75, answer = 'Found it.\nRESULT: 
 }
 
 describe('a laptop with ccd', () => {
-  const through = (ccd, how = {}) => {
+  const through = (ccd, { seen, ...how } = {}) => {
     // The run is started with the command and the switches the runner chose, by the real guard.
     const prepare = async o => {
+      seen?.(o);
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-run-'));
       made.push(dir);
       const saved = o.token ? ['-e', standIn('', 'Found it.\nRESULT: done')] : ['-p'];
@@ -676,9 +677,34 @@ describe('a laptop with ccd', () => {
 
   it('a login saved for it comes first: ccd isn’t even looked for when it starts', async () => {
     const ccd = standInCcd();
-    const { b, t } = through(ccd, { login: true });
+    let looked = 0;
+    const how = [];
+    const { b, t } = through(ccd, { login: true, ccd: () => (looked++, ccd.f), seen: o => how.push({ token: o.token, command: o.command }) });
     await until(() => b.record(t.id)?.state === 'done');
     await until(() => !b.r.working);
     assert.equal(ccd.seen(), null);
+    assert.deepEqual([looked, how], [0, [{ token: 'not-a-real-login', command: ['claude'] }]], 'started with the saved login and plain claude');
+  });
+
+  it('an account that turned out to be used up is passed over by the next task', async () => {
+    const ccd = standInCcd({ answer: 'You’ve hit your weekly limit · resets 9am', error: true });
+    const { b, t } = through(ccd);
+    await until(() => b.record(t.id)?.why === 'no-room');
+    await until(() => !b.r.working);
+    const next = b.task();
+    b.r.offer(next);
+    await until(() => b.record(next.id)?.why === 'no-room');
+    await until(() => !b.r.working);
+    assert.equal(ccd.seen().env.CCD_SKIP, 'main,mine');
+  });
+
+  it('ccd that never gets to Claude Code doesn’t hold the task: it’s the person’s again', async () => {
+    const dir = tmp('slow');
+    const f = path.join(dir, 'ccd');
+    fs.writeFileSync(f, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+    const { b, t } = through({ f }, { ccdStartMs: 800 });
+    await until(() => b.record(t.id)?.why === 'no-room');
+    await until(() => !b.r.working);
+    assert.deepEqual([b.record(t.id).state, b.told.sent, b.cards.map(c => c.note)], ['not-started', [], [WHY_NOT['no-room']]]);
   });
 });

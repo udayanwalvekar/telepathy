@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MOST_ACCOUNTS, PASS_OVER_MS, PassedOver, accountIn, accountStopped, ccdAccounts, ccdEnv, findCcd, isCcd, lookForCcd, throughCcd } from '../src/ccd.js';
+import { MOST_ACCOUNTS, PASS_OVER_MS, PassedOver, accountIn, accountStopped, ccdAccounts, ccdEnv, findCcd, isCcd, lookForCcd, namedCcd, namedCcdSoon, throughCcd } from '../src/ccd.js';
 
 const made = [];
 const tmp = (p = 'tp-ccd-') => {
@@ -110,15 +110,26 @@ describe('finding ccd', () => {
     assert.equal(findCcd({ ...l.env, PATH: `node_modules/.bin:.:${l.h}/node_modules/.bin` }), null);
   });
 
-  it('settings kept elsewhere are found the way ccd finds them, and ccd is told where', () => {
+  it('settings moved with a variable of a chat’s aren’t looked at: the helper, which starts the runs, doesn’t have it', () => {
+    const l = home();
+    const elsewhere = tmp();
+    for (const env of [{ ...l.env, CCD_HOME: elsewhere }, { ...l.env, XDG_CONFIG_HOME: elsewhere }]) {
+      assert.equal(findCcd(env), l.file);
+      assert.equal(ccdEnv(env).CCD_HOME, path.join(l.h, '.config', 'ccd'));
+    }
+  });
+
+  it('one the person named is started by its full path, and only when it says it’s new enough', async () => {
+    const both = async (command, env) => {
+      const now = namedCcd(command, env);
+      assert.deepEqual(await namedCcdSoon(command, env), now, 'the helper hears the same');
+      return now;
+    };
     const l = home({ accounts: null });
-    const xdg = tmp();
-    fs.mkdirSync(path.join(xdg, 'ccd'));
-    fs.writeFileSync(path.join(xdg, 'ccd', 'config.json'), '{"accounts":[{"key":"a"}]}');
-    const env = { ...l.env, XDG_CONFIG_HOME: xdg };
-    assert.equal(ccdAccounts(env), 1);
-    assert.equal(findCcd(env), l.file);
-    assert.equal(ccdEnv(env).CCD_HOME, path.join(xdg, 'ccd'));
+    assert.deepEqual(await both(['ccd', '200'], l.env), { words: [l.file, '200'] }, 'also when it isn’t on a short PATH');
+    assert.match((await both(['ccd'], home({ says: 'echo "ccd 1.14.1"' }).env)).problem, /^ccd 1\.14\.1 is too old for this: run `ccd update` once$/);
+    for (const says of ['exit 1', 'echo hello', 'true']) assert.match((await both(['ccd'], home({ says }).env)).problem, /didn’t say which version/, says);
+    assert.match((await both(['ccd'], home({ says: null }).env)).problem, /isn’t on this laptop/);
   });
 
   it('a test never finds the ccd of whoever runs it', () => {
@@ -136,11 +147,12 @@ describe('asking ccd', () => {
     assert.equal(accountIn('ccd: using Mine ($200)\nccd-account=mine\n'), 'mine');
     assert.equal(accountIn('ccd: no account has room. Nothing started.\n'), null);
     assert.equal(accountIn('it said ccd-account=mine somewhere\n'), null);
+    assert.equal(accountIn('ccd-account=mine\nccd-account=other\n'), 'mine', 'its first line: nothing Claude Code prints later');
   });
 
   it('an account that can’t go on is told from an answer that only talks about limits', () => {
     const says = (result, is_error = true) => accountStopped({ is_error, result });
-    for (const s of ['You’ve hit your weekly limit · resets Dec 7 at 9:30am', "You've hit your Opus limit", 'Not logged in · Please run /login', 'Your organization has disabled Claude subscription access for Claude Code', 'OAuth token has expired']) assert.ok(says(s), s);
+    for (const s of ['You’ve hit your weekly limit · resets Dec 7 at 9:30am', "You've hit your Opus limit", 'Not logged in · Please run /login', 'Your organization has disabled Claude subscription access for Claude Code', 'OAuth token has expired', 'You’re out of extra usage · resets 3pm', 'Your org is out of usage · contact your admin', 'Your organization is out of usage credits for Claude Code', 'Credit balance is too low', 'Fable 5 requires usage credits', 'Failed to authenticate: OAuth token revoked.']) assert.ok(says(s), s);
     assert.ok(!says('The API limit is in limits.md: You’ve hit your weekly limit is its message.', false));
     assert.ok(!says('Overloaded'));
     assert.ok(!accountStopped(null));

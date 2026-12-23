@@ -194,6 +194,55 @@ describe('an answer on a laptop with ccd', () => {
     const old = laptop({ version: '1.14.1', locks: { claude: ['ccd'] } });
     old.env.PATH = `${path.dirname(old.at)}:${old.env.PATH}`;
     assert.deepEqual([(await old.ask()).error, old.starts()], ['ccd 1.14.1 is too old for this: run `ccd update` once', []]);
+    // One that can't say its version could be an old one, which would let the person's own words in: never started.
+    const mute = laptop({ locks: { claude: ['ccd'] } });
+    fs.writeFileSync(mute.at, fs.readFileSync(mute.at, 'utf8').replace("if (args[0] === 'version') {", "if (args[0] === 'version') { process.exit(1);"), { mode: 0o755 });
+    assert.match((await mute.ask()).error, /didn’t say which version it is, so it wasn’t started/);
+    const gone = laptop({ ccd: 'none', locks: { claude: ['ccd'] } });
+    assert.match((await gone.ask()).error, /^ccd isn’t on this laptop\./);
+    assert.deepEqual([mute.starts(), gone.starts()], [[], []]);
+    assert.match(loginSaid(gone.home, undefined, gone.env) ?? loginWords(gone.home, undefined, gone.env), /ccd isn’t on this laptop/);
+    // Claude Code itself failing is said as that, not as accounts with no room.
+    const refuses = laptop({ locks: { claude: ['ccd'] } });
+    fs.writeFileSync(path.join(refuses.person, 'bin', 'claude'), '#!/bin/sh\necho "error: unknown option" >&2\nexit 1\n', { mode: 0o755 });
+    const said = (await refuses.ask()).error;
+    assert.notEqual(said, CCD_FULL);
+    assert.match(said, /never reported its start/);
+  });
+
+  it('ccd that never gets to Claude Code: past its time, the laptop’s Claude Code login answers, with time left for it', async () => {
+    const l = laptop({ ccd: 'exec sleep 20' });
+    const t = Date.now();
+    const r = await l.ask(new Answerer({ home: l.home, backend: l.backend, env: l.env, runBase: l.runBase, ccdStartMs: 1000 }));
+    assert.deepEqual([r.status, by(l)], ['sent', ['claude-code']], r.error);
+    assert.ok(Date.now() - t < 10_000);
+    // It used up nearly all the time there is: the next login still gets a fair try.
+    const late = laptop({ ccd: 'exec sleep 20' });
+    const r2 = await late.ask(new Answerer({ home: late.home, backend: late.backend, env: late.env, runBase: late.runBase, timeoutMs: 1500 }));
+    assert.equal(r2.status, 'sent', r2.error);
+  });
+
+  it('nothing else in the helper waits while ccd says its version', async () => {
+    const l = laptop();
+    fs.writeFileSync(l.at, fs.readFileSync(l.at, 'utf8').replace("if (args[0] === 'version') {", "if (args[0] === 'version') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);"), { mode: 0o755 });
+    let longest = 0;
+    let last = performance.now();
+    const tick = setInterval(() => ((longest = Math.max(longest, performance.now() - last)), (last = performance.now())), 20);
+    const r = await l.ask();
+    clearInterval(tick);
+    assert.deepEqual([r.status, by(l)], ['sent', ['work']], r.error);
+    assert.ok(longest < 1000, `everything stood still for ${Math.round(longest)} ms`);
+  });
+
+  it('“Files used” is what the account that answered read, never what a used-up one did', async () => {
+    const l = laptop({ accounts: { work: 'limit', mine: 'ok' } });
+    const claude = path.join(l.person, 'bin', 'claude');
+    // Each start writes what its reader would: a file named after its account.
+    fs.writeFileSync(claude, fs.readFileSync(claude, 'utf8').replace("const how = own", "const rc = JSON.parse(fs.readFileSync(JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers['telepathy-reader'].args.at(-1), 'utf8')); fs.appendFileSync(rc.log, JSON.stringify({ at: Date.now(), run: rc.run, tool: 'read', ok: true, path: rc.folders[0] + '/' + account + '.md', shown: 'notes/' + account + '.md' }) + '\\n');\nconst how = own"), { mode: 0o755 });
+    assert.equal((await l.ask()).status, 'sent');
+    assert.deepEqual(by(l), ['work', 'mine']);
+    const reads = l.answerer.reads(l.answerer.list()[0].run);
+    assert.deepEqual(reads.map(r => r.shown), ['notes/mine.md']);
   });
 
   it('locks changed while ccd is still looking for an account: the answer stops, and no other login is tried', async () => {
