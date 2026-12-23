@@ -676,9 +676,9 @@ export class Client {
   }
 
   /** The board's version, read once per connection (again after ten minutes): src/board-version.js. */
-  board({ fresh = false } = {}) {
+  board({ fresh = false, ms } = {}) {
     if (fresh || !this._boardVersion || this._boardVersion.at < Date.now() - 600_000)
-      this._boardVersion = { at: Date.now(), board: readBoard(this.site) };
+      this._boardVersion = { at: Date.now(), board: readBoard(this.site, { ms }) };
     return this._boardVersion.board;
   }
   /** Whether the team's board has a feature (FEATURE_SINCE): true, false, or null when it couldn't be asked. */
@@ -1052,6 +1052,20 @@ export class Client {
   }
   devices() {
     return this.call('query', api.team.devices);
+  }
+  /** Tells the board how this laptop's agent signs in, in one word (claude-login.js loginWord). A board that doesn't keep
+   * it is never asked. Resolves whether it was told. */
+  async keepsLogins(opts) {
+    return (await this.boardCan('logins', opts)) === true;
+  }
+  async sayLogin(how) {
+    if (!(await this.keepsLogins())) return false;
+    await this.call('mutation', api.team.sayLogin, { how });
+    return true;
+  }
+  /** For the owner: what each person's laptops said, or null on a board that doesn't keep it. */
+  async logins(opts) {
+    return (await this.keepsLogins(opts)) ? (await this.call('query', api.team.logins)).people : null;
   }
   /** A one-time link that opens this person's board in a browser: five minutes, one use. The token is made here and
    * goes in the link's fragment (#t=...), which browsers never send to a server; only its hash goes to the team. */

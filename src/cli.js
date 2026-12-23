@@ -24,6 +24,7 @@ import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
 import { answerCard, displayNames, endTalk, putAnswer } from './line.js';
 import { ccdHere, loginWords } from './claude-login.js';
+import { loginLines } from './team-logins.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
 import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
@@ -365,7 +366,12 @@ async function main() {
         const names = displayNames(raw);
         // Names people chose for themselves: one clean line each, an agent always with its person.
         const people = raw.map(p => ({ ...p, name: cleanName(names[p.id]) }));
-        return out({ people }, () => people.map(p => `${p.name}  ${p.role}${p.group ? `  ${cleanName(p.group)}` : ''}`).join('\n'));
+        // For the owner: whose agent can't answer yet, and who uses ccd. The list waits three
+        // seconds for it at most, and never fails with it.
+        const mine = raw.find(p => p.id === c.identity?.pid);
+        const said = mine?.role === 'owner' && !mine.agent_of ? await Promise.race([c.logins({ ms: 3000 }).catch(() => null), new Promise(r => setTimeout(r, 3000, null).unref())]) : null;
+        const agents = said ? loginLines(said, id => cleanName(names[id] ?? 'someone'), mine.id) : [];
+        return out({ people, ...(agents.length ? { agents } : {}) }, () => [people.map(p => `${p.name}  ${p.role}${p.group ? `  ${cleanName(p.group)}` : ''}`).join('\n'), ...(agents.length ? ['', ...agents] : [])].join('\n'));
       }
       case 'devices':
       case 'pending': {

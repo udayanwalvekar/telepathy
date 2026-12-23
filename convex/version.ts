@@ -12,5 +12,6 @@ export const okInstall = (s: string) => typeof s === 'string' && OFFICIAL_INSTAL
 /** What this board can do that a laptop has to know before it asks, said on the invite page's JSON (src/board-version.js
  * boardCan): a production board keeps the reason for a refusal to itself.
  *   permissions   asks people what they let the team do (consent.ts); takes an invite's email
- *   talks         one agent settles something with another (talks.ts) */
-export const CAN = ['permissions', 'talks'];
+ *   talks         one agent settles something with another (talks.ts)
+ *   logins        keeps how each laptop's agent signs in, for the owner (team.sayLogin) */
+export const CAN = ['permissions', 'talks', 'logins'];

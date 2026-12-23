@@ -17,11 +17,11 @@
 // Never from the environment the answerer was started in: a chat's login token, its Claude config folder, an API key, a
 // launcher's settings (CLAUDE*, CCD_*, ANTHROPIC_*) are all left out (personEnv below). A chat that runs on a work account
 // through a launcher never lends that account to the answerer.
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { claudeStatus } from './account-email.js';
-import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd } from './ccd.js';
+import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd, namedCcdSoon } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
 /** The only variables of the person's environment that Claude Code gets from the answerer (and the sign-in check). */
@@ -55,20 +55,34 @@ export function answererLogin(home, command, ccd = () => null) {
  * reads the keychain or a credentials file.
  */
 export function claudeCodeLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000 } = {}) {
-  const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], {
-    env: { ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' },
-    cwd: os.tmpdir(),
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  if (r.error) return null;
-  const status = claudeStatus(r.stdout);
+  const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(env, timeoutMs), stdio: ['ignore', 'pipe', 'pipe'] });
+  return r.error ? null : statusWord(r.stdout);
+}
+const asking = (env, timeout) => ({ env: { ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' }, cwd: os.tmpdir(), encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+function statusWord(stdout) {
+  const status = claudeStatus(stdout);
   if (typeof status?.loggedIn !== 'boolean') return null;
   if (!status.loggedIn) return 'signed-out';
   const key = [status.authMethod, status.apiKeySource].some(v => typeof v === 'string' && /api.?key|console/i.test(v));
   return key ? 'api-key' : 'signed-in';
 }
+/**
+ * How this laptop's agent signs in to answer, in the one word its team's owner may see (client.sayLogin): 'saved', 'ccd',
+ * 'command', 'claude' (Claude Code's own login), 'none' (nothing it can use), or null when that can't be told. The same
+ * order as an answer, with nothing else on hold meanwhile: the helper asks.
+ */
+export async function loginWord(home, env = process.env, { timeoutMs = 20_000, signal } = {}) {
+  const { locks: l, problem } = readLocks(home);
+  if (problem) return null;
+  const command = claudeCommand(l, env);
+  const { kind } = answererLogin(home, command);
+  if (kind === 'saved') return 'saved';
+  if (kind === 'command') return !isCcd(command) ? 'command' : (await namedCcdSoon(command, env)).problem ? 'none' : 'ccd';
+  if (await ccdSoon(l, env)) return 'ccd';
+  const s = await new Promise(resolve => execFile(command[0], ['auth', 'status', '--json'], { ...asking(env, timeoutMs), signal }, (e, out) => resolve(statusWord(out))).stdin?.end());
+  return s === null ? null : s === 'signed-in' ? 'claude' : 'none';
+}
+
 /** Whether this laptop's Claude Code is signed in with a login the answerer can use: true, false, or null (can't say). */
 export const claudeCodeSignedIn = (command, env, opts) => {
   const s = claudeCodeLogin(command, env, opts);

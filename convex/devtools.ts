@@ -5,7 +5,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { mayRun } from './consent';
 import { INVITE_MS, refuse } from './lib';
 
-const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'speakUpProjects', 'headsUps', 'talks'] as const;
+const TABLES = ['people', 'devices', 'sessions', 'invites', 'messages', 'threads', 'boardLinks', 'nonces', 'settings', 'log', 'limits', 'inboxes', 'codeRed', 'codeRedTouch', 'codeRedOff', 'codeRedKeys', 'codeRedHeard', 'traceLinks', 'traceRuns', 'runs', 'consents', 'speakUp', 'speakUpProjects', 'headsUps', 'talks', 'agentLogins'] as const;
 
 export const reset = internalMutation({
   args: { ownerInviteHash: v.string() },
@@ -99,6 +99,16 @@ export const age = internalMutation({
       if (d?.until) await ctx.db.patch('devices', d._id, { until: d.until - a.ms });
     }
     return {};
+  },
+});
+
+/** What a laptop said about its login, `ms` longer ago. */
+export const ageLogin = internalMutation({
+  args: { did: v.string(), ms: v.number() },
+  handler: async (ctx, { did, ms }) => {
+    if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
+    const w = await ctx.db.query('agentLogins').withIndex('by_did', q => q.eq('did', did)).unique();
+    if (w) await ctx.db.patch('agentLogins', w._id, { at: w.at - ms });
   },
 });
 
