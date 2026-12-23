@@ -36,7 +36,15 @@ export function admin() {
 export async function freshTeam() {
   const { url } = testDeployment();
   const code = newInviteCode();
-  await admin().mutation(anyApi.devtools.reset, { ownerInviteHash: sha256(code) });
+  for (let n = 1; ; n++)
+    try {
+      await admin().mutation(anyApi.devtools.reset, { ownerInviteHash: sha256(code) });
+      break;
+    } catch (e) {
+      // Something left from the file before (a sign-in ending, say) changed the board at that moment: once more.
+      if (n === 5 || !/OptimisticConcurrencyControlFailure/.test(String(e?.message))) throw e;
+      await new Promise(r => setTimeout(r, 200 * n));
+    }
   const homes = [];
   const owner = new Client((homes.push(tmpHome()), homes.at(-1)));
   await owner.join(url, code, { name: 'Udayan' });
