@@ -326,6 +326,6 @@ You can change it. The name stays Telepathy, the credit below stays on it, and y
 
 The full terms are in [LICENSE](LICENSE). It's the Sustainable Use License, the one n8n uses, with my own terms on top about selling, the name and the credit.
 
-The board page also carries a copy of Convex's browser client, which is under the Apache License 2.0. Its licence text is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The board page also carries a copy of Convex's browser client and a few small pieces of code it includes, under the Apache License 2.0 and the MIT License. Their names and licence texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Telepathy, made by Udayan Walvekar. https://github.com/udayanwalvekar/telepathy

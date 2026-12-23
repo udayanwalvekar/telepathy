@@ -1,10 +1,72 @@
 # Third-party notices
 
-Telepathy's own code is under the Telepathy License (see LICENSE). The board page that Telepathy puts on your team's board (`convex/boardPage.ts`, built from `board/` by `scripts/build-board.js`) also carries a copy of the Convex browser client, version 1.52.0, by Convex, Inc. (https://github.com/get-convex/convex-backend), which is under the Apache License 2.0. Its licence text follows. Convex's package ships no NOTICE file.
+Telepathy's own code is under the Telepathy License (see LICENSE). The board page that Telepathy puts on your team's board (`convex/boardPage.ts`, built from `board/` by `scripts/build-board.js`) also carries a copy of the Convex browser client, version 1.52.0, by Convex, Inc. (https://github.com/get-convex/convex-backend). That client itself includes code copied from other projects. Here is everything in the board page that isn't Telepathy's own, with its licence:
 
-The `convex` and `ws` packages that npm installs with Telepathy keep their own licence files in their own folders.
+- The Convex browser client 1.52.0, by Convex, Inc.: Apache License 2.0.
+- Part of Long.js (https://github.com/dcodeIO/Long.js), copyright Daniel Wirtz: Apache License 2.0.
+- compare-utf8 (https://github.com/rocicorp/compare-utf8), by Rocicorp: Apache License 2.0.
+- base64-js (https://github.com/beatgammit/base64-js), copyright (c) 2014 Jameson Little: MIT License.
+- jwt-decode (https://github.com/auth0/jwt-decode), copyright (c) 2015 Auth0, Inc.: MIT License.
+
+None of them ships a NOTICE file. The `convex` and `ws` packages that npm installs with Telepathy keep their own licence files in their own folders.
+
+The licence texts follow.
 
 ---
+
+## base64-js
+
+The MIT License (MIT)
+
+Copyright (c) 2014 Jameson Little
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+## jwt-decode
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Auth0, Inc. <support@auth0.com> (http://auth0.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+## Apache License 2.0 (the Convex browser client, Long.js and compare-utf8)
 
 
                                  Apache License
