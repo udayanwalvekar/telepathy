@@ -90,7 +90,7 @@ async function helper(t, l, status = {}, { onStop } = {}) {
 }
 const running = (n, r = {}) => ({ rid: rid(n), mid: mid(n), from_name: 'Kabir', state: 'running', started_at: NOW - 5 * MIN, ...r });
 
-test('turning on is refused, with the next step, until the laptop has joined and has a login of its own', async t => {
+test('turning on is refused, with the next step, until the laptop has joined and has a Claude login', async t => {
   const alone = laptop(t, { joined: false });
   const a = await alone.runs(['on', '--json']);
   assert.deepEqual([a.code, a.json.code], [1, 'not-joined']);
@@ -99,7 +99,7 @@ test('turning on is refused, with the next step, until the laptop has joined and
   const l = laptop(t, { login: false });
   const b = await l.runs(['on', '--json']);
   assert.deepEqual([b.code, b.json.code], [1, 'no-login']);
-  assert.match(b.json.message, /In a terminal, run: telepathy locks login\nThen: telepathy runs on\nNothing changed\./);
+  assert.match(b.json.message, /In a terminal, sign Claude Code in \(claude auth login\), or save a login just for this \(telepathy locks login\)\.\nThen: telepathy runs on\nNothing changed\./);
   assert.deepEqual([readConfig(l.home).on, l.hasJob(), fs.existsSync(path.join(l.userHome, 'Library'))], [false, false, false]);
 });
 
@@ -234,7 +234,7 @@ test('when the laptop takes no task, the one reason is said in plain words', asy
   for (const [status, words] of [
     [{ on: false, why_not: { code: 'not-on', words: null } }, /^This laptop isn’t turned on, so nothing runs here by itself\..*Turn it on: telepathy runs on$/],
     [{ paused: true, why_not: { code: 'paused', words: 'x' } }, /You paused it, so no new task starts here\. To go on: telepathy runs resume/],
-    [{ why_not: { code: 'no-login', words: 'x' } }, /no Claude login of its own.*telepathy locks login/],
+    [{ why_not: { code: 'no-login', words: 'x' } }, /no Claude login a task can use, so nothing starts\. In a terminal, sign Claude Code in \(claude auth login\)/],
     [{ code_red: 'unknown', why_not: { code: 'no-switch', words: 'x' } }, /board hasn’t said whether Code Red is on/],
     [{ code_red: 'off', why_not: { code: 'code-red-off', words: null } }, /^This laptop is turned on\. Code Red is off, so nothing starts by itself\./],
     [{ running: [running(1), running(2)], why_not: { code: 'busy', words: 'x' } }, /Two tasks are running, the most at once/],

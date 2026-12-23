@@ -14,13 +14,17 @@
 //                   stops the answer (runClaude's hook check).
 //   4. command      a command the locks name instead of plain claude (`telepathy locks claude ccd`) signs in its own way.
 //
+// A task that runs by itself (src/runner.js) signs in in the same order, 1 to 3, but always in a config folder of its own:
+// USUAL_LOGIN is how it still finds 3. A command the locks name (4) isn't used for tasks.
+//
 // Never from the environment the answerer was started in: a chat's login token, its Claude config folder, an API key, a
 // launcher's settings (CLAUDE*, CCD_*, ANTHROPIC_*) are all left out (personEnv below). A chat that runs on a work account
 // through a launcher never lends that account to the answerer.
 import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeStatus } from './account-email.js';
+import { authStatus, claudeStatus } from './account-email.js';
 import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd, namedCcdSoon } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
@@ -56,16 +60,42 @@ export function answererLogin(home, command, ccd = () => null) {
  */
 export function claudeCodeLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000 } = {}) {
   const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(env, timeoutMs), stdio: ['ignore', 'pipe', 'pipe'] });
-  return r.error ? null : statusWord(r.stdout);
+  return r.error ? null : statusWord(claudeStatus(r.stdout));
 }
 const asking = (env, timeout) => ({ env: { ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' }, cwd: os.tmpdir(), encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
-function statusWord(stdout) {
-  const status = claudeStatus(stdout);
+function statusWord(status) {
   if (typeof status?.loggedIn !== 'boolean') return null;
   if (!status.loggedIn) return 'signed-out';
   const key = [status.authMethod, status.apiKeySource].some(v => typeof v === 'string' && /api.?key|console/i.test(v));
   return key ? 'api-key' : 'signed-in';
 }
+/**
+ * For a config folder of a run's own: sign in with this laptop's Claude Code login all the same. Claude Code keeps a login
+ * for each config folder, and this switch, left empty, says the usual one's. Only the login: nothing else in that folder
+ * is read. It's renewed in place, taking turns with the person's own chats, as one more chat would. (Naming the folder
+ * here finds no login on a Mac: Claude Code then looks for one kept under that name.)
+ */
+export const USUAL_LOGIN = Object.freeze({ CLAUDE_SECURESTORAGE_CONFIG_DIR: '' });
+/** Whether a task here may sign in that way: not when the person chose another command for Claude. */
+export const mayUseUsual = (l, env = process.env) => usesSavedLogin(claudeCommand(l, env));
+/**
+ * claudeCodeLogin for a task: asked as the task is started, in an empty config folder with USUAL_LOGIN, so a Claude Code
+ * that doesn't know that switch says 'signed-out' and nothing starts. `soon`: as a promise, with nothing on hold.
+ */
+export function taskLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000, soon = false } = {}) {
+  const own = { ...env, HOME: env.HOME ?? os.homedir() };
+  // As in src/ccd.js: a test never signs in as whoever runs it.
+  if (process.env.NODE_TEST_CONTEXT && own.HOME === os.userInfo().homedir) return soon ? Promise.resolve('signed-out') : 'signed-out';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-status-'));
+  const done = word => (fs.rmSync(dir, { recursive: true, force: true }), word);
+  const asTask = { ...asking(own, timeoutMs).env, ...USUAL_LOGIN, CLAUDE_CONFIG_DIR: dir };
+  if (soon) return authStatus({ command, env: asTask, cwd: dir, timeoutMs }).then(s => done(statusWord(s)), () => done(null));
+  const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(own, timeoutMs), env: asTask, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+  return done(r.error ? null : statusWord(claudeStatus(r.stdout)));
+}
+/** Whether what taskLogin said means no task can start. When Claude Code can't say, starting one tells. */
+export const cantSignIn = word => word === 'signed-out' || word === 'api-key';
+
 /**
  * How this laptop's agent signs in to answer, in the one word its team's owner may see (client.sayLogin): 'saved', 'ccd',
  * 'command', 'claude' (Claude Code's own login), 'none' (nothing it can use), or null when that can't be told. The same
@@ -79,7 +109,7 @@ export async function loginWord(home, env = process.env, { timeoutMs = 20_000, s
   if (kind === 'saved') return 'saved';
   if (kind === 'command') return !isCcd(command) ? 'command' : (await namedCcdSoon(command, env)).problem ? 'none' : 'ccd';
   if (await ccdSoon(l, env)) return 'ccd';
-  const s = await new Promise(resolve => execFile(command[0], ['auth', 'status', '--json'], { ...asking(env, timeoutMs), signal }, (e, out) => resolve(statusWord(out))).stdin?.end());
+  const s = await new Promise(resolve => execFile(command[0], ['auth', 'status', '--json'], { ...asking(env, timeoutMs), signal }, (e, out) => resolve(statusWord(claudeStatus(out)))).stdin?.end());
   return s === null ? null : s === 'signed-in' ? 'claude' : 'none';
 }
 

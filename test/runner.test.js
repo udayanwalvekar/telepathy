@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { after, describe, it } from 'node:test';
 import { runDaemon } from '../src/daemon.js';
+import { RUN_HELD, RUN_HELD_UNKNOWN } from '../src/account-email.js';
 import { Inbox } from '../src/inbox.js';
 import { LineHub } from '../src/line.js';
 import { Runner, WHY_NOT, readConfig, runRecords, writeConfig } from '../src/runner.js';
@@ -110,13 +111,12 @@ describe('when a task runs by itself, and when it’s a card', () => {
     assert.doesNotMatch(fs.readFileSync(path.join(b.home, 'runs', `${sent.session}.json`), 'utf8'), /find out why|Found it/, 'the record holds no words');
   });
 
-  it('the board is never asked when the laptop isn’t turned on, Code Red is off, the laptop is paused, the proof is bad, the sender’s laptop is new, or there’s no login', async () => {
+  it('the board is never asked when the laptop isn’t turned on, Code Red is off, the laptop is paused, the proof is bad or the sender’s laptop is new', async () => {
     const cases = [
       [{ on: false }, {}, {}, undefined],
       [{}, { on: false }, {}, undefined],
       [{}, {}, { verified: false }, WHY_NOT.unverified],
       [{}, {}, { new_device: true }, WHY_NOT['new-laptop']],
-      [{ login: false }, {}, {}, WHY_NOT['no-login']],
     ];
     for (const [how, red, task, note] of cases) {
       const b = laptop(how);
@@ -707,5 +707,98 @@ describe('a laptop with ccd', () => {
     await until(() => b.record(t.id)?.why === 'no-room');
     await until(() => !b.r.working);
     assert.deepEqual([b.record(t.id).state, b.told.sent, b.cards.map(c => c.note)], ['not-started', [], [WHY_NOT['no-room']]]);
+  });
+});
+
+describe('a laptop with only its Claude Code login', () => {
+  /** `says`: what Claude Code says of that login each time it's asked (the last one from then on). `answer`: how the run
+   * ends. `email`: the account's address, as a stand-in \`claude auth status\` in its usual folder names it. */
+  const plain = ({ says = ['signed-in'], answer = 'Found it.\nRESULT: done', error = false, body = '', email = 'riya.madeup@northwind.example', ...how } = {}) => {
+    const seen = [];
+    const asked = [];
+    const person = tmp('person');
+    const claude = path.join(person, 'claude');
+    fs.writeFileSync(claude, `#!/bin/sh\necho "$CLAUDE_CONFIG_DIR|$CLAUDE_SECURESTORAGE_CONFIG_DIR" >> "$0.asked"\necho '${JSON.stringify({ loggedIn: true, ...(email ? { email } : {}) })}'\n`, { mode: 0o755 });
+    const script = standIn(`${body}\nsay({ type: 'result', subtype: 'success', is_error: ${error}, result: ${JSON.stringify(answer)} }); process.exit(0);`, null);
+    const prepare = async o => {
+      seen.push(o);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-run-'));
+      made.push(dir);
+      return { dir, servers: [], spec: { command: [process.execPath], args: ['-e', script], env: { PATH: process.env.PATH, ...o.extraEnv }, cwd: dir, prompt: '' }, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+    };
+    let ranOut = 0;
+    const b = laptop({ login: false, ccd: () => null, usual: async () => (asked.push(1), says.length > 1 ? says.shift() : says[0]), onRanOut: () => ranOut++, userHome: person, command: [claude], prepare, ...how });
+    b.red();
+    const send = () => {
+      const t = b.task();
+      return { t, offered: b.r.offer(t) };
+    };
+    return { b, seen, asked, send, ranOut: () => ranOut, statusAsked: () => (fs.existsSync(`${claude}.asked`) ? fs.readFileSync(`${claude}.asked`, 'utf8').trim().split('\n') : []) };
+  };
+  const settled = async (b, t) => {
+    await until(() => b.record(t.id)?.ended_at || b.cards.some(c => c.id === t.id));
+    await until(() => !b.r.working);
+  };
+
+  it('needs nothing saved: the task runs on it, told only where that login is, and its address is asked for in the usual folder', async () => {
+    const { b, seen, send, statusAsked } = plain();
+    const { t, offered } = send();
+    assert.deepEqual(offered, { kept: true });
+    await settled(b, t);
+    assert.deepEqual([b.record(t.id).state, b.told.sent.length, b.cards], ['done', 1, []]);
+    assert.deepEqual([seen[0].token, seen[0].command.length, seen[0].extraEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR], [null, 1, '']);
+    assert.deepEqual(statusAsked(), ['|']);
+  });
+
+  it('not signed in, or only with an API key: the board is never asked, and the card says what to do; signed in since, the next one runs', async () => {
+    const { b, asked, send } = plain({ says: ['signed-out', 'signed-out', 'api-key', 'signed-in'] });
+    await until(() => asked.length === 1); // once as the helper starts
+    for (let n = 0; n < 2; n++) {
+      const { t } = send();
+      await settled(b, t);
+      assert.deepEqual([b.told.start.length, b.cards.at(-1)], [0, { id: t.id, note: WHY_NOT['no-login'] }]);
+      assert.equal(b.r.status().why_not.code, 'no-login');
+    }
+    const { t } = send();
+    await settled(b, t);
+    assert.deepEqual([b.record(t.id).state, asked.length, b.r.status().why_not], ['done', 4, null]);
+  });
+
+  it('a command of their own for Claude isn’t used for tasks, and Claude Code isn’t asked', async () => {
+    const { b, asked, send } = plain();
+    await until(() => asked.length === 1);
+    fs.writeFileSync(path.join(b.home, 'locks.json'), JSON.stringify({ version: 1, claude: ['work-claude'] }));
+    const { offered } = send();
+    assert.deepEqual([offered, asked.length], [{ kept: false, note: WHY_NOT['no-login'] }, 1]);
+  });
+
+  it('it stopped working, or has no usage left, before anything was done: the task is the person’s again, and nobody is sent an error', async () => {
+    for (const [answer, why, offers] of [['Not logged in · Please run /login', 'no-login', 0], ['You’ve hit your weekly limit · resets 9am', 'used-up', 1]]) {
+      const { b, send, ranOut } = plain({ answer, error: true });
+      const { t } = send();
+      await settled(b, t);
+      assert.deepEqual([b.record(t.id).state, b.record(t.id).why, b.told.sent, b.told.giveBack.length], ['not-started', why, [], 1]);
+      assert.deepEqual([b.cards.map(c => c.note), ranOut()], [[WHY_NOT[why]], offers]);
+    }
+    // Out of usage half way: some of it may be done, so its sender hears.
+    const { b, send, ranOut } = plain({ answer: 'You’ve hit your weekly limit · resets 9am', error: true, body: "say({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } });" });
+    const { t } = send();
+    await settled(b, t);
+    assert.deepEqual([b.record(t.id).state, b.told.sent.length, ranOut()], ['failed', 1, 0]);
+  });
+
+  it('the account’s address never goes back; when Claude Code can’t name it, no real-looking address does', async () => {
+    for (const [email, answer, goes] of [
+      ['riya.madeup@northwind.example', 'It runs as riya dot madeup at northwind dot example.\nRESULT: done', RUN_HELD],
+      ['riya.madeup@northwind.example', 'Write to support@acme.com.\nRESULT: done', 'support@acme.com'],
+      [null, 'It runs as riya.madeup@northwind.example.\nRESULT: done', RUN_HELD_UNKNOWN],
+      [null, 'We pinned react@18.2.0.\nRESULT: done', 'react@18.2.0'],
+    ]) {
+      const { b, send } = plain({ email, answer });
+      const { t } = send();
+      await settled(b, t);
+      assert.ok(b.told.sent[0].text.includes(goes), b.told.sent[0].text);
+      assert.doesNotMatch(b.told.sent[0].text, /riya/);
+    }
   });
 });

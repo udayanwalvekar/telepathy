@@ -217,9 +217,9 @@ Answering for you (your locks live only on this laptop):
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
   telepathy locks model <model> | claude <command...> | claude default | off
-  telepathy locks login                                  a different Claude account for answers (optional: they use your
-                                                         ccd accounts if you have ccd, else this laptop's Claude Code
-                                                         login). Tasks that run by themselves need it, or ccd
+  telepathy locks login                                  a different Claude account for answers and tasks (optional: they
+                                                         use your ccd accounts if you have ccd, else this laptop's
+                                                         Claude Code login)
   telepathy locks login forget                           forget that login: answers use what they used before it
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
