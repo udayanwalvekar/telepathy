@@ -139,7 +139,7 @@ Yes, for you and for your company. The board runs on a free account of your own.
 
 ### Can I use it at work?
 
-Yes. It's built for companies. Your whole team can use it for your own work, and you can change it to suit your team.
+Yes. It's built for companies. Your whole team can use it for your own work, and you can change it to suit your team. Keep your copy inside your company.
 
 ### Can I sell it, or build on it and sell that?
 
@@ -318,4 +318,4 @@ Ask your Claude to invite your other laptop, and paste the whole line it gives y
 
 Free to use, for people and for companies. Not for selling, and neither is anything built on it.
 
-In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies using it for their own work. Both are in full in [LICENSE](LICENSE), and they cover earlier versions too.
+In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies and anyone else using it for their own work. Both are in full in [LICENSE](LICENSE), and you can use earlier versions under them too.
