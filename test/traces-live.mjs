@@ -17,6 +17,7 @@ import { BoardSession, newBrowserKey, tokenFrom } from '../board/session.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { ping, stopDaemon } from '../src/relay.js';
 import { admin, freshTeam, waitFor } from './convex-helpers.js';
+import './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { ROOT } from './sandbox.js';
 

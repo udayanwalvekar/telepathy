@@ -32,6 +32,7 @@ import { runRecords } from '../src/runner.js';
 import { deploy } from '../src/setup/convex.js';
 import { admin, allowAll, freshTeam, takeBoardLines, tmpHome } from './convex-helpers.js';
 import { freshBackend } from './fresh-backend.js';
+import { REAL_CLAUDE, SAFE } from './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { finger, turnedOn } from './touch-id-standin.mjs';
 
@@ -820,8 +821,8 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
 
 try {
   writePrograms();
-  const claude = [path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', ...(process.env.PATH ?? '').split(':')].map(d => path.join(d, 'claude')).find(f => fs.existsSync(f));
-  if (!claude) throw new Error('Claude Code isn’t installed here, and these runs need the real one');
+  const claude = path.join(SAFE, 'claude');
+  if (!REAL_CLAUDE) throw new Error('Claude Code isn’t installed here, and these runs need the real one');
   fs.symlinkSync(claude, path.join(WORK, 'bin', 'claude'));
   const version = spawnSync(claude, ['--version'], { encoding: 'utf8', env: { PATH: PATHS, HOME: WORK } }).stdout.trim();
   say(head, `The runner, live on a local board, ${new Date().toISOString()}. Node ${process.version}, Claude Code ${version}, a stand-in model, load ${os.loadavg()[0].toFixed(0)} on ${os.cpus().length} cores`);

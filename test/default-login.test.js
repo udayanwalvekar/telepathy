@@ -17,6 +17,7 @@ import { Runner, runRecords } from '../src/runner.js';
 import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, LOGIN_FIRST_CCD, SAVED_ENDED, SIGNED_OUT, claudeCodeLogin, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
+import { SAFE } from './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { turnedOn } from './touch-id-standin.mjs';
 
@@ -507,10 +508,7 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     const home = tmp('tp-login-real-');
     const c = path.join(home, '.claude');
     // Only Claude Code and node on the PATH: the add-on, loaded in the run without the switches, finds no `telepathy` to start.
-    const bin = path.join(home, 'bin');
-    fs.mkdirSync(bin);
-    fs.symlinkSync(spawnSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).stdout.trim(), path.join(bin, 'claude'));
-    const PATH = [bin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
+    const PATH = [SAFE, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
     const env = { PATH, HOME: home, USER: process.env.USER ?? 'someone', LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() };
     // The add-on, installed the way setup does, at user scope in Claude Code's usual folder.
     for (const args of [['plugin', 'marketplace', 'add', ROOT], ['plugin', 'install', 'telepathy@telepathy']]) {
@@ -620,11 +618,7 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     fs.writeFileSync(global, JSON.stringify({ ...JSON.parse(fs.readFileSync(global, 'utf8')), env: { PERSON_GLOBAL_ENV: 'PERSON-GLOBAL-ENV-SENTINEL' }, oauthAccount: { accountUuid: '00000000-0000-4000-8000-000000000001', emailAddress: 'meera.madeup@example.org', organizationUuid: '00000000-0000-4000-8000-000000000002' } }));
     madeUpLogin(p.home);
     const l = laptop();
-    // If a refusal below ever failed, its command still couldn't reach the keychain of whoever runs this.
-    const safe = path.join(p.home, 'safe');
-    fs.mkdirSync(safe);
-    fs.writeFileSync(path.join(safe, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
-    turnedOn(l.home, { path: `${safe}:${p.env.PATH}` });
+    turnedOn(l.home, { path: p.env.PATH });
     const bash = command => ({ tool: 'Bash', input: { command, description: 'x' } });
     const steps = [
       bash('env; echo "folder: $(ls -A "$CLAUDE_CONFIG_DIR" | tr "\\n" " ")"'),
