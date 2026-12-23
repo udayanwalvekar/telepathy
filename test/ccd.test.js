@@ -1,6 +1,7 @@
 // Telepathy beside ccd (src/ccd.js): used by itself when it's here with an account, never missed when it isn't, and
 // however it fails, the next login is used and nobody hears about it. Stand-ins for ccd and Claude Code in throwaway
 // HOMEs: nothing here can reach the accounts of whoever runs the tests.
+import './no-keychain.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

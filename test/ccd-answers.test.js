@@ -1,5 +1,6 @@
 // The answerer on a laptop with ccd: a whole answer each time, through a stand-in ccd that becomes a stand-in Claude Code
 // the way the real one does (an account's login on a private pipe, its name on stderr). Throwaway HOMEs only.
+import './no-keychain.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

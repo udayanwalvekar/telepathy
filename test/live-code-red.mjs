@@ -11,6 +11,7 @@
 //   3. a stop-only key can stop it and can't switch it on
 //   4. a delayed old "off", sent again after a newer "on", changes nothing on the board or on any laptop
 // Everything goes to code-red-live.txt in the results folder; only this run's own processes and folders are removed.
+import './no-keychain.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,5 +1,6 @@
 // `claude` can be a wrapper: a shell script or a launcher that starts the real one as a child and waits. Stopping it has
 // to stop that child too, and a time limit has to hold whatever is left running. Stand-ins only.
+import './no-keychain.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

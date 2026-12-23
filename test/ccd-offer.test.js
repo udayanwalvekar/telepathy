@@ -1,5 +1,6 @@
 // Telling someone about ccd when it would have helped: a whole answer on a laptop whose one Claude account ran out, through
 // the laptop's helper, and what each button does. Throwaway HOMEs, a stand-in Claude Code and a stand-in clipboard.
+import './no-keychain.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

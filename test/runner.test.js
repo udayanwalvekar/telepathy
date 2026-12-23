@@ -1,6 +1,7 @@
 // The runner in the laptop's helper (src/runner.js), with a stand-in for the board and a small program in Claude's place,
 // but the real guard. What the board itself decides is in runs-board.test.js; a whole run on two laptops and a real board
 // is test/live-runs.mjs.
+import './no-keychain.js';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';

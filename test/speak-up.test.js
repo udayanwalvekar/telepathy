@@ -11,6 +11,7 @@
 //   - a heads-up goes only to someone just named, once, and the board turns away one about any other project
 //   - Claude hears of nobody until the person was told, once per chat for each thing, and not when they already wrote
 //     to them about it today
+import './no-keychain.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';

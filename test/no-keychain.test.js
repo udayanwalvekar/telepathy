@@ -10,13 +10,16 @@ const MAC = process.platform === 'darwin';
 const HERE = import.meta.dirname;
 
 describe('the keychain and these tests', () => {
-  it('every test that starts the real Claude Code starts the safe one', () => {
-    // What starting the real one looks like here: asking whether it's installed, or looking for its file.
-    const starts = /spawnSync\('claude', \['--version'\]|command -v claude'|homebrew\/bin'|REAL_CLAUDE/;
-    const files = fs.readdirSync(HERE).filter(f => /\.m?js$/.test(f) && !f.startsWith('no-keychain'));
-    const found = files.filter(f => starts.test(fs.readFileSync(path.join(HERE, f), 'utf8')));
-    assert.deepEqual(found.sort(), ['auto.test.js', 'default-login.test.js', 'live-runs.mjs', 'run-claude.test.js', 'sandbox.js', 'step3.test.js', 'talks.test.js', 'trace-laptop.test.js', 'traces-live.mjs']);
-    for (const f of found) assert.match(fs.readFileSync(path.join(HERE, f), 'utf8'), /import .*'\.\/no-keychain\.js';/, f);
+  it('every test that can start the real Claude Code, itself or through Telepathy’s own code, starts the safe one', () => {
+    // Asking whether it's installed, looking for its file, or giving our code this computer's own PATH.
+    const starts = /spawnSync\('claude'|command -v claude|homebrew\/bin|REAL_CLAUDE|new (Runner|Answerer|LineHub|Talker)\(|turnedOn\(|process\.env\.PATH|\.\.\.process\.env|daemon'/;
+    const safe = /^import (\{[^}]*\} from )?'\.\/(no-keychain|sandbox)\.js';/m; // sandbox.js brings it along
+    // One defines turnedOn; the other is started by a test, with that test's PATH.
+    const files = fs.readdirSync(HERE).filter(f => /\.m?js$/.test(f) && !/^(no-keychain|touch-id-standin|fake-chat)/.test(f));
+    const code = f => fs.readFileSync(path.join(HERE, f), 'utf8');
+    assert.deepEqual(files.filter(f => starts.test(code(f)) && !safe.test(code(f))), []);
+    assert.ok(files.filter(f => starts.test(code(f))).length > 20, 'it still knows one when it sees one');
+    assert.match(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'), /"test": "node [^"]*--import \.\/test\/no-keychain\.js --test /);
   });
 
   it('that one can’t run the keychain tool, by its name or its path, nor can anything it starts', { skip: !MAC }, () => {
