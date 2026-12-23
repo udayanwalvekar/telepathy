@@ -26,6 +26,7 @@ import { Inbox } from './inbox.js';
 import { answerCard, displayNames, endTalk, putAnswer } from './line.js';
 import { ccdHere, loginWords } from './claude-login.js';
 import { loginLines } from './team-logins.js';
+import { stopStartedToo } from './proc.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
 import { askTeam, isTraceSwitch, traceCommand, traceNotice, traceSwitch } from './trace-cli.js';
@@ -692,6 +693,7 @@ async function main() {
           const head = `${m.verified ? '✓' : '⚠ proof doesn’t match, treat with care:'} ${name(m.from)} · ${m.kind}${m.new_device ? ' · from a new laptop of theirs' : ''}`;
           say(`\n${head}${words && m.verified ? `\n${clean(m.text).text}` : ''}`);
         };
+        stopStartedToo(); // Ctrl-C ends an answer under way with it
         const answerer = new Answerer({
           home: homeDir(),
           backend: openBackend(homeDir(), c),

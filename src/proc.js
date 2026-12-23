@@ -1,5 +1,5 @@
-// Two small things about processes that more than one part of Telepathy needs: when a process started, and a lock file
-// only one running process can hold (the helper's daemon.lock, the updater's update.lock).
+// Three small things about processes that more than one part of Telepathy needs: when a process started, stopping one with
+// all it started, and a lock file only one running process can hold (the helper's daemon.lock, the updater's update.lock).
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -20,6 +20,41 @@ export const isRunning = pid => {
     return e.code === 'EPERM';
   }
 };
+
+const started = new Set(); // programs of ours that run in a process group of their own
+/** For a program just started with `detached: true`, so that stopWhole can stop all of it. False when it never started and
+ * has nothing to read from (this computer is out of open files). */
+export function ownGroup(child) {
+  child.on('error', () => {});
+  if (!child.pid) return !!child.stdout;
+  started.add(child);
+  child.once('close', () => started.delete(child));
+  return true;
+}
+/**
+ * Stops such a program and everything it started: `claude` can be a wrapper whose child is the real one. Something that
+ * left the group isn't waited for either: a second later its output counts as over, so the program's 'close' always comes.
+ */
+export function stopWhole(child) {
+  if (!child.pid) return; // it never started; its 'error' says so
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
+  letGo(child, 1000);
+}
+/** Its output counts as over in `ms`, whoever still holds it. What has arrived by then is read first, also when this
+ * program was busy all that time. */
+export const letGo = (child, ms) => setTimeout(() => setImmediate(() => child.stdio?.slice(1).forEach(s => s?.destroy())), ms).unref();
+/** For a program that a terminal stops (Ctrl-C reaches only the terminal's own group): what it started is stopped first. */
+export function stopStartedToo() {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+    process.once(sig, () => {
+      started.forEach(stopWhole);
+      process.kill(process.pid, sig);
+    });
+}
 
 /**
  * When a process started, as the system says: /proc on Linux, else `ps -o lstart=`; null when neither can tell. Kept in
