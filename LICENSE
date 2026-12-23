@@ -2,16 +2,20 @@ Required Notice: Copyright (c) 2026 Udayan Walvekar (https://github.com/udayanwa
 
 # Telepathy's licence
 
-You may use Telepathy under either of the two licences below, whichever fits you, together with the condition that
-follows:
+You may use Telepathy under either of the two licences below, whichever fits you, together with the two conditions
+that follow:
 
 1. The PolyForm Noncommercial License 1.0.0, for people and for any noncommercial use.
 2. The PolyForm Internal Use License 1.0.0, for companies and anyone else using it for their own work.
 
-## Condition: no selling
+## Conditions
 
-This condition is part of the terms whichever licence you choose, and whoever you are. Where a licence below would
-allow something this condition doesn't, this condition wins.
+Both conditions are part of the terms whichever licence you choose, and whoever you are. Where a licence below would
+allow something a condition doesn't, the condition wins.
+
+To do what a condition rules out, you need written permission from Udayan Walvekar first.
+
+### 1. No selling
 
 You may not sell Telepathy. Selling means giving anyone else any of these for a fee or anything else of value:
 
@@ -22,13 +26,18 @@ You may not sell Telepathy. Selling means giving anyone else any of these for a 
 Using Telepathy while you make or sell something else is not selling it, as long as what you sell isn't built on
 Telepathy and contains no part of it.
 
-To sell it, you need written permission from Udayan Walvekar first.
+### 2. The name stays Telepathy
+
+You may change Telepathy, but not its name. A changed copy, however much you changed, must still be called Telepathy
+and must show that name wherever Telepathy shows it. You may not give it another name.
+
+The names you give your own team, people and agents inside Telepathy are yours to choose.
 
 ## Earlier versions
 
 You may use earlier versions of Telepathy under these terms too, even if they came with a different licence.
 
-The condition above and the full terms of the licence you choose are what count.
+The two conditions above and the full terms of the licence you choose are what count.
 
 ---
 
