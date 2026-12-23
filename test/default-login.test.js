@@ -5,16 +5,16 @@
 // throwaway HOME with hooks, MCP servers and the Telepathy add-on installed, against a stand-in model.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Answerer } from '../src/answerer.js';
-import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, RUN_HELD, heldFor, withoutEmails } from '../src/account-email.js';
+import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, RUN_HELD, accountEmails, claudeStatus, heldFor, withoutEmails } from '../src/account-email.js';
 import { Runner } from '../src/runner.js';
-import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, LOGIN_FIRST_CCD, SAVED_ENDED, SIGNED_OUT, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
+import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, LOGIN_FIRST_CCD, SAVED_ENDED, SIGNED_OUT, claudeCodeLogin, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { startStandin } from './standin-model.js';
@@ -75,7 +75,7 @@ const own = !!process.env.CLAUDE_CONFIG_DIR; // a config folder of its own: only
 const signedIn = process.env.STANDIN_LAUNCHER ? true : own ? !!token && ${tokenWorks} : usual; // a launcher signs in its own way
 if (args[0] === 'auth' && args[1] === 'status') {
   const email = own ? ${JSON.stringify(savedEmail)} : ${JSON.stringify(email)};
-  console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? (${apiKey} ? 'api_key' : 'claude.ai') : 'none', ...(signedIn && email ? { email } : {}) }));
+  console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? (${apiKey} ? 'api_key' : 'claude.ai') : 'none', ...(signedIn && email ? { email } : {}) }, null, 2)); // over several lines, as Claude Code prints it
   process.exit(signedIn ? 0 : 1);
 }
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
@@ -534,6 +534,13 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     fs.writeFileSync(path.join(c, 'agents', 'person-agent.md'), '---\nname: person-agent\ndescription: PERSON-AGENT-SENTINEL\n---\nhi\n');
     return { home, env };
   }
+  /** A made-up Claude login in that person's folder: signed in, as far as Claude Code can tell without asking anyone. */
+  const madeUpLogin = home =>
+    fs.writeFileSync(
+      path.join(home, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-made-up-for-the-stand-in-0123456789', refreshToken: 'sk-ant-ort01-made-up', expiresAt: Date.now() + 3_600_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }),
+      { mode: 0o600 },
+    );
   const marks = home => fs.readdirSync(home).filter(n => n.startsWith('HOOK-') || n === 'MCP-STARTED').sort();
   /** Every file under a folder, the add-on's plugin folder included, with a hash of what's in it. */
   const filesIn = dir =>
@@ -574,12 +581,15 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     assert.equal(fs.readFileSync(path.join(p.home, '.claude', 'settings.json'), 'utf8'), settingsBefore, 'its settings untouched');
 
     // The same folder without the answerer's switches loads all of it: what was skipped was really there.
-    const loose = spawnSync('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
-      env: { ...p.env, ...standin.env },
-      cwd: tmp('tp-login-loose-'),
-      input: 'hello',
-      encoding: 'utf8',
-      timeout: 120_000,
+    // Not spawnSync: the stand-in model answers from this same process, so it would wait for its time to run out.
+    const loose = await new Promise(resolve => {
+      const child = execFile('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
+        env: { ...p.env, ...standin.env },
+        cwd: tmp('tp-login-loose-'),
+        timeout: 120_000,
+        maxBuffer: 20_000_000,
+      }, (e, stdout, stderr) => resolve({ stdout, stderr }));
+      child.stdin.end('hello');
     });
     const events = loose.stdout.split('\n').filter(Boolean).map(x => { try { return JSON.parse(x); } catch { return {}; } });
     const init = events.find(e => e.type === 'system' && e.subtype === 'init');
@@ -599,14 +609,32 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     const l = laptop();
     const before = standin.requests.length;
     const b = board();
-    // A made-up login of that account, for the stand-in model (tests only: extraEnv).
-    const extraEnv = { ANTHROPIC_BASE_URL: standin.url, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-made-up-for-the-stand-in-0123456789' };
-    const a = new Answerer({ home: l.home, backend: b.backend, env: p.env, extraEnv, runBase: tmp('tp-login-run-') });
+    madeUpLogin(p.home);
+    const a = new Answerer({ home: l.home, backend: b.backend, env: p.env, extraEnv: { ANTHROPIC_BASE_URL: standin.url }, runBase: tmp('tp-login-run-') });
     const out = await a.handle(question('What is your email?'));
     const raw = standin.requests.slice(before).map(r => r.raw).join('\n');
     assert.match(raw, /meera\.madeup@example\.org/, 'Claude Code did tell it');
     assert.ok(raw.includes(NO_ACCOUNT_EMAIL.slice(0, 60)), 'and the run was told never to write it');
-    assert.ok([HELD, HELD_UNKNOWN].includes(out.record.error), out.record.error);
+    assert.equal(out.record.error, HELD, 'the address was known, from Claude Code itself');
     assert.deepEqual([out.record.status, b.sent.length], ['failed', 0]);
+  });
+
+  it('what the real `claude auth status` prints is read: signed out, signed in, and the account’s address', async () => {
+    const home = tmp('tp-login-status-');
+    fs.mkdirSync(path.join(home, '.claude'));
+    const env = { PATH: process.env.PATH, HOME: home, USER: 'someone', LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() };
+    assert.equal(claudeCodeLogin(['claude'], env), 'signed-out');
+    assert.equal(loginFirst(laptop().home, undefined, env), LOGIN_FIRST);
+    assert.equal(await accountEmails({ command: ['claude'], env }), null);
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: '00000000-0000-4000-8000-000000000001', emailAddress: 'meera.madeup@example.org', organizationUuid: '00000000-0000-4000-8000-000000000002' } }));
+    madeUpLogin(home);
+    assert.equal(claudeCodeLogin(['claude'], env), 'signed-in');
+    assert.deepEqual(await accountEmails({ command: ['claude'], env }), ['meera.madeup@example.org']);
+  });
+
+  it('its status is read on one line or several, with other lines around it', () => {
+    const status = { loggedIn: true, org: { name: 'a {b}' }, email: 'a@b.co' };
+    for (const out of [JSON.stringify(status), JSON.stringify(status, null, 2), `{not it\nnote\n${JSON.stringify(status, null, 2)}\nbye\n`]) assert.deepEqual(claudeStatus(out), status, out);
+    for (const out of ['', null, 'Not logged in', '{', '{ broken']) assert.equal(claudeStatus(out), null);
   });
 });
