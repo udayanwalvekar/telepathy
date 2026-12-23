@@ -142,9 +142,10 @@ function folderOf(file) {
 const MAIN = new Set(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'staging', 'production', 'release', 'head']);
 
 /** The server an ssh name goes to, by the person's own ~/.ssh/config: someone with two accounts gives one a name of its own
- * (git@github-work:acme/web). ssh says, without connecting. Null when it wouldn't. */
+ * (git@github-work:acme/web). ssh says, without connecting. Null when it wouldn't. Three seconds, as a busy laptop's
+ * first ssh of the day can take more than one. */
 const sshServer = name =>
-  /^[A-Za-z0-9][\w.-]*$/.test(name) ? new Promise(resolve => execFile('ssh', ['-G', name], { timeout: 1000 }, (e, out) => resolve(/^hostname (\S+)$/m.exec(out ?? '')?.[1] ?? null))) : null;
+  /^[A-Za-z0-9][\w.-]*$/.test(name) ? new Promise(resolve => execFile('ssh', ['-G', name], { timeout: 3000 }, (e, out) => resolve(/^hostname (\S+)$/m.exec(out ?? '')?.[1] ?? null))) : null;
 
 /** A project's exact address, from what its remote says: github.com/acme/web, however it's written. Null for one that
  * isn't on a server (a folder on this laptop), or whose address is anything but plain. */
