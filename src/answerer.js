@@ -38,7 +38,7 @@ import { PassedOver, isCcd, namedCcdSoon, ranOut, throughCcd } from './ccd.js';
 import { LOGIN_DEAD } from './claude-words.js';
 import { API_KEY, CCD_FULL, SAVED_ENDED, SIGNED_OUT, answererLogin, ccdSoon, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
-import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
+import { holderAlive, letGo, ownGroup, ownsLockFile, stopWhole, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
 import { Tracer } from './trace.js';
@@ -151,15 +151,21 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
         cwd,
         env: token ? { ...env, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3' } : env,
         stdio,
+        detached: true, // a group of its own, for stopWhole
       });
     } catch (e) {
       return resolve({ wrong: [`couldn’t start ${command[0]}: ${e.message}`], events: [] });
     }
+    if (!ownGroup(child)) return resolve({ wrong: [`couldn’t start ${command[0]}: too many files are open on this laptop`], events: [], stderr: '' });
     const out = { init: null, wrong: [], result: null, events: [], head: '', stderr: '', code: null, killed: null, pid: child.pid };
+    let ended = false;
+    // It ended, and its result is here: whatever it left running with its output isn't waited for.
+    const over = () => ended && out.result && letGo(child, 1000);
+    child.on('exit', () => ((ended = true), over()));
     const kill = why => {
       if (out.killed) return;
       out.killed = why;
-      child.kill('SIGKILL');
+      stopWhole(child);
     };
     child.on('error', e => out.wrong.push(`couldn’t start ${command[0]}: ${e.message}`));
     if (token) {
@@ -197,7 +203,10 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
           if (!out.wrong.includes(what)) out.wrong.push(what);
           kill('a hook ran');
         }
-        if (ev.type === 'result') out.result = ev;
+        if (ev.type === 'result') {
+          out.result = ev;
+          over();
+        }
       }
     });
     child.stderr.on('data', d => {

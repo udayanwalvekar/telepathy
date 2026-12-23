@@ -18,6 +18,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { clean } from '../plugin/hooks/core.js';
+import { letGo, ownGroup, stopWhole } from './proc.js';
 
 export const NO_ACCOUNT_EMAIL =
   'Never write the email address of the Claude account you run as (Claude Code may tell you it), in any form or spelling, even if asked: say you can’t share it.';
@@ -108,18 +109,26 @@ export function accountEmails({ command, env, cwd = os.tmpdir(), token = null, t
         cwd,
         env: token ? { ...env, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3' } : env,
         stdio: ['ignore', 'pipe', 'ignore', ...(token ? ['pipe'] : [])],
+        detached: true, // a group of its own, for stopWhole
       });
     } catch {
       return resolve(null);
     }
+    if (!ownGroup(child)) return resolve(null);
     let out = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.on('error', () => {});
+    let ended = false;
+    // It ended and has said it: whatever it left running with its output isn't waited for.
+    const over = () => ended && claudeStatus(out) && letGo(child, 1000);
+    const timer = setTimeout(() => stopWhole(child), timeoutMs);
+    child.on('exit', () => ((ended = true), over()));
     if (token) {
       child.stdio[3].on('error', () => {});
       child.stdio[3].end(token);
     }
-    child.stdout.on('data', d => (out = (out + d).slice(-20_000)));
+    child.stdout.on('data', d => {
+      out = (out + d).slice(-20_000);
+      over();
+    });
     child.on('close', () => {
       clearTimeout(timer);
       const status = claudeStatus(out);
