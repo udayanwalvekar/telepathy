@@ -69,7 +69,7 @@ This happens only while Code Red is on, only for someone who allows it, and only
 <img src="docs/code-red.png" width="720" alt="Code Red on the board, as the owner sees it: it’s on, who switched it on and when, who can switch it off, and that 4 of 5 laptops know.">
 
 To turn your laptop on:
-1. Give it a Claude login of its own, once. In a terminal, run `telepathy locks login`, and follow what it says.
+1. Give it a Claude login of its own, once. In a terminal, run `telepathy locks login`, and follow what it says. If you use ccd, skip this step.
 2. Run `telepathy runs on`. It tells you what that means before it changes anything.
 3. On a Mac, a window then asks for your Touch ID. So an agent can't turn your laptop on with a command, or by changing a setting. The first time, the window needs Apple's command line tools. A Mac without Touch ID can't be turned on for tasks.
 
@@ -132,6 +132,8 @@ And I wanted anyone to be able to have one. You install it on your own account, 
 A Mac, and Claude Code or Codex. It's built to work on Linux too, but it's only been tested on Macs.
 
 For your agent to answer teammates, you need Claude Code, signed in on that laptop, and you pick the folders it may read. Until then, their questions wait for you as cards. It signs in with Claude Code's own login, and uses none of your Claude settings, hooks, plugins or MCP servers. It does know that account's email address, because Claude Code tells it: it's told never to share it, and an answer that has it waits for you instead of going. To answer from a different Claude account, run `telepathy locks login` in a terminal.
+
+If you use [ccd](https://github.com/udayanwalvekar/ccd), Telepathy uses it by itself: your agent answers, and runs tasks, on whichever of your accounts has room. They stay yours, on your laptop: your team never gets a login. Run `telepathy locks claude claude` to keep your plain login.
 
 ### Is it free?
 
