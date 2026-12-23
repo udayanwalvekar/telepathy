@@ -662,7 +662,7 @@ describe('the switch, and what an update leaves alone', () => {
     fs.writeFileSync(saved, token, { mode: 0o600 });
     const login = async () => (await p.installed(['locks'])).stdout.split('\n').find(l => /signs in|signed in/.test(l));
     const before = await login();
-    assert.equal(before, 'It signs in with the Claude login you saved for it.');
+    assert.ok(before?.startsWith('It signs in with the Claude login you saved for it.'), before);
     const r = await p.installed(['update', '--json']);
     assert.deepEqual([r.json.status, r.json.version], ['updated', '0.1.4'], r.stdout + r.stderr);
     assert.equal(fs.readFileSync(saved, 'utf8'), token);

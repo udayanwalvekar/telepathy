@@ -17,7 +17,7 @@ import { scrub } from '../src/scrub.js';
 import { DEFAULT_LOCKS, NEVER_READ, checkFolder, mayAsk, neverRead, readLocks, writeLocks } from '../src/locks.js';
 import { Guard, READER_TOOLS, makeTools } from '../src/reader.js';
 import { Answerer, answerText, checkStart, questionPrompt, runArgs, runEnv } from '../src/answerer.js';
-import { SIGNED_OUT, loginFirst } from '../src/claude-login.js';
+import { SAVED_ENDED, SIGNED_OUT, loginFirst } from '../src/claude-login.js';
 import { answerCard, runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
 import { markTold } from '../src/trace.js';
@@ -529,7 +529,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     // No login saved: this laptop's Claude Code isn't signed in. One saved: that one stopped working.
     assert.equal(await error([stub]), SIGNED_OUT);
     fs.writeFileSync(path.join(home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
-    assert.equal(await error([stub]), 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login');
+    assert.equal(await error([stub]), SAVED_ENDED);
     // Setup, join and `telepathy locks` say so only of plain claude (also by its path), and only when Claude Code says it isn't signed in.
     const signedOut = path.join(tmp(), 'claude');
     fs.writeFileSync(signedOut, `#!/bin/sh\necho '{"loggedIn": false}'\n`, { mode: 0o755 });

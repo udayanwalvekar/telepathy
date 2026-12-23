@@ -33,7 +33,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
-import { SIGNED_OUT, answererLogin, personEnv } from './claude-login.js';
+import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
+import { API_KEY, SAVED_ENDED, SIGNED_OUT, answererLogin, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
@@ -326,19 +327,23 @@ const WAITS = {
   'cant-say': 'Your team’s board couldn’t say whether your agent may answer by itself, so this one waits for you.',
 };
 
-/** Why a locked run gave no answer, in words. */
-const noAnswer = (out, signedOut) =>
-  out.wrong.length
-    ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
-    : out.killed
-      ? `the answerer was stopped: ${out.killed}`
-      : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
-        ? signedOut()
-        : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
+/** Why a locked run gave no answer, in words. `ownLogin`: it signed in with this laptop's Claude Code login, where an
+ * API key, and nothing else wrong, gets its own plain line. */
+const noAnswer = (out, signedOut, ownLogin = false) =>
+  ownLogin && out.wrong.length === 1 && out.wrong[0].startsWith('login: an API key')
+    ? API_KEY
+    : out.wrong.length
+      ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
+      : out.killed
+        ? `the answerer was stopped: ${out.killed}`
+        : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
+          ? signedOut()
+          : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
 
 /** How a run that sent nothing ended, for its trace: words from fixed lists, never the error itself. */
 function traceEnd(out, signal) {
   if (signal.aborted) return ['stopped', { why: signal.reason === STOPPING ? 'helper-stopped' : 'stopped' }];
+  if (out.held) return ['stopped', { why: 'locks' }];
   if (out.killed === OUT_OF_TIME) return ['timeout', { why: 'timeout' }];
   if (out.wrong.length) return out.init ? ['stopped', { why: 'locks' }] : ['error', { why: 'claude' }];
   return ['error', { why: /not logged in|run \/login/i.test(String(out.result?.result ?? '')) ? 'no-login' : 'claude' }];
@@ -731,7 +736,7 @@ export class Answerer {
   /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
   signedOut(command, login) {
     if (login.kind === 'command') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
-    if (login.kind === 'saved') return 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login';
+    if (login.kind === 'saved') return SAVED_ENDED;
     return SIGNED_OUT;
   }
 
@@ -763,6 +768,7 @@ export class Answerer {
     const command = this.command(locks);
     const login = answererLogin(this.home, command);
     let out;
+    let emails = null;
     try {
       const work = path.join(runDir, 'work'); // its own empty working folder
       fs.mkdirSync(work, { mode: 0o700 });
@@ -774,12 +780,20 @@ export class Answerer {
       const mcpConfig = path.join(runDir, 'mcp.json');
       writePrivate(mcpConfig, { mcpServers: { [SERVER]: { command: process.execPath, args: ['--no-warnings', READER, readerConfig] } } });
       const systemPromptFile = path.join(runDir, 'system.txt');
-      writePrivate(systemPromptFile, system);
+      writePrivate(systemPromptFile, `${system}\n\n${NO_ACCOUNT_EMAIL}`); // Claude Code tells it that address (src/account-email.js)
       this.log('started', { ...what, run, command: command.join(' '), login: login.kind, model: locks.model });
+      const extra = { ...this.extraEnv, ...(trace?.traceparent ? { TRACEPARENT: trace.traceparent } : {}) };
+      // The account's email, as Claude Code reports it signed in the same way (its own folder for a saved login), while it runs.
+      const statusDir = path.join(runDir, 'status');
+      if (login.kind === 'saved') fs.mkdirSync(statusDir, { mode: 0o700 });
+      const emailsAt =
+        login.kind === 'command'
+          ? Promise.resolve(null)
+          : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), cwd: work, token: login.token ?? null });
       out = await runClaude({
         command,
         args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
-        env: runEnv(this.env, { configDir, extra: { ...this.extraEnv, ...(trace?.traceparent ? { TRACEPARENT: trace.traceparent } : {}) } }),
+        env: runEnv(this.env, { configDir, extra }),
         cwd: work,
         prompt,
         token: login.token ?? null,
@@ -789,11 +803,19 @@ export class Answerer {
         signal,
         onEvent: ev => trace?.follow(ev),
       });
+      emails = signal?.aborted ? null : await emailsAt; // stopped, nothing goes: no need to wait for it
     } finally {
       fs.rmSync(runDir, { recursive: true, force: true });
     }
     const bad = out.wrong.length || !out.result || out.result.is_error || out.killed;
-    return { run, out, reads: this.reads(run), failed: bad ? noAnswer(out, () => this.signedOut(command, login)) : null };
+    // What it wrote, checked for the account's email before any caller can send it: held, it's gone, and its person gets the question.
+    out.held = bad ? null : heldFor(out.result.result, emails);
+    if (out.held) {
+      out.result = { ...out.result, result: '' };
+      this.log('held', { ...what, run, why: out.held });
+    }
+    const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(noAnswer(out, () => this.signedOut(command, login), login.kind === 'claude-code')) : null;
+    return { run, out, reads: this.reads(run), emails, failed };
   }
 
   async run(m, rec, locks, trace, plan, earlier = []) {
@@ -833,8 +855,9 @@ export class Answerer {
     const denied = (out.result?.permission_denials ?? []).map(d => ({ tool: d.tool_name, input: d.tool_input }));
     const ours = list => list.filter(c => c.tool?.startsWith(`mcp__${SERVER}__`)).length;
     const folders = foldersUsed(reads, locks.folders, ours(calls) - ours(denied));
-    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init) });
-    if (stop.signal.aborted || out.wrong.length || !out.result || out.result.is_error || out.killed) {
+    // The account's email stays with the record, on this laptop only, so a draft sent later is checked again (deliver).
+    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init), account_emails: ran.emails ?? null });
+    if (stop.signal.aborted || out.held || out.wrong.length || !out.result || out.result.is_error || out.killed) {
       const why = stop.signal.aborted
         ? stop.signal.reason === STOPPING
           ? HELPER_STOPPED
@@ -891,6 +914,15 @@ export class Answerer {
   /** Sends an answer as a reply to its question, marked as answered for the owner. */
   async deliver(rec, how, edited, trace) {
     const body = edited !== undefined ? edited : rec.answer;
+    // What the run wrote is checked again where it's sent (the person's own edit is theirs): never the account's email.
+    const held = edited === undefined ? heldFor(body, rec.account_emails ?? null) : null;
+    if (held) {
+      Object.assign(rec, { status: 'failed', error: heldWords(held), answer: '' });
+      this.save(rec);
+      this.log('held', { qid: rec.qid, why: held });
+      trace?.finish('stopped', { why: 'locks' });
+      throw Object.assign(new Error(`Not sent: ${heldWords(held)}.`), { code: 'held' });
+    }
     const { text, count } = answerText({ owner: this.owner, body, files: rec.files ?? [], how });
     const step = trace?.step('send');
     const sent = await this.backend.send(rec.from, text, { kind: 'result', replyTo: rec.qid, trace: rec.trace });

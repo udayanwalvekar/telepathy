@@ -212,9 +212,9 @@ Answering for you (your locks live only on this laptop):
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
   telepathy locks model <model> | claude <command...> | claude default | off
-  telepathy locks login                                  optional for answers, which use this laptop's Claude Code login:
-                                                         a different Claude account for them. Tasks that run by themselves
-                                                         need it
+  telepathy locks login                                  a different Claude account for answers (optional: they use this
+                                                         laptop's Claude Code login). Tasks that run by themselves need it
+  telepathy locks login forget                           forget that login: answers use Claude Code's own again
   telepathy answers [log] | answers send <question id> [--edit "..."] | answers drop <id>
   telepathy trace on | off | status                      whether this laptop keeps traces of the work it does for you
   telepathy trace forget <message id | trace id>         delete what your laptops recorded in a trace (the owner: also
@@ -799,7 +799,7 @@ async function main() {
 
 /** An answer record as a command shows it: the teammate's question and the answer only when words may be shown. */
 function answerSummary(r, words) {
-  const { question, answer, sent_text, calls, denied, start, ...rest } = r;
+  const { question, answer, sent_text, calls, denied, start, account_emails, ...rest } = r;
   return words ? { ...rest, question: clean(String(question ?? '')).text, answer: clean(String(answer ?? '')).text } : rest;
 }
 
@@ -898,6 +898,10 @@ async function locksCommand(words) {
   if (what === 'off') {
     l.folders = [];
     return save();
+  }
+  if (what === 'login' && verb === 'forget') {
+    fs.rmSync(path.join(home, 'answerer-login'), { force: true });
+    return say(['Forgotten. Your agent answers with this laptop’s Claude Code login from now on.', loginWords(home, l)].filter(Boolean).join('\n'));
   }
   if (what === 'login') {
     say('Your agent answers teammates with this laptop’s Claude Code login, unless you save a different one here (another Claude account, say). Tasks that run by themselves need one saved here. In a terminal run:\n  claude setup-token\nsign in, then paste the token it prints here. It is kept only on this laptop (mode 600).');

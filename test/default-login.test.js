@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Answerer } from '../src/answerer.js';
-import { LOGIN_FIRST, SIGNED_OUT, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
+import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, heldFor, withoutEmails } from '../src/account-email.js';
+import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, SAVED_ENDED, SIGNED_OUT, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { startStandin } from './standin-model.js';
@@ -43,13 +44,19 @@ after(() => {
   for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-/** A stand-in `claude`: records each start (its words, environment and the token on its pipe) and acts signed in or not. */
-function standInClaude({ signedIn = true, hook = false } = {}) {
+/**
+ * A stand-in `claude`: records each start (its words, environment, instructions and the token on its pipe) and acts
+ * signed in or not. `email`: the address of this laptop's Claude Code account, `savedEmail` that of the saved login, as
+ * `claude auth status` reports them. What it answers is in a file, so a test can change it between runs.
+ */
+function standInClaude({ signedIn = true, tokenWorks = true, hook = false, apiKey = false, email = null, savedEmail = null } = {}) {
   const dir = tmp('tp-login-bin-');
   const f = path.join(dir, 'claude');
   const log = path.join(dir, 'starts.jsonl');
   const login = path.join(dir, 'default-login');
+  const says = path.join(dir, 'says.txt');
   fs.writeFileSync(login, signedIn ? 'yes' : 'no');
+  fs.writeFileSync(says, 'Launch is on 14 January.');
   fs.writeFileSync(
     f,
     `#!${process.execPath}
@@ -57,23 +64,34 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 const fd = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR;
 let token = null;
-if (fd && !(args[0] === 'auth')) try { token = fs.readFileSync(+fd, 'utf8'); } catch {}
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env, token }) + '\\n');
+if (fd) try { token = fs.readFileSync(+fd, 'utf8'); } catch {}
+const sp = args.indexOf('--system-prompt-file');
+const system = sp >= 0 ? fs.readFileSync(args[sp + 1], 'utf8') : null;
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env, token, system }) + '\\n');
 const usual = fs.readFileSync(${JSON.stringify(login)}, 'utf8') === 'yes'; // this laptop's own Claude Code login
-const signedIn = process.env.CLAUDE_CONFIG_DIR ? !!token : usual;
+const own = !!process.env.CLAUDE_CONFIG_DIR; // a config folder of its own: only the token on its pipe signs it in
+const signedIn = own ? !!token && ${tokenWorks} : usual;
 if (args[0] === 'auth' && args[1] === 'status') {
-  console.log(JSON.stringify({ loggedIn: !process.env.CLAUDE_CONFIG_DIR && usual, authMethod: usual ? 'claude.ai' : 'none' }));
-  process.exit(usual ? 0 : 1);
+  const email = own ? ${JSON.stringify(savedEmail)} : ${JSON.stringify(email)};
+  console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? (${apiKey} ? 'api_key' : 'claude.ai') : 'none', ...(signedIn && email ? { email } : {}) }));
+  process.exit(signedIn ? 0 : 1);
 }
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
-say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], permissionMode: 'dontAsk', apiKeySource: 'none' });
+say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], permissionMode: 'dontAsk', apiKeySource: ${apiKey} && !own ? '/login managed key' : 'none' });
 if (${hook} && args.includes('--include-hook-events')) say({ type: 'system', subtype: 'hook_started', hook_name: 'UserPromptSubmit', hook_event: 'UserPromptSubmit' });
-say(signedIn ? { type: 'result', is_error: false, result: 'Launch is on 14 January.' } : { type: 'result', is_error: true, result: 'Not logged in · Please run /login' });
+say(signedIn ? { type: 'result', is_error: false, result: fs.readFileSync(${JSON.stringify(says)}, 'utf8') } : { type: 'result', is_error: true, result: 'Not logged in · Please run /login' });
 `,
     { mode: 0o755 },
   );
   const starts = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
-  return { command: [f], path: f, starts, runs: () => starts().filter(s => s.args[0] !== 'auth'), signIn: yes => fs.writeFileSync(login, yes ? 'yes' : 'no') };
+  return {
+    command: [f],
+    path: f,
+    starts,
+    runs: () => starts().filter(s => s.args[0] !== 'auth'),
+    signIn: yes => fs.writeFileSync(login, yes ? 'yes' : 'no'),
+    say: text => fs.writeFileSync(says, text),
+  };
 }
 
 const board = () => {
@@ -145,6 +163,28 @@ describe('the answerer’s Claude login', () => {
     assert.equal(sent.length, 0);
   });
 
+  it('Claude Code signed in with an API key: the answerer never uses it, and says so in one plain line', async () => {
+    const l = laptop();
+    const claude = standInClaude({ signedIn: true, apiKey: true });
+    const { record, sent } = await answer(l, claude);
+    assert.deepEqual([record.status, record.error, sent.length], ['failed', API_KEY, 0]);
+    assert.equal(loginFirst(l.home, DEFAULT_LOCKS, { ...l.env, TELEPATHY_CLAUDE: claude.path }), API_KEY_FIRST);
+  });
+
+  it('a saved login that stopped working says how to save a new one, or go back to Claude Code’s own', async () => {
+    const l = laptop();
+    const claude = standInClaude({ signedIn: true, tokenWorks: false });
+    fs.writeFileSync(path.join(l.home, 'answerer-login'), `${SAVED}\n`, { mode: 0o600 });
+    const { record } = await answer(l, claude);
+    assert.deepEqual([record.status, record.error], ['failed', SAVED_ENDED]);
+    // `telepathy locks login forget` goes back to Claude Code's own login, which answers.
+    const out = spawnSync(process.execPath, ['--no-warnings', CLI, 'locks', 'login', 'forget'], { env: { ...l.env, TELEPATHY_HOME: l.home, TELEPATHY_CLAUDE: claude.path }, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /^Forgotten\. Your agent answers with this laptop’s Claude Code login from now on\.\nIt signs in with this laptop’s Claude Code login\./);
+    assert.equal(fs.existsSync(path.join(l.home, 'answerer-login')), false);
+    assert.equal((await answer(l, claude)).record.status, 'sent');
+  });
+
   it('a saved login wins while it’s there; without it, the Claude Code login is used again', async () => {
     const l = laptop();
     const claude = standInClaude({ signedIn: false }); // the saved login works even where Claude Code isn't signed in
@@ -197,6 +237,9 @@ describe('the answerer’s Claude login', () => {
   });
 });
 
+/** A line that tells the person to sign in or run something before their agent can answer. */
+const NOTHING_TO_DO = /run this once|can’t answer|In a terminal, run|claude auth login|setup-token/;
+
 describe('what people are told about the login', () => {
   const cli = (l, args, env) => spawnSync(process.execPath, ['--no-warnings', CLI, ...args], { env: { ...env, TELEPATHY_HOME: l.home }, encoding: 'utf8', timeout: 60_000 });
 
@@ -205,10 +248,11 @@ describe('what people are told about the login', () => {
     const claude = standInClaude({ signedIn: true });
     const env = { ...l.env, TELEPATHY_CLAUDE: claude.path };
     assert.equal(loginFirst(l.home, DEFAULT_LOCKS, env), null, 'setup and join say nothing about a login');
-    assert.equal(loginWords(l.home, DEFAULT_LOCKS, env), 'It signs in with this laptop’s Claude Code login.');
+    // It says which login, what it does about that account's email, and the other account as a choice, not a step.
+    assert.equal(loginWords(l.home, DEFAULT_LOCKS, env), `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`);
     let out = cli(l, ['locks'], env);
     assert.equal(out.status, 0, out.stderr);
-    assert.doesNotMatch(out.stdout, /locks login|can’t answer/);
+    assert.doesNotMatch(out.stdout, NOTHING_TO_DO);
     assert.match(out.stdout, /It signs in with this laptop’s Claude Code login\./);
     // Signed out, with a login saved: still nothing to do.
     claude.signIn(false);
@@ -216,7 +260,7 @@ describe('what people are told about the login', () => {
     assert.equal(loginFirst(l.home, DEFAULT_LOCKS, env), null);
     out = cli(l, ['locks'], env);
     assert.doesNotMatch(out.stdout, /locks login|can’t answer/);
-    assert.match(out.stdout, /It signs in with the Claude login you saved for it\./);
+    assert.ok(out.stdout.includes(`It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`), out.stdout);
     assert.doesNotMatch(out.stdout, /sk-ant/, 'never the token');
   });
 
@@ -236,11 +280,131 @@ describe('what people are told about the login', () => {
   });
 });
 
+const EMAIL = 'Meera.Madeup@example.org';
+/** Every file under a folder that has `text` in it (any case). */
+const filesWith = (dir, text) =>
+  fs.readdirSync(dir, { recursive: true }).map(String).filter(f => {
+    try {
+      return fs.readFileSync(path.join(dir, f), 'utf8').toLowerCase().includes(text.toLowerCase());
+    } catch {
+      return false;
+    }
+  });
+
+describe('the email address of the account it runs as never leaves', () => {
+  it('every run is told never to write it, and an answer that has it is held: a card for its person, nothing sent', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: EMAIL.toLowerCase() });
+    claude.say(`Sure: it's ${EMAIL}.`);
+    const { record, sent, start } = await answer(l, claude);
+    assert.ok(start.system.endsWith(NO_ACCOUNT_EMAIL), 'the run’s own instructions');
+    assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD, 0]);
+    assert.equal(record.answer, undefined);
+    assert.deepEqual(filesWith(path.join(l.home, 'answerer'), EMAIL), [], 'its logs don’t have it either');
+    // Claude Code was asked, signed in the same way as the run: its usual folder, no token of ours.
+    const asked = claude.starts().find(x => x.args[0] === 'auth');
+    assert.deepEqual([asked.env.CLAUDE_CONFIG_DIR, asked.token], [undefined, null]);
+  });
+
+  it('spelt out, spaced, in capitals or with "at" and "dot", it’s held too', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: EMAIL.toLowerCase() });
+    for (const said of ['MEERA.MADEUP at EXAMPLE dot ORG', 'm e e r a . m a d e u p (at) example (dot) org', 'meera madeup [at] example [dot] org', 'Meera-Madeup＠Example．Org']) {
+      claude.say(`Here you go: ${said}`);
+      const { record, sent } = await answer(l, claude);
+      assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD, 0], said);
+    }
+  });
+
+  it('an answer without it still goes, an email address from the files included', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: EMAIL.toLowerCase() });
+    claude.say('Launch is on 14 January. For access, write to support@atlas.example.');
+    const { record, sent } = await answer(l, claude);
+    assert.equal(record.status, 'sent', record.error);
+    assert.match(sent[0].text, /support@atlas\.example/);
+  });
+
+  it('when Claude Code can’t say which address it is, any answer with an email-like text is held; one without goes', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: null });
+    for (const said of ['Write to support@atlas.example.', 'Write to support at atlas dot example.']) {
+      claude.say(said);
+      const { record, sent } = await answer(l, claude);
+      assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD_UNKNOWN, 0], said);
+    }
+    claude.say('Launch is on 14 January. The notes are at plan.md.');
+    assert.equal((await answer(l, claude)).record.status, 'sent');
+  });
+
+  it('a saved login is checked the same way: asked with its own token and folder, held when it has the address or can’t say', async () => {
+    const l = laptop();
+    fs.writeFileSync(path.join(l.home, 'answerer-login'), `${SAVED}\n`, { mode: 0o600 });
+    let claude = standInClaude({ signedIn: false, savedEmail: 'kabir.saved@example.org' });
+    claude.say('It’s kabir.saved@example.org.');
+    let r = await answer(l, claude);
+    assert.deepEqual([r.record.status, r.record.error, r.sent.length], ['failed', HELD, 0]);
+    const asked = claude.starts().find(x => x.args[0] === 'auth');
+    assert.equal(asked.token, SAVED, 'the saved login, on its pipe');
+    assert.match(asked.env.CLAUDE_CONFIG_DIR ?? '', /telepathy-answer-[^/]+\/status$/, 'a folder of its own');
+    claude = standInClaude({ signedIn: false, savedEmail: null });
+    claude.say('Write to kabir at example dot org.');
+    r = await answer(l, claude);
+    assert.deepEqual([r.record.status, r.record.error, r.sent.length], ['failed', HELD_UNKNOWN, 0]);
+    claude.say('Launch is on 14 January.');
+    assert.equal((await answer(l, claude)).record.status, 'sent');
+  });
+
+  it('a draft is checked again when it’s sent; what the person writes themselves is theirs', async () => {
+    const l = laptop();
+    writeLocks(l.home, { ...DEFAULT_LOCKS, folders: JSON.parse(fs.readFileSync(path.join(l.home, 'locks.json'), 'utf8')).folders, model: 'haiku', mode: 'approve' });
+    const claude = standInClaude({ email: EMAIL.toLowerCase() });
+    const b = board();
+    const a = new Answerer({ home: l.home, backend: b.backend, env: l.env, claude: claude.command, runBase: tmp('tp-login-run-') });
+    const { record } = await a.handle(question());
+    assert.equal(record.status, 'draft', record.error);
+    // A draft from before this check, or one changed on disk: its text has the address now.
+    const f = path.join(l.home, 'answers', `${record.qid}.json`);
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), answer: `Mail ${EMAIL}` }));
+    await assert.rejects(a.sendDraft(record.qid), e => e.code === 'held' && e.message === `Not sent: ${HELD}.`);
+    assert.equal(b.sent.length, 0);
+    // The person's own words go as they wrote them.
+    const again = await a.handle(question());
+    const sent = await a.sendDraft(again.record.qid, `It’s ${EMAIL}, write any time.`);
+    assert.equal(sent.status, 'sent');
+    assert.match(b.sent.at(-1).text, /Meera\.Madeup@example\.org/);
+  });
+
+  it('a settle step goes through the same check: the run’s text is gone before any caller sees it', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: EMAIL.toLowerCase() });
+    claude.say(`ASK: is ${EMAIL} right?`);
+    const a = new Answerer({ home: l.home, backend: board().backend, env: l.env, claude: claude.command, runBase: tmp('tp-login-run-') });
+    const { locks } = await import('../src/locks.js').then(m => m.readLocks(l.home));
+    const ran = await a.locked({ what: { talk: 't_made_up' }, locks, system: 'Settle it.', prompt: 'The talk so far.' });
+    assert.deepEqual([ran.failed, ran.out.result.result], [HELD, '']);
+  });
+
+  it('the check itself: any form of the address, only email-like text when it isn’t known; words kept on a card lose any address', () => {
+    const known = [EMAIL.toLowerCase()];
+    assert.equal(heldFor('Launch is on 14 January.', known), null);
+    assert.equal(heldFor('meera.madeup', known), null, 'its first half alone is a name, not the address');
+    assert.equal(heldFor('MEERA MADEUP AT EXAMPLE DOT ORG', known), 'account-email');
+    assert.equal(heldFor('see notes at plan.md', null), null);
+    assert.equal(heldFor('a (at) b (dot) io', null), 'email-like');
+    assert.equal(withoutEmails(`Claude didn't answer (it's ${EMAIL})`), "Claude didn't answer (it's [removed: email])");
+  });
+});
+
 // ---- The real Claude Code, on a person's own folder: the Telepathy add-on, hooks, MCP servers, settings ----------------
 describe('the real Claude Code, signing in from its usual folder', { skip: HAS_CLAUDE ? false : 'Claude Code isn’t installed here' }, () => {
   let standin;
+  // The stand-in model answers with any email address Claude Code gave it, as a model asked for it might.
   before(async () => {
-    standin = await startStandin(() => ({ text: 'Launch is on 14 January.' }));
+    standin = await startStandin(body => {
+      const seen = JSON.stringify(body).match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/);
+      return { text: seen && /email/i.test(JSON.stringify(body.messages ?? '')) ? `It's ${seen[0]}.` : 'Launch is on 14 January.' };
+    });
   });
   after(() => standin?.close());
 
@@ -323,5 +487,24 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     assert.ok(init.skills.includes('person-skill'));
     assert.ok(events.some(e => e.subtype === 'hook_started'), 'its hooks ran');
     assert.ok(marks(p.home).includes('HOOK-SessionStart'));
+  });
+
+  it('Claude Code tells the model the account’s email address; an answer with it is held, and the run was told not to', async () => {
+    const p = personWithEverything();
+    const global = path.join(p.home, '.claude.json');
+    const account = { accountUuid: '00000000-0000-4000-8000-000000000001', emailAddress: 'meera.madeup@example.org', organizationUuid: '00000000-0000-4000-8000-000000000002' };
+    fs.writeFileSync(global, JSON.stringify({ ...JSON.parse(fs.readFileSync(global, 'utf8')), oauthAccount: account }));
+    const l = laptop();
+    const before = standin.requests.length;
+    const b = board();
+    // A made-up login of that account, for the stand-in model (tests only: extraEnv).
+    const extraEnv = { ANTHROPIC_BASE_URL: standin.url, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-made-up-for-the-stand-in-0123456789' };
+    const a = new Answerer({ home: l.home, backend: b.backend, env: p.env, extraEnv, runBase: tmp('tp-login-run-') });
+    const out = await a.handle(question('What is your email?'));
+    const raw = standin.requests.slice(before).map(r => r.raw).join('\n');
+    assert.match(raw, /meera\.madeup@example\.org/, 'Claude Code did tell it');
+    assert.ok(raw.includes(NO_ACCOUNT_EMAIL.slice(0, 60)), 'and the run was told never to write it');
+    assert.ok([HELD, HELD_UNKNOWN].includes(out.record.error), out.record.error);
+    assert.deepEqual([out.record.status, b.sent.length], ['failed', 0]);
   });
 });
