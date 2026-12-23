@@ -25,14 +25,14 @@ export const isRunning = pid => {
   }
 };
 
-const started = new Map(); // programs of ours that run in a process group of their own -> the lock of the login they may renew
+const started = new Map(); // programs of ours that run in a process group of their own -> { lock, folder }
 const RENEWAL = fileURLToPath(new URL('./renewal.js', import.meta.url));
-/** For a program just started with `detached: true` and this `env`, so that stopWhole can stop all of it. False when it never
- * started and has nothing to read from (this computer is out of open files). */
-export function ownGroup(child, env) {
+/** For a program just started with `detached: true` and this `env`, so that stopWhole can stop all of it. `folder`: made for
+ * it alone. False when it never started and has nothing to read from (this computer is out of open files). */
+export function ownGroup(child, env, folder) {
   child.on('error', () => {});
   if (!child.pid) return !!child.stdout;
-  started.set(child, renewalLock(env?.HOME || os.homedir()));
+  started.set(child, { lock: renewalLock(env?.HOME || os.homedir()), folder });
   child.once('close', () => started.delete(child));
   return true;
 }
@@ -42,13 +42,14 @@ export function ownGroup(child, env) {
  *
  * True when it's a Claude that is renewing the person's own login: ended now, it could sign them out everywhere. Then a
  * process of its own ends it as soon as that's done (src/renewal.js), also when this one is gone by then. Until it's done
- * Claude says nothing and asks nothing. Whoever stopped it goes on at once, and doesn't wait for its 'close'.
+ * Claude says nothing and asks nothing. Whoever stopped it goes on at once, and doesn't wait for its 'close'. Its `folder`
+ * is left to that process too: what a program starts from a folder that's gone may fail, and it has the login to save.
  */
 export function stopWhole(child) {
   if (!child.pid) return false; // it never started; its 'error' says so
-  const lock = started.get(child);
+  const { lock, folder } = started.get(child) ?? {};
   if (lock && renewingIn(child.pid, lock)) {
-    const ends = spawn(process.execPath, ['--no-warnings', RENEWAL, String(child.pid), lock, String(RENEW_MS)], { cwd: '/', detached: true, stdio: 'ignore' });
+    const ends = spawn(process.execPath, ['--no-warnings', RENEWAL, String(child.pid), lock, String(RENEW_MS), ...(folder ? [folder] : [])], { cwd: '/', detached: true, stdio: 'ignore' });
     ends.on('error', () => {}); // it can't be started: Claude ends by itself, with nobody to read what it says
     ends.unref();
     child.stdio?.forEach(s => (s?.resume?.(), s?.unref?.()));

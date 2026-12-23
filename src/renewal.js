@@ -44,20 +44,26 @@ export function renewing(lock, lead) {
 }
 
 /** Whether something in the process group `group` renews it right now. One of the person's own chats that does isn't waited
- * for. When there's no way to tell whose the lock is, it counts as the group's. */
-export function renewingIn(group, lock) {
+ * for. When there's no way to tell whose the lock is, it counts as the group's. `groups`: for asking again and again. */
+export function renewingIn(group, lock, groups = new Map()) {
   const pid = renewing(lock, group);
   if (!pid || pid === group) return !!pid;
-  const r = spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-  return r.error || r.signal ? true : Number(r.stdout.trim()) === group;
+  if (!groups.has(pid)) {
+    const r = spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    groups.set(pid, r.error || r.signal ? group : Number(r.stdout.trim()));
+  }
+  return groups.get(pid) === group;
 }
 
-// ---- The program: `node renewal.js <group> <lock> <ms>` ends that process group once it has renewed the login, or after `ms`.
+// ---- The program: `node renewal.js <group> <lock> <ms> [folder]` ends that process group once it has renewed the login, or
+// after `ms`, and removes the folder that was made for it.
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {
-  const [group, lock, ms] = [Number(process.argv[2]), process.argv[3], Number(process.argv[4])];
+  const [group, lock, ms, folder] = [Number(process.argv[2]), process.argv[3], Number(process.argv[4]), process.argv[5]];
   const until = performance.now() + ms;
-  while (performance.now() < until && renewingIn(group, lock)) await new Promise(r => setTimeout(r, 50));
+  const groups = new Map();
+  while (performance.now() < until && renewingIn(group, lock, groups)) await new Promise(r => setTimeout(r, 50));
   try {
     if (group > 1) process.kill(-group, 'SIGKILL');
   } catch {} // it ended by itself
+  if (folder) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
 }

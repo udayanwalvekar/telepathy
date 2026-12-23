@@ -103,15 +103,15 @@ export function taskLogin(command = ['claude'], env = process.env, { timeoutMs =
   if (soon)
     return (async () => {
       try {
-        const said = word(await authStatus({ command, env: asTask, cwd: dir, timeoutMs }));
-        return said === 'signed-out' && word(await authStatus({ command, env: usual, cwd: dir, timeoutMs })) === 'signed-in' ? 'old-claude' : said;
+        const said = word(await authStatus({ command, env: asTask, timeoutMs }));
+        return said === 'signed-out' && word(await authStatus({ command, env: usual, timeoutMs })) === 'signed-in' ? 'old-claude' : said;
       } catch {
         return null;
       } finally {
         clean();
       }
     })();
-  const ask = env => word(authStatusNow({ command, env, cwd: dir, timeoutMs }));
+  const ask = env => word(authStatusNow({ command, env, timeoutMs }));
   try {
     const said = ask(asTask);
     return said === 'signed-out' && ask(usual) === 'signed-in' ? 'old-claude' : said;
