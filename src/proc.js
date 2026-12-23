@@ -1,8 +1,12 @@
 // Three small things about processes that more than one part of Telepathy needs: when a process started, stopping one with
 // all it started, and a lock file only one running process can hold (the helper's daemon.lock, the updater's update.lock).
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+import { RENEW_MS, renewalLock, renewingIn } from './renewal.js';
 
 const readJson = f => {
   try {
@@ -21,28 +25,43 @@ export const isRunning = pid => {
   }
 };
 
-const started = new Set(); // programs of ours that run in a process group of their own
-/** For a program just started with `detached: true`, so that stopWhole can stop all of it. False when it never started and
- * has nothing to read from (this computer is out of open files). */
-export function ownGroup(child) {
+const started = new Map(); // programs of ours that run in a process group of their own -> the lock of the login they may renew
+const RENEWAL = fileURLToPath(new URL('./renewal.js', import.meta.url));
+/** For a program just started with `detached: true` and this `env`, so that stopWhole can stop all of it. False when it never
+ * started and has nothing to read from (this computer is out of open files). */
+export function ownGroup(child, env) {
   child.on('error', () => {});
   if (!child.pid) return !!child.stdout;
-  started.add(child);
+  started.set(child, renewalLock(env?.HOME || os.homedir()));
   child.once('close', () => started.delete(child));
   return true;
 }
 /**
  * Stops such a program and everything it started: `claude` can be a wrapper whose child is the real one. Something that
  * left the group isn't waited for either: a second later its output counts as over, so the program's 'close' always comes.
+ *
+ * True when it's a Claude that is renewing the person's own login: ended now, it could sign them out everywhere. Then a
+ * process of its own ends it as soon as that's done (src/renewal.js), also when this one is gone by then. Until it's done
+ * Claude says nothing and asks nothing. Whoever stopped it goes on at once, and doesn't wait for its 'close'.
  */
 export function stopWhole(child) {
-  if (!child.pid) return; // it never started; its 'error' says so
+  if (!child.pid) return false; // it never started; its 'error' says so
+  const lock = started.get(child);
+  if (lock && renewingIn(child.pid, lock)) {
+    const ends = spawn(process.execPath, ['--no-warnings', RENEWAL, String(child.pid), lock, String(RENEW_MS)], { cwd: '/', detached: true, stdio: 'ignore' });
+    ends.on('error', () => {}); // it can't be started: Claude ends by itself, with nobody to read what it says
+    ends.unref();
+    child.stdio?.forEach(s => (s?.resume?.(), s?.unref?.()));
+    child.unref();
+    return true;
+  }
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch {
     child.kill('SIGKILL');
   }
   letGo(child, 1000);
+  return false;
 }
 /** Its output counts as over in `ms`, whoever still holds it. What has arrived by then is read first, also when this
  * program was busy all that time. */
@@ -51,7 +70,7 @@ export const letGo = (child, ms) => setTimeout(() => setImmediate(() => child.st
 export function stopStartedToo() {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
     process.once(sig, () => {
-      started.forEach(stopWhole);
+      for (const child of started.keys()) stopWhole(child);
       process.kill(process.pid, sig);
     });
 }

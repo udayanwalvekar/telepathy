@@ -20,11 +20,10 @@
 // Never from the environment the answerer was started in: a chat's login token, its Claude config folder, an API key, a
 // launcher's settings (CLAUDE*, CCD_*, ANTHROPIC_*) are all left out (personEnv below). A chat that runs on a work account
 // through a launcher never lends that account to the answerer.
-import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { authStatus, claudeStatus } from './account-email.js';
+import { authStatus, authStatusNow } from './account-email.js';
 import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd, namedCcdSoon } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
@@ -59,10 +58,9 @@ export function answererLogin(home, command, ccd = () => null) {
  * reads the keychain or a credentials file.
  */
 export function claudeCodeLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000 } = {}) {
-  const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(env, timeoutMs), stdio: ['ignore', 'pipe', 'pipe'] });
-  return r.error ? null : statusWord(claudeStatus(r.stdout));
+  return statusWord(authStatusNow({ command, env: asking(env), timeoutMs }));
 }
-const asking = (env, timeout) => ({ env: { ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' }, cwd: os.tmpdir(), encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+const asking = env => ({ ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' });
 function statusWord(status) {
   if (typeof status?.loggedIn !== 'boolean') return null;
   if (!status.loggedIn) return 'signed-out';
@@ -97,7 +95,7 @@ export function taskLogin(command = ['claude'], env = process.env, { timeoutMs =
   } catch {
     return soon ? Promise.resolve(null) : null; // a temp folder that can't be used: no run could have one either
   }
-  const usual = asking(own, timeoutMs).env;
+  const usual = asking(own);
   const asTask = { ...usual, ...USUAL_LOGIN, CLAUDE_CONFIG_DIR: dir };
   // A key beside the login too: a run that starts with one is ended (run-claude.js checkRunStart).
   const word = s => (s?.loggedIn === true && s.apiKeySource && s.apiKeySource !== 'none' ? 'api-key' : statusWord(s));
@@ -113,10 +111,7 @@ export function taskLogin(command = ['claude'], env = process.env, { timeoutMs =
         clean();
       }
     })();
-  const ask = env => {
-    const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(own, timeoutMs), env, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-    return r.error ? null : word(claudeStatus(r.stdout));
-  };
+  const ask = env => word(authStatusNow({ command, env, cwd: dir, timeoutMs }));
   try {
     const said = ask(asTask);
     return said === 'signed-out' && ask(usual) === 'signed-in' ? 'old-claude' : said;
@@ -149,7 +144,7 @@ export async function loginWord(home, env = process.env, { timeoutMs = 20_000, s
   if (kind === 'saved') return 'saved';
   if (kind === 'command') return !isCcd(command) ? 'command' : (await namedCcdSoon(command, env)).problem ? 'none' : 'ccd';
   if (await ccdSoon(l, env)) return 'ccd';
-  const s = await new Promise(resolve => execFile(command[0], ['auth', 'status', '--json'], { ...asking(env, timeoutMs), signal }, (e, out) => resolve(statusWord(claudeStatus(out)))).stdin?.end());
+  const s = statusWord(await authStatus({ command, env: asking(env), timeoutMs, signal }));
   return s === null ? null : s === 'signed-in' ? 'claude' : 'none';
 }
 

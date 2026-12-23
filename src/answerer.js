@@ -156,16 +156,17 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     } catch (e) {
       return resolve({ wrong: [`couldn’t start ${command[0]}: ${e.message}`], events: [] });
     }
-    if (!ownGroup(child)) return resolve({ wrong: [`couldn’t start ${command[0]}: too many files are open on this laptop`], events: [], stderr: '' });
+    if (!ownGroup(child, env)) return resolve({ wrong: [`couldn’t start ${command[0]}: too many files are open on this laptop`], events: [], stderr: '' });
     const out = { init: null, wrong: [], result: null, events: [], head: '', stderr: '', code: null, killed: null, pid: child.pid };
     let ended = false;
+    let finished = false; // `out` is said
     // It ended, and its result is here: whatever it left running with its output isn't waited for.
     const over = () => ended && out.result && letGo(child, 1000);
     child.on('exit', () => ((ended = true), over()));
     const kill = why => {
       if (out.killed) return;
       out.killed = why;
-      stopWhole(child);
+      if (stopWhole(child)) finish(null); // it ends by itself later: nothing it says counts any more
     };
     child.on('error', e => out.wrong.push(`couldn’t start ${command[0]}: ${e.message}`));
     if (token) {
@@ -176,6 +177,7 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     child.stdin.end(prompt);
     let buf = '';
     child.stdout.on('data', d => {
+      if (finished) return;
       buf += d;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -218,14 +220,17 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     const onAbort = () => kill(String(signal.reason ?? 'stopped'));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('close', code => {
+    child.on('close', finish);
+    function finish(code) {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       clearTimeout(slow);
       signal?.removeEventListener('abort', onAbort);
       out.code = code;
       if (!out.init && !out.wrong.length) out.wrong.push('Claude Code never reported its start');
       resolve(out);
-    });
+    }
   });
 }
 

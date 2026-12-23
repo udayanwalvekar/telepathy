@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { accountEmails } from '../src/account-email.js';
 import { runClaude } from '../src/answerer.js';
+import { claudeCodeLogin, loginWord } from '../src/claude-login.js';
 import { isRunning, letGo } from '../src/proc.js';
 
 const SRC = path.join(import.meta.dirname, '..', 'src');
@@ -111,6 +112,77 @@ describe('a claude that starts the real one as a child', () => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
     await new Promise(r => child.on('close', r));
     assert.equal(out, 'said\n');
+  });
+});
+
+describe('a claude that is renewing the person’s own login', () => {
+  /** Takes Claude Code's lock, has a program of its own save the new login after `ms`, then lets go and stays. */
+  const renews = (ms, more = '') => `const lock = process.env.HOME + '/.claude/.oauth_refresh.lock'; fs.mkdirSync(lock, { recursive: true }); fs.writeFileSync(lock + '.owner', JSON.stringify({ pid: process.pid })); ${more}
+    setTimeout(() => require('node:child_process').spawn('/bin/sh', ['-c', 'sleep 0.5; echo new > "$HOME/saved"'], { stdio: 'ignore' }).on('exit', () => fs.rmSync(lock, { recursive: true })), ${ms}); ${HANGS}`;
+  const saved = w => fs.existsSync(path.join(w.dir, 'saved'));
+  const began = w => until(() => fs.existsSync(path.join(w.dir, '.claude/.oauth_refresh.lock.owner')));
+  const env = w => ({ ...w.env, PATH: `${w.dir}:${w.env.PATH}` }); // there it's plain `claude`
+
+  it('whatever stops it, the login is saved first, nobody waits for that, and then it’s ended', async () => {
+    const limit = 2 * LIMIT; // all of them start at once
+    const AFTER = limit + 5000;
+    const wrongStart = `console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [] }));`;
+    const [cancel, close] = [new AbortController(), new AbortController()];
+    const ctrlC = w => {
+      const [sh, args, opts] = apart(`stopStartedToo(); await runClaude(${JSON.stringify({ command: w.command, args: [], env: w.env, cwd: w.dir, prompt: 'Hi', timeoutMs: 60_000 })});`, 'exec "$0" --no-warnings "$1"');
+      const p = spawn(sh, args, { ...opts, stdio: 'ignore' });
+      void began(w).then(() => p.kill('SIGINT'));
+      return new Promise(r => p.on('exit', (code, sig) => r(sig)));
+    };
+    const once = (w, c) => (void began(w).then(() => c.abort('stopped')), c.signal);
+    const ways = {
+      'an answer at its limit': [w => ask(w, { timeoutMs: limit }).then(o => o.killed), 'out of time'],
+      'an answer with a wrong start': [w => ask(w).then(o => o.killed), 'its start report was wrong', wrongStart],
+      'an answer that was called off': [w => ask(w, { signal: once(w, cancel) }).then(o => o.killed), 'stopped'],
+      'an answer ended with its program (Ctrl-C)': [ctrlC, 'SIGINT'],
+      'the account’s address': [w => accountEmails({ command: w.command, env: w.env, timeoutMs: limit }), null],
+      'the login check, in a terminal': [w => claudeCodeLogin(['claude'], env(w), { timeoutMs: limit }), null],
+      'the login check, as the helper stops': [w => loginWord(w.dir, env(w), { signal: once(w, close) }), null],
+    };
+    // The one for a terminal holds everything here while it waits, so it goes last, and the others have ended by then.
+    const [last, ...first] = Object.entries(ways).sort(([a]) => (a.endsWith('terminal') ? -1 : 1));
+    const one = async ([what, [stopped, says, more]]) => {
+      const w = wrapped(renews(AFTER, more));
+      assert.deepEqual(await stopped(w), says, what);
+      assert.ok(pidIn(w.pid) && runs(w) && !saved(w), `${what}: it said so at once, and the renewal goes on`);
+      assert.ok(await until(() => saved(w)), `${what}: the login was saved`);
+      assert.ok(await until(() => !runs(w)), `${what}: and then it was ended`);
+    };
+    await Promise.all(first.map(one));
+    await one(last);
+  });
+
+  it('the lock of one of the person’s own chats isn’t waited for, nor one that was left over', async () => {
+    const other = spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore' });
+    const gone = spawnSync('/usr/bin/true').pid;
+    const one = async pid => {
+      const w = wrapped(HANGS);
+      fs.mkdirSync(path.join(w.dir, '.claude/.oauth_refresh.lock'), { recursive: true });
+      fs.writeFileSync(path.join(w.dir, '.claude/.oauth_refresh.lock.owner'), JSON.stringify({ pid }));
+      const stop = new AbortController();
+      const said = ask(w, { signal: stop.signal });
+      assert.ok(await until(() => runs(w)));
+      stop.abort('stopped');
+      assert.equal((await said).killed, 'stopped');
+      assert.ok(await until(() => !runs(w), 3000), 'it was ended at once');
+    };
+    await Promise.all([other.pid, gone].map(one));
+    other.kill('SIGKILL');
+  });
+
+  it('one that never ends is ended all the same', async () => {
+    const w = wrapped(renews(60_000));
+    const p = spawn(w.command[0], [], { env: w.env, detached: true, stdio: 'ignore' });
+    assert.ok((await began(w)) && runs(w));
+    const t0 = performance.now();
+    spawnSync(process.execPath, ['--no-warnings', path.join(SRC, 'renewal.js'), String(p.pid), path.join(w.dir, '.claude/.oauth_refresh.lock'), '1500']);
+    const ms = performance.now() - t0;
+    assert.ok(ms >= 1500 && ms < 20_000 && (await until(() => !runs(w), 2000)), `after ${ms} ms`);
   });
 });
 

@@ -15,8 +15,9 @@
 // backwards or encoded, or a code agreed with the agent.
 //
 // A held answer is never sent: the question comes back to its person as a card that says why.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { clean } from '../plugin/hooks/core.js';
 import { letGo, ownGroup, stopWhole } from './proc.js';
 
@@ -83,6 +84,7 @@ export const heldWords = why => (why === 'account-email' ? HELD : HELD_UNKNOWN);
 /** Any real-looking email address in words that stay on this laptop (an error on a card), taken out all the same. */
 export const withoutEmails = text => clean(String(text ?? '')).text.normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
 
+const STATUS = fileURLToPath(new URL('./claude-status.js', import.meta.url));
 /** What `claude auth status --json` printed, read: an object, or null. Claude Code prints it over several lines, and
  * something else may be printed before or after it. */
 export function claudeStatus(out) {
@@ -101,7 +103,7 @@ export function claudeStatus(out) {
  * What Claude Code says about its login (`claude auth status --json`), asked signed in exactly as a run is: the same
  * command, environment and config folder, the saved login on its private pipe. Null when it can't say.
  */
-export function authStatus({ command, env, cwd = os.tmpdir(), token = null, timeoutMs = 15_000 }) {
+export function authStatus({ command, env, cwd = os.tmpdir(), token = null, timeoutMs = 15_000, signal }) {
   return new Promise(resolve => {
     let child;
     try {
@@ -114,12 +116,20 @@ export function authStatus({ command, env, cwd = os.tmpdir(), token = null, time
     } catch {
       return resolve(null);
     }
-    if (!ownGroup(child)) return resolve(null);
+    if (!ownGroup(child, env)) return resolve(null);
     let out = '';
     let ended = false;
     // It ended and has said it: whatever it left running with its output isn't waited for.
     const over = () => ended && claudeStatus(out) && letGo(child, 1000);
-    const timer = setTimeout(() => stopWhole(child), timeoutMs);
+    const done = status => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      resolve(status);
+    };
+    const stop = () => stopWhole(child) && done(null); // it's renewing the login: that goes on without anyone waiting
+    const timer = setTimeout(stop, timeoutMs);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
     child.on('exit', () => ((ended = true), over()));
     if (token) {
       child.stdio[3].on('error', () => {});
@@ -129,11 +139,17 @@ export function authStatus({ command, env, cwd = os.tmpdir(), token = null, time
       out = (out + d).slice(-20_000);
       over();
     });
-    child.on('close', () => {
-      clearTimeout(timer);
-      resolve(claudeStatus(out));
-    });
+    child.on('close', () => done(claudeStatus(out)));
   });
+}
+/** The same for whoever has to wait for it in one go (a command in a terminal). */
+export function authStatusNow({ command, env, cwd = os.tmpdir(), timeoutMs = 15_000 }) {
+  const r = spawnSync(process.execPath, ['--no-warnings', STATUS], { input: JSON.stringify({ command, env, cwd, timeoutMs }), encoding: 'utf8', timeout: timeoutMs + 10_000, stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    return JSON.parse(r.stdout);
+  } catch {
+    return null;
+  }
 }
 /** The email address(es) of the account a run signs in with, asked the same way. Null when they can't be read: Claude
  * Code can't say, isn't signed in, or names none. */
