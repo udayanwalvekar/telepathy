@@ -18,7 +18,7 @@ export const signWith = (key, manifest) => sign('sha256', signedBytes(manifest),
 /** The repo's files at a made-up version, trusting `key`; `change(dir)` may break or alter them first. */
 function copyAt(dir, version, key, change) {
   fs.mkdirSync(dir, { recursive: true });
-  for (const f of ['src', 'convex', 'plugin', '.claude-plugin', 'convex.json', 'package.json', 'package-lock.json', 'README.md', 'SETUP.md', 'LICENSE'])
+  for (const f of ['src', 'convex', 'plugin', '.claude-plugin', 'convex.json', 'package.json', 'package-lock.json', 'README.md', 'SETUP.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'])
     fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
   const edit = (f, from, to) => fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(dir, f), 'utf8').replace(from, to));
   edit('package.json', /"version": "[^"]+"/, `"version": "${version}"`);
