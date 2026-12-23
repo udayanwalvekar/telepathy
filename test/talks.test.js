@@ -421,6 +421,27 @@ describe('nothing said in it gets lost', () => {
     assert.deepEqual(card.refused.map(x => x.path), ['/secret-1', '/secret-2']);
   });
 
+  it('also when how it ended gets here before the card for their last answer', async () => {
+    await quiet();
+    laptop(udayan, (x, n) => ['ASK\nOne?', 'ASK\nTwo?', 'SETTLED\nDone.'][n - 1]);
+    const them = laptop(kabir, (x, n) => ({ ...said(`Answer ${n}.`), reads: [{ ok: true, tool: 'read', used: `kabir/${n}.md` }] }));
+    // The board has each answer well before this laptop hears that it does.
+    const { send } = them.backend;
+    them.backend.send = async (...x) => {
+      const r = await send(...x);
+      await settled(600);
+      return r;
+    };
+    await settle(udayan, kabir);
+    await until(() => them.cards().some(n => n.kind === 'note'), 'how it ended');
+    await until(() => !them.hub.answerer.working, 'their last answer to be done here');
+    await settled(100);
+    assert.deepEqual(them.cards().map(n => n.kind), ['note'], 'one card');
+    const [card] = them.cards();
+    assert.deepEqual(card.said.filter(m => m.mine).map(m => m.text), ['Answer 1.', 'Answer 2.']);
+    assert.deepEqual(card.files, ['kabir/1.md', 'kabir/2.md']);
+  });
+
   it('an answer `telepathy listen` took on this laptop is still my agent’s to read', async () => {
     await quiet();
     const { id } = await settle(udayan, kabir);

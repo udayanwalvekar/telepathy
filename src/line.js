@@ -137,10 +137,13 @@ export function answerCard(rec, m) {
  * that one was dealt with: something new went out for the person. It keeps every answer of the talk, and what was read or
  * refused for each. */
 export function putAnswer(inbox, card) {
-  const was = card.talk && card.kind === 'answered' ? inbox.note(card.id) : null;
+  const talk = card.talk && card.kind === 'answered';
+  // How it ended can get here before this: then it goes on that card.
+  const end = talk ? inbox.view({ putOff: true }).find(n => n.talk === card.talk && n.from === card.from && n.kind === 'note') : null;
+  const was = talk ? inbox.note(end?.id ?? card.id) : null;
   if (!was) return inbox.add(card);
-  const files = [...new Set([...(was.files ?? []), ...card.files])];
-  return inbox.again({ ...card, said: [...(was.said ?? []), ...(card.said ?? [])], files, refused: [...(was.refused ?? []), ...card.refused] });
+  const all = { said: [...(was.said ?? []), ...(card.said ?? [])], files: [...new Set([...(was.files ?? []), ...card.files])], refused: [...(was.refused ?? []), ...card.refused] };
+  return end ? inbox.again({ ...was, ...all }, { back: false }) : inbox.again({ ...card, ...all });
 }
 
 /** The note that says how a talk ended, as the one card for it. Everything this person's agent answered in it is on it: the
