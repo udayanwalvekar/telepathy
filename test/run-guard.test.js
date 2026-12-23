@@ -414,22 +414,32 @@ describe('the guard of a run', () => {
     const p = place();
     const slow = path.join(p.root, 'slow');
     const ps = path.join(p.root, 'ps.sh');
-    fs.writeFileSync(ps, `#!/bin/sh\n[ -e '${slow}' ] && /bin/sleep 2.3\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+    const looks = path.join(p.root, 'looks');
+    fs.writeFileSync(looks, '');
+    fs.writeFileSync(ps, `#!/bin/sh\n[ -e '${slow}' ] && /bin/sleep 2.3\n/bin/ps "$@" || exit\n[ "$1" = -U ] && echo >> '${looks}'\nexit 0\n`, { mode: 0o755 });
+    spawnSync(ps, ['-p', '1']); // a Mac checks a new program before it first runs, and that can take seconds: not the guard's to wait for
+    const looked = () => fs.statSync(looks).size;
     const child = `process.on('SIGTERM', () => {}); fs.writeFileSync(pids + '/child', String(process.pid)); setInterval(() => {}, 1000);`;
     const g = guard(p, `spawn(process.execPath, ['-e', ${JSON.stringify(`const fs = require('fs'); const pids = ${JSON.stringify(p.pids)}; ${child}`)}], { detached: true, stdio: 'ignore' }); fs.writeFileSync(pids + '/ready', String(process.pid)); ${STAY}`, {
       env: { TELEPATHY_GUARD_PS: ps },
     });
     const mine = [await pidOf(p, 'ready'), await pidOf(p, 'child')];
-    await sleep(2500); // it has had its look
+    const before = looked();
+    // The first of the two may have begun before the child was there. Linux has no `ps` to be slow.
+    await (MAC ? until('two whole looks', () => looked() >= before + 2) : sleep(2500));
+    await sleep(100); // and the guard has read it
     fs.writeFileSync(slow, '');
     await sleep(100);
+    const slowFrom = looked();
     const t0 = performance.now();
     g.send({ op: 'stop', why: 'code-red-off' });
     await until('the run to be gone', () => !mine.some(running));
     const ms = performance.now() - t0;
+    const slowLooks = looked() - slowFrom;
     const end = await g.ended();
     t.diagnostic(`gone after ${seconds(ms)}, and the guard said so after ${seconds(performance.now() - t0)}`);
     assert.ok(ms < 4000, `gone after ${seconds(ms)}`);
+    assert.equal(slowLooks, 0, 'it was gone before any look came back');
     assert.deepEqual([end.gone, end.left], [true, []]);
   });
 
