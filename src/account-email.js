@@ -81,6 +81,20 @@ export const heldWords = why => (why === 'account-email' ? HELD : HELD_UNKNOWN);
 /** Any real-looking email address in words that stay on this laptop (an error on a card), taken out all the same. */
 export const withoutEmails = text => clean(String(text ?? '')).text.normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
 
+/** What `claude auth status --json` printed, read: an object, or null. Claude Code prints it over several lines, and
+ * something else may be printed before or after it. */
+export function claudeStatus(out) {
+  const lines = String(out ?? '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].startsWith('{')) continue;
+    const rest = lines.slice(i).join('\n');
+    try {
+      return JSON.parse(rest.slice(0, rest.lastIndexOf('}') + 1));
+    } catch {}
+  }
+  return null;
+}
+
 /**
  * The email address(es) of the account a run signs in with, as Claude Code itself reports them (`claude auth status
  * --json`), signed in exactly as the run is: the same command, environment and config folder, the saved login on its
@@ -108,13 +122,7 @@ export function accountEmails({ command, env, cwd = os.tmpdir(), token = null, t
     child.stdout.on('data', d => (out = (out + d).slice(-20_000)));
     child.on('close', () => {
       clearTimeout(timer);
-      const line = out.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
-      let status;
-      try {
-        status = JSON.parse(line);
-      } catch {
-        return resolve(null);
-      }
+      const status = claudeStatus(out);
       if (status?.loggedIn !== true) return resolve(null);
       const found = emailsIn(status);
       resolve(found.length ? found : null);
