@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { accountEmails } from '../src/account-email.js';
-import { runClaude } from '../src/answerer.js';
+import { Answerer, runClaude } from '../src/answerer.js';
+import { claudeCodeLogin, loginWord, taskLogin } from '../src/claude-login.js';
+import { readLocks } from '../src/locks.js';
 import { isRunning, letGo } from '../src/proc.js';
 
 const SRC = path.join(import.meta.dirname, '..', 'src');
@@ -56,7 +58,7 @@ const apart = (code, sh = '"$0" --no-warnings "$1"') => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-wrap-')));
   dirs.push(dir);
   const file = path.join(dir, 'apart.mjs');
-  fs.writeFileSync(file, `import { accountEmails } from ${JSON.stringify(path.join(SRC, 'account-email.js'))}; import { runClaude } from ${JSON.stringify(path.join(SRC, 'answerer.js'))}; import { stopStartedToo } from ${JSON.stringify(path.join(SRC, 'proc.js'))};\n${code}`);
+  fs.writeFileSync(file, `import { accountEmails } from ${JSON.stringify(path.join(SRC, 'account-email.js'))}; import { runClaude } from ${JSON.stringify(path.join(SRC, 'answerer.js'))}; import { claudeCodeLogin } from ${JSON.stringify(path.join(SRC, 'claude-login.js'))}; import { stopStartedToo } from ${JSON.stringify(path.join(SRC, 'proc.js'))};\n${code}`);
   return ['/bin/sh', ['-c', sh, process.execPath, file], { detached: true, encoding: 'utf8', timeout: 60_000 }];
 };
 
@@ -114,6 +116,101 @@ describe('a claude that starts the real one as a child', () => {
   });
 });
 
+describe('a claude that is renewing the person’s own login', () => {
+  /** Takes Claude Code's lock, has a program of its own save the new login after `ms`, then lets go and stays. It
+   * can't when the folder it was started in is gone. */
+  const renews = (ms, more = '') => `const lock = process.env.HOME + '/.claude/.oauth_refresh.lock'; fs.mkdirSync(lock, { recursive: true }); fs.writeFileSync(lock + '.owner', JSON.stringify({ pid: process.pid })); ${more}
+    const here = process.cwd(); setTimeout(() => fs.existsSync(here) && require('node:child_process').spawn('/bin/sh', ['-c', 'sleep 0.5; echo new > "$HOME/saved"'], { stdio: 'ignore' }).on('exit', () => fs.rmSync(lock, { recursive: true })), ${ms}); ${HANGS}`;
+  // A Mac looks at every new program before it runs it for the first time, one after the other. So it's one wrapper for all of
+  // them, or the last would start seconds late.
+  const same = wrapped('process.exit();', () => `'${process.execPath}' "$HOME/real.cjs" "$@" &\nwait $!`);
+  const renewal = (ms, more) => {
+    const w = wrapped(renews(ms, more));
+    fs.rmSync(w.command[0]);
+    fs.symlinkSync(same.command[0], w.command[0]);
+    return w;
+  };
+  const saved = w => fs.existsSync(path.join(w.dir, 'saved'));
+  const began = w => until(() => fs.existsSync(path.join(w.dir, '.claude/.oauth_refresh.lock.owner')));
+  const env = w => ({ ...w.env, PATH: `${w.dir}:${w.env.PATH}` }); // there it's plain `claude`
+
+  it('whatever stops it, the login is saved first, nobody waits for that, and then it’s ended', async () => {
+    const limit = 2 * LIMIT; // all of them start at once
+    const AFTER = limit + 5000;
+    const wrongStart = `console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [] }));`;
+    const [cancel, off, close] = [0, 0, 0].map(() => new AbortController());
+    const runBase = path.join(wrapped('').dir, 'runs');
+    fs.mkdirSync(runBase);
+    const locked = async (w, signal) => {
+      // Beside the answer it asks for the account's address: that one says so and ends.
+      const real = path.join(w.dir, 'real.cjs');
+      fs.writeFileSync(real, `if (process.argv[2] === 'auth') { console.log('{"loggedIn":true}'); process.exit(); }\n${fs.readFileSync(real, 'utf8')}`);
+      const a = new Answerer({ home: w.dir, backend: {}, env: env(w), claude: w.command, runBase });
+      const { out } = await a.locked({ what: {}, locks: readLocks(w.dir).locks, system: 'Settle it.', prompt: 'Hi', signal });
+      return out.killed;
+    };
+    const ctrlC = w => {
+      const [sh, args, opts] = apart(`stopStartedToo(); await runClaude(${JSON.stringify({ command: w.command, args: [], env: w.env, cwd: w.dir, prompt: 'Hi', timeoutMs: 60_000 })});`, 'exec "$0" --no-warnings "$1"');
+      const p = spawn(sh, args, { ...opts, stdio: 'ignore' });
+      void began(w).then(() => p.kill('SIGINT'));
+      return new Promise(r => p.on('exit', (code, sig) => r(sig)));
+    };
+    const once = (w, c) => (void began(w).then(() => c.abort('stopped')), c.signal);
+    const ways = {
+      'an answer at its limit': [w => ask(w, { timeoutMs: limit }).then(o => o.killed), 'out of time'],
+      'an answer with a wrong start': [w => ask(w).then(o => o.killed), 'its start report was wrong', wrongStart],
+      'an answer that was called off': [w => ask(w, { signal: once(w, cancel) }).then(o => o.killed), 'stopped'],
+      'an answer ended with its program (Ctrl-C)': [ctrlC, 'SIGINT'],
+      'an answer from start to end, folder and all': [w => locked(w, once(w, off)), 'stopped'],
+      'the check before a task': [w => taskLogin(['claude'], env(w), { timeoutMs: limit, soon: true }), null],
+      'the account’s address': [w => accountEmails({ command: w.command, env: w.env, timeoutMs: limit }), null],
+      'the login check, in a terminal': [w => claudeCodeLogin(['claude'], env(w), { timeoutMs: limit }), null],
+      'the login check, as the helper stops': [w => loginWord(w.dir, env(w), { signal: once(w, close) }), null],
+    };
+    // The one for a terminal holds everything here while it waits, so it goes last, and the others have ended by then.
+    const [last, ...first] = Object.entries(ways).sort(([a]) => (a.endsWith('terminal') ? -1 : 1));
+    const one = async ([what, [stopped, says, more]]) => {
+      const w = renewal(AFTER, more);
+      assert.deepEqual(await stopped(w), says, what);
+      assert.ok(pidIn(w.pid) && runs(w) && !saved(w), `${what}: it said so at once, and the renewal goes on`);
+      assert.ok(await until(() => saved(w)), `${what}: the login was saved`);
+      assert.ok(await until(() => !runs(w)), `${what}: and then it was ended`);
+    };
+    spawnSync(same.command[0], [], { env: same.env });
+    await Promise.all(first.map(one));
+    assert.ok(await until(() => !fs.readdirSync(runBase).length), 'the folder of the answer went with its Claude');
+    await one(last);
+  });
+
+  it('the lock of one of the person’s own chats isn’t waited for, nor one that was left over', async () => {
+    const other = spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore' });
+    const gone = spawnSync('/usr/bin/true').pid;
+    const one = async pid => {
+      const w = wrapped(HANGS);
+      fs.mkdirSync(path.join(w.dir, '.claude/.oauth_refresh.lock'), { recursive: true });
+      fs.writeFileSync(path.join(w.dir, '.claude/.oauth_refresh.lock.owner'), JSON.stringify({ pid }));
+      const stop = new AbortController();
+      const said = ask(w, { signal: stop.signal });
+      assert.ok(await until(() => runs(w)));
+      stop.abort('stopped');
+      assert.equal((await said).killed, 'stopped');
+      assert.ok(await until(() => !runs(w), 3000), 'it was ended at once');
+    };
+    await Promise.all([other.pid, gone].map(one));
+    other.kill('SIGKILL');
+  });
+
+  it('one that never ends is ended all the same', async () => {
+    const w = renewal(60_000);
+    const p = spawn(w.command[0], [], { env: w.env, detached: true, stdio: 'ignore' });
+    assert.ok((await began(w)) && runs(w));
+    const t0 = performance.now();
+    spawnSync(process.execPath, ['--no-warnings', path.join(SRC, 'renewal.js'), String(p.pid), path.join(w.dir, '.claude/.oauth_refresh.lock'), '1500']);
+    const ms = performance.now() - t0;
+    assert.ok(ms >= 1500 && ms < 20_000 && (await until(() => !runs(w), 2000)), `after ${ms} ms`);
+  });
+});
+
 describe('the program that started it', () => {
   it('stopped from a terminal (Ctrl-C), as `telepathy listen` is: the real one goes with it', async () => {
     const w = wrapped(HANGS);
@@ -126,6 +223,17 @@ describe('the program that started it', () => {
     assert.ok(await until(() => !runs(w)), 'the real one is still running');
     const listen = fs.readFileSync(path.join(SRC, 'cli.js'), 'utf8').split("case 'listen':")[1].split('new Answerer(')[0];
     assert.match(listen, /stopStartedToo\(\)/);
+  });
+
+  it('a login check stopped from a terminal: a claude that never answers goes with it', async () => {
+    const w = wrapped(HANGS);
+    const [sh, args, opts] = apart(`claudeCodeLogin(${JSON.stringify(w.command)}, ${JSON.stringify(w.env)}, { timeoutMs: 60_000 });`, 'exec "$0" --no-warnings "$1"');
+    const p = spawn(sh, args, { ...opts, stdio: 'ignore' });
+    const ended = new Promise(r => p.on('exit', (code, sig) => r(sig)));
+    assert.ok(await until(() => runs(w)));
+    process.kill(-p.pid, 'SIGINT'); // a terminal's Ctrl-C reaches all that runs in front
+    assert.equal(await quick(ended), 'SIGINT');
+    assert.ok(await until(() => !runs(w)), 'it’s still running');
   });
 
   it('out of open files, or no claude there: said, and it goes on', () => {

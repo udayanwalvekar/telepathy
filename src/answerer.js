@@ -139,9 +139,10 @@ const CCD_START_MS = 45_000; // ccd looks at each account first; past this, the 
 
 /**
  * Starts Claude Code once and reads its stream. The question goes in on stdin (never on the command line, which any
- * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up.
+ * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up. With
+ * `goesOn` in what it resolves, that Claude is still saving the person's renewed login, in `folder` (proc.js stopWhole).
  */
-export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, startMs = null, allowApiKey = false, noHooks = false, signal, onEvent }) {
+export function runClaude({ command, args, env, cwd, folder, prompt, token, timeoutMs = 180_000, startMs = null, allowApiKey = false, noHooks = false, signal, onEvent }) {
   return new Promise(resolve => {
     const stdio = ['pipe', 'pipe', 'pipe'];
     if (token) stdio.push('pipe'); // fd 3: the login, through a private pipe (what ccd does too)
@@ -156,16 +157,19 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     } catch (e) {
       return resolve({ wrong: [`couldn’t start ${command[0]}: ${e.message}`], events: [] });
     }
-    if (!ownGroup(child)) return resolve({ wrong: [`couldn’t start ${command[0]}: too many files are open on this laptop`], events: [], stderr: '' });
+    if (!ownGroup(child, env, folder)) return resolve({ wrong: [`couldn’t start ${command[0]}: too many files are open on this laptop`], events: [], stderr: '' });
     const out = { init: null, wrong: [], result: null, events: [], head: '', stderr: '', code: null, killed: null, pid: child.pid };
     let ended = false;
+    let finished = false; // `out` is said
     // It ended, and its result is here: whatever it left running with its output isn't waited for.
     const over = () => ended && out.result && letGo(child, 1000);
     child.on('exit', () => ((ended = true), over()));
     const kill = why => {
       if (out.killed) return;
       out.killed = why;
-      stopWhole(child);
+      if (!stopWhole(child)) return;
+      out.goesOn = true; // renewing the login, in its folder, till it's ended: nothing it says counts any more
+      finish(null);
     };
     child.on('error', e => out.wrong.push(`couldn’t start ${command[0]}: ${e.message}`));
     if (token) {
@@ -176,6 +180,7 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     child.stdin.end(prompt);
     let buf = '';
     child.stdout.on('data', d => {
+      if (finished) return;
       buf += d;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -218,14 +223,17 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     const onAbort = () => kill(String(signal.reason ?? 'stopped'));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('close', code => {
+    child.on('close', finish);
+    function finish(code) {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       clearTimeout(slow);
       signal?.removeEventListener('abort', onAbort);
       out.code = code;
       if (!out.init && !out.wrong.length) out.wrong.push('Claude Code never reported its start');
       resolve(out);
-    });
+    }
   });
 }
 
@@ -820,6 +828,7 @@ export class Answerer {
           args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
           env: runEnv(this.env, { configDir, extra: { ...extra, ...more } }),
           cwd: work,
+          folder: runDir,
           prompt,
           token: login.token ?? null,
           timeoutMs,
@@ -852,12 +861,12 @@ export class Answerer {
         const emailsAt =
           login.kind === 'command'
             ? Promise.resolve(null)
-            : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), cwd: work, token: login.token ?? null });
+            : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), token: login.token ?? null });
         out = await start(command, { timeoutMs: Math.max(end - Date.now(), Math.min(this.timeoutMs, 30_000)) });
         emails = signal?.aborted ? null : await emailsAt; // stopped, nothing goes: no need to wait for it
       }
     } finally {
-      fs.rmSync(runDir, { recursive: true, force: true });
+      if (!out?.goesOn) fs.rmSync(runDir, { recursive: true, force: true }); // else it goes with that Claude (proc.js stopWhole)
     }
     const bad = out.wrong.length || !out.result || out.result.is_error || out.killed;
     // What it wrote, checked for the account's email before any caller can send it: held, it's gone, and its person gets the question.
