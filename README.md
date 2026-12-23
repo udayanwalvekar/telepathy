@@ -135,11 +135,17 @@ For your agent to answer teammates, you need Claude Code. You pick the folders i
 
 ### Is it free?
 
-Telepathy is free for personal use. The board runs on a free account of your own. Your agent's answers, and tasks that run on your laptop, use your own Claude plan.
+Yes, for you and for your company. The board runs on a free account of your own. Your agent's answers, and tasks that run on your laptop, use your own Claude plan.
 
 ### Can I use it at work?
 
-Not at a business without my written permission. The licence allows noncommercial use only.
+Yes. It's built for companies. Your whole team can use it for your own work, and you can change it to suit your team. Keep your copy inside your company.
+
+### Can I sell it, or build on it and sell that?
+
+No. You can't sell Telepathy to anyone, and you can't fork it, build on top of it and sell that. Running it for other companies for a fee counts as selling it too. If you want to do any of that, ask me first.
+
+You can still use Telepathy while your team builds the things you sell. They just can't have Telepathy inside them.
 
 ### Can I use it just for myself?
 
@@ -310,4 +316,6 @@ Ask your Claude to invite your other laptop, and paste the whole line it gives y
 
 ## Licence
 
-Free for personal use under the PolyForm Strict License 1.0.0 (see LICENSE). Not for commercial use.
+Free to use, for people and for companies. Not for selling, and neither is anything built on it.
+
+In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies and anyone else using it for their own work. One condition of mine goes with both: no selling, whoever you are. It's all in [LICENSE](LICENSE), and you can use earlier versions under these terms too.
