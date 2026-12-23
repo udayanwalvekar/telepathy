@@ -20,6 +20,7 @@
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { claudeStatus } from './account-email.js';
 import { ccdAccounts, findCcd, isCcd, lookForCcd, namedCcd } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
@@ -62,17 +63,7 @@ export function claudeCodeLogin(command = ['claude'], env = process.env, { timeo
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (r.error) return null;
-  const line = String(r.stdout ?? '')
-    .trim()
-    .split('\n')
-    .reverse()
-    .find(l => l.trim().startsWith('{'));
-  let status;
-  try {
-    status = JSON.parse(line);
-  } catch {
-    return null;
-  }
+  const status = claudeStatus(r.stdout);
   if (typeof status?.loggedIn !== 'boolean') return null;
   if (!status.loggedIn) return 'signed-out';
   const key = [status.authMethod, status.apiKeySource].some(v => typeof v === 'string' && /api.?key|console/i.test(v));

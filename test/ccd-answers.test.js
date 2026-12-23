@@ -43,7 +43,7 @@ const args = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
 const own = !!process.env.CLAUDE_CONFIG_DIR;
 const account = process.env.STAND_IN_ACCOUNT ?? null;
-if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: st.signedIn, authMethod: 'claude.ai' })); process.exit(0); }
+if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: st.signedIn, authMethod: 'claude.ai' }, null, 2)); process.exit(st.signedIn ? 0 : 1); } // over several lines, as the real one does
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env, account }) + '\\n');
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
 say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], permissionMode: 'dontAsk', apiKeySource: 'none' });
