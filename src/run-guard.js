@@ -8,7 +8,8 @@
 //              can't list processes any more. A run that finishes by itself is cleared the same way.
 //   - how:     TERM, 1.5 s, then KILL. What it knew at its last look is ended at once, however slow the Mac is to look
 //              again; then it looks until two whole looks in a row find nothing. After 15 s it gives up and says so
-//              (gone: false) with what's left.
+//              (gone: false) with what's left. A Claude that is renewing the person's own login finishes that first, a
+//              minute at most (src/renewal.js), and the 15 s count from then.
 //
 // A run is the same user of the Mac as everything else, so nothing marks for certain what it started. Three nets do:
 //   1. the tree: about once a second, every process under Claude, and every process group one of those led, kept by its
@@ -31,14 +32,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRunning, startTime } from './proc.js';
+import { KEEPER, RENEW_MS, renewing } from './renewal.js';
 
 const MARK = 'TELEPATHY_RUN';
 const LOGIN_FD = 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR';
 const LOOK_MS = 1000; // how often the tree is looked at while a run goes on
 const NETS_MS = 15_000; // and the other two nets, which cost several times as much
 const GRACE_MS = 1500; // between TERM and KILL
-const RENEW_MS = 10_000; // the most a Claude renewing the person's own login is waited for
-const UNTIL_MS = 15_000; // when clearing gives up: on a Mac that's very busy one look can take seconds
+const UNTIL_MS = 15_000; // when clearing gives up, counted from the end of a renewal: on a very busy Mac one look can take seconds
 const ROUND_MS = 250; // between two looks while clearing
 const BLIND = 3; // this many failed looks in a row, and it can't look
 const RID = /^[A-Za-z0-9_-]{4,64}$/;
@@ -276,48 +277,32 @@ class Watch {
 }
 
 /**
- * The process that renews the person's own Claude login right now, or null. `lock`: Claude Code's lock for it. Ended half
- * way, even by TERM, it can lose the new login after the old one stopped counting, and that signs all their chats out.
- * When the lock doesn't say whose it is, it's taken to be the run's Claude (`lead`).
- */
-function renewing(lock, lead) {
-  try {
-    if (!lock || !fs.statSync(lock).isDirectory()) return null;
-  } catch {
-    return null;
-  }
-  try {
-    const { pid } = JSON.parse(fs.readFileSync(`${lock}.owner`, 'utf8'));
-    if (Number.isInteger(pid)) return pid;
-  } catch {}
-  return lead;
-}
-
-/**
  * Ends everything of a run: TERM, then KILL from `graceMs` on, until two whole looks in a row find nothing, or `untilMs`
  * is up. `lead()` gives Claude's number while it's certainly still Claude's (not yet collected), for when there's no way
  * to look. Counted on the steady clock alone: while a Mac sleeps nothing of the run goes on either. A Claude that renews
- * the person's login (`lock`) gets its TERM once that's done, or after `renewMs`; everything else goes meanwhile.
+ * the person's login (`lock`) gets its TERM once that's done, or after `renewMs`, and so does what it has write the login in
+ * the keychain. Everything else goes meanwhile, and `untilMs` counts from then. `holder()`: whose a lock is that doesn't say.
  */
-async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () => null, lock, renewMs = RENEW_MS } = {}) {
+async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () => null, lock, renewMs = RENEW_MS, holder = lead } = {}) {
   const t0 = performance.now();
-  let spared = null; // the process waited for, and when it was last seen renewing
+  let spared = null; // the Claude waited for, and when it was last seen renewing
   let sparedAt = t0;
   const spare = () => {
-    const pid = performance.now() - t0 < renewMs ? renewing(lock, lead()) : null;
+    const pid = performance.now() - t0 < renewMs ? renewing(lock, holder()) : null;
     if (pid) [spared, sparedAt] = [pid, performance.now()];
     return pid;
   };
-  const isHard = pid => performance.now() - (pid === spared ? sparedAt : t0) >= graceMs;
+  const part = (r, pid) => !!pid && (r.pid === pid || (r.ppid === pid && r.name === KEEPER)); // of the renewal `pid` is doing
+  const isHard = r => performance.now() - (part(r, spared) ? sparedAt : t0) >= graceMs;
   /** To the whole group, unless one in it is being waited for. */
   const toGroup = signal => {
     const pid = lead();
-    if (!pid || spare() || (signal === 'SIGKILL' && spared && !isHard(spared))) return;
+    if (!pid || spare() || (signal === 'SIGKILL' && spared && performance.now() - sparedAt < graceMs)) return;
     try {
       process.kill(-pid, signal);
     } catch {}
   };
-  const left = () => untilMs - (performance.now() - t0);
+  const left = () => untilMs - (performance.now() - (spared ? sparedAt : t0));
   const asked = new Set(); // had their TERM
   const ended = new Set(); // how many had to be ended at all
   let here = [];
@@ -329,7 +314,7 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
   const known = signal => {
     const waited = spare();
     for (const r of watch.lastKnown()) {
-      if (!watch.mayTake(r.pid) || r.pid === waited || (signal === 'SIGKILL' && r.pid === spared && !isHard(r.pid))) continue;
+      if (!watch.mayTake(r.pid) || part(r, waited) || (signal === 'SIGKILL' && part(r, spared) && !isHard(r))) continue;
       try {
         process.kill(r.pid, signal);
         ended.add(r.key);
@@ -349,8 +334,8 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
     if (blind) toGroup(hard ? 'SIGKILL' : 'SIGTERM');
     const waited = spare();
     for (const r of looked || blind ? here : []) {
-      const late = isHard(r.pid);
-      if (!watch.mayTake(r.pid) || r.pid === waited || (!late && asked.has(r.key))) continue;
+      const late = isHard(r);
+      if (!watch.mayTake(r.pid) || part(r, waited) || (!late && asked.has(r.key))) continue;
       try {
         process.kill(r.pid, late ? 'SIGKILL' : 'SIGTERM');
         ended.add(r.key);
@@ -374,16 +359,17 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
 /**
  * The same clearing for a run whose guard died: the helper calls it. `pids`: what's known to be the run's, each
  * `{ pid, started }` with `started` from proc.js's startTime (taken only if that's still the same process), or a bare
- * number, which is taken as whatever has it now: give one only if it was checked this moment.
- * Resolves { gone, killed, left: [{ pid, name }] }.
+ * number, which is taken as whatever has it now: give one only if it was checked this moment. `claude`: which of them is
+ * Claude, for a renewal that doesn't say whose it is. Resolves { gone, killed, left: [{ pid, name }] }.
  */
-export async function sweep({ rid, pids = [], dir, graceMs, untilMs, lock }) {
+export async function sweep({ rid, pids = [], dir, graceMs, untilMs, lock, claude }) {
   const watch = new Watch({ rid, dir });
   for (const p of pids) {
     const { pid, started } = typeof p === 'number' ? { pid: p } : (p ?? {});
     if (typeof p === 'number' || (started && startTime(pid) === started)) watch.adopt(pid);
   }
-  return clear(watch, { graceMs, untilMs, lock });
+  const its = claude?.started && startTime(claude.pid) === claude.started ? claude.pid : null;
+  return clear(watch, { graceMs, untilMs, lock, holder: () => its });
 }
 
 // ---- The program itself.
@@ -466,7 +452,8 @@ function main() {
     if (ending) return;
     ending = true;
     clearInterval(tick);
-    setTimeout(() => process.exit(1), UNTIL_MS + 12_000); // whatever goes wrong below, the helper isn't kept waiting: it clears by itself
+    // Whatever goes wrong below, the helper isn't kept waiting: it clears by itself.
+    setTimeout(() => process.exit(1), UNTIL_MS + 12_000 + (spec.lock ? RENEW_MS : 0));
     const t0 = performance.now();
     if (why) say({ ev: 'stopping', why });
     child.stdout.resume(); // what Claude said last is on its way, and it can't say much more

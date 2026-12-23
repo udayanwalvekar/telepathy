@@ -82,8 +82,6 @@ export const mayUseUsual = (l, env = process.env) => {
   const command = claudeCommand(l, env);
   return command.length === 1 && command[0] === 'claude';
 };
-/** The lock Claude Code holds while it renews that login: a folder, and beside it a file (`.owner`) naming the process. */
-export const renewalLock = userHome => path.join(userHome, '.claude', '.oauth_refresh.lock');
 /**
  * claudeCodeLogin for a task: asked as the task is started, in an empty config folder with USUAL_LOGIN. Also 'old-claude':
  * it's signed in, but this Claude Code doesn't know that switch. Only 'signed-in' may start a task: null (no Claude Code,

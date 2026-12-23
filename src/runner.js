@@ -25,10 +25,11 @@ import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
 import { RUN_HELD, RUN_HELD_UNKNOWN, accountEmails, heldFor } from './account-email.js';
 import { PassedOver, accountIn, accountStopped, ccdEnv, ranOut } from './ccd.js';
-import { cantSignIn, ccdHere, ccdSoon, mayUseUsual, personEnv, renewalLock, taskLogin, tidyChecks, USUAL_LOGIN } from './claude-login.js';
+import { cantSignIn, ccdHere, ccdSoon, mayUseUsual, personEnv, taskLogin, tidyChecks, USUAL_LOGIN } from './claude-login.js';
 import { LOGIN_DEAD } from './claude-words.js';
 import { readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
+import { RENEW_MS as LOGIN_MS, renewalLock, renewing } from './renewal.js';
 import { hiddenError } from './client.js';
 import { checkRunStart, outcome, prepareRun, removeRunFolder, resultText } from './run-claude.js';
 import { sweep } from './run-guard.js';
@@ -41,7 +42,7 @@ export const AN_HOUR = 10;
 const HOUR = 3600_000;
 const KEEP_MS = 7 * 24 * HOUR; // how long this laptop's records of runs stay
 const ANSWER_MS = 15_000; // how long the board gets to say whether a run may start
-const END_MS = 20_000; // how long a guard gets to say how a run ended: it gives up looking after 15 s
+const END_MS = 20_000; // how long a guard gets to say how a run ended: it gives up looking after 15 s. While it lets Claude renew the person's login first, it goes on by itself
 const SWITCH_MS = 20_000; // how long a task waits for the first word on Code Red before it's a card
 const MID = /^m_[0-9a-f]{24}$/;
 const RID = /^r_[0-9a-f]{24}$/;
@@ -167,6 +168,7 @@ export class Runner {
     allowed = () => null, // why this person or their team lets no task run by itself (a WHY_NOT code), for the status; the board decides
     byItself = () => ({ auto: true }), // whether the person asked to approve this sender's tasks first (permissions)
     renewMs = RENEW_MS,
+    endMs = END_MS,
     tickMs = 1000,
     log = () => {},
   }) {
@@ -179,7 +181,7 @@ export class Runner {
     this.rids = new Map(); // task id -> the id its run will have, so asking the board again asks for the same run
     this.carded = new Set(); // tasks waiting their turn whose card is already up
     this.switch = undefined; // Code Red as last heard; undefined: not heard yet
-    this.tickMs = tickMs;
+    Object.assign(this, { tickMs, endMs });
   }
 
   // ---------- What it's doing ----------
@@ -282,7 +284,7 @@ export class Runner {
   async close() {
     this.quiet = true;
     clearInterval(this.timer);
-    const until = Date.now() + END_MS;
+    const until = Date.now() + this.endMs;
     for (const r of this.runs.values()) this.stop(r, 'helper-stopped');
     while (this.working && Date.now() < until) await sleep(50);
   }
@@ -639,7 +641,7 @@ export class Runner {
   async stopRuns(rid) {
     const mine = [...this.runs.values()].filter(r => !rid || r.rec.rid === rid);
     for (const r of mine) this.stop(r, 'person');
-    const until = Date.now() + END_MS;
+    const until = Date.now() + this.endMs;
     while (mine.some(r => !r.done) && Date.now() < until) await sleep(50);
     return { stopped: mine.filter(r => r.gone).map(r => r.rec.rid), not_sure: mine.filter(r => !r.gone).map(r => r.rec.rid) };
   }
@@ -677,7 +679,7 @@ export class Runner {
       if (!end) {
         // The guard died before it could say anything: what it was watching ends here.
         this.log(`run ${rec.rid}: its guard died`);
-        const left = await sweep({ rid: rec.rid, pids: [rec.claude], dir: made.dir, lock: renewalLock(this.userHome) }).catch(() => ({ gone: false, left: [] }));
+        const left = await sweep({ rid: rec.rid, pids: [rec.claude], claude: rec.claude, dir: made.dir, lock: renewalLock(this.userHome) }).catch(() => ({ gone: false, left: [] }));
         end = { why: run.stopWhy ?? 'other', ...left };
       }
       run.gone = end.gone === true;
@@ -819,11 +821,17 @@ export class Runner {
       if (!LIVE.includes(rec.state)) continue;
       const endFile = path.join(this.dir, `${rec.rid}.end.json`);
       if (rec.state !== 'starting') {
-        const until = Date.now() + END_MS;
+        // Its guard may be letting Claude renew the person's login, and has its usual time from when that's done.
+        const lock = renewalLock(this.userHome);
+        const most = Date.now() + LOGIN_MS + this.endMs;
+        let until = Date.now() + this.endMs;
         const guarded = () => rec.guard?.pid && isRunning(rec.guard.pid) && startTime(rec.guard.pid) === rec.guard.started;
-        while (!readJson(endFile) && guarded() && Date.now() < until) await sleep(200);
+        while (!readJson(endFile) && guarded() && Date.now() < until) {
+          await sleep(200);
+          if (renewing(lock, true)) until = Math.min(Date.now() + this.endMs, most);
+        }
         if (!readJson(endFile)?.gone) {
-          await sweep({ rid: rec.rid, pids: [rec.claude, rec.guard], dir: rec.dir, lock: renewalLock(this.userHome) }).catch(() => {});
+          await sweep({ rid: rec.rid, pids: [rec.claude, rec.guard], claude: rec.claude, dir: rec.dir, lock }).catch(() => {});
         }
         if (rec.dir && path.basename(rec.dir).startsWith('telepathy-run-')) this.tidy(rec.rid, { cleanup: () => removeRunFolder(rec.dir) });
       }

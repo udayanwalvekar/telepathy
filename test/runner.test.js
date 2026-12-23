@@ -407,6 +407,33 @@ describe('a run ends when it must', () => {
     }
   });
 
+  it('a leftover run whose guard still lets Claude renew the person’s login: the guard is given the time for it', async () => {
+    const b = laptop();
+    const userHome = tmp('user');
+    const lock = path.join(userHome, '.claude', '.oauth_refresh.lock');
+    fs.mkdirSync(lock, { recursive: true });
+    const [rid, dir] = ['r_' + hex(12), fs.mkdtempSync(path.join(tmp('left'), 'telepathy-run-'))];
+    const endFile = path.join(b.home, 'runs', `${rid}.end.json`);
+    // The guard ends Claude once the lock is free, and says so. Neither of the two may be ended by anyone else before that.
+    const its = code => {
+      const child = spawn(process.execPath, ['-e', `const fs = require('node:fs'); const lock = ${JSON.stringify(lock)}; ${code}`], { detached: true, stdio: 'ignore' });
+      const ended = new Promise(r => child.on('exit', (status, signal) => r({ status, signal, locked: fs.existsSync(lock) })));
+      return { pid: child.pid, started: startTime(child.pid), ended };
+    };
+    const claude = its('setInterval(() => {}, 1000)');
+    const guard = its(`setInterval(() => { if (fs.existsSync(lock)) return; try { process.kill(${claude.pid}, 'SIGTERM'); } catch {} setTimeout(() => { fs.writeFileSync(${JSON.stringify(endFile)}, '{"gone":true}'); process.exit(7); }, 300); }, 50)`);
+    fs.writeFileSync(`${lock}.owner`, JSON.stringify({ pid: claude.pid }));
+    const at = ({ pid, started }) => ({ pid, started });
+    fs.writeFileSync(path.join(b.home, 'runs', `${rid}.json`), JSON.stringify({ rid, mid: 'm_' + hex(12), state: 'running', told: false, started_at: Date.now(), dir, claude: at(claude), guard: at(guard) }));
+    const next = new Runner({ home: b.home, backend: b.backend, userHome, tickMs: 100, endMs: 1000 }).start();
+    runners.push(next);
+    setTimeout(() => fs.rmdirSync(lock), 4000);
+    assert.deepEqual(await claude.ended, { status: null, signal: 'SIGTERM', locked: false });
+    assert.deepEqual(await guard.ended, { status: 7, signal: null, locked: false });
+    await until(() => !next.working && b.told.ended.length === 1);
+    assert.equal(fs.existsSync(dir), false);
+  });
+
   it('the helper asked to stop ends its runs first, and says how', async () => {
     const b = laptop({ script: leaves });
     const { pid, rid } = await running(b);

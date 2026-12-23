@@ -94,7 +94,7 @@ function guard(p, code, { spec = {}, env = {}, read = true } = {}) {
   g.gone = new Promise(r => proc.on('exit', r));
   g.send = o => proc.stdin.write(JSON.stringify(o) + '\n');
   g.ended = () => until('the guard to say it ended', () => g.end, 20_000);
-  g.claude = () => until('Claude’s stand-in to start', () => g.events.find(e => e.ev === 'started')?.pid);
+  g.claude = async () => note(await until('Claude’s stand-in to start', () => g.events.find(e => e.ev === 'started')?.pid));
   const file = path.join(p.root, 'claude.js');
   fs.writeFileSync(file, `const { spawn } = require('node:child_process'); const fs = require('node:fs'); const pids = ${JSON.stringify(p.pids)};\n${code}`);
   g.send({
@@ -234,7 +234,7 @@ describe('the guard of a run', () => {
   it('a program that won’t end when asked is ended anyway, within 10 s', async t => {
     const p = place();
     const g = guard(p, `process.on('SIGTERM', () => {}); ${server('deaf', "process.on('SIGTERM', () => {}); process.on('SIGHUP', () => {});")} ${STAY}`);
-    const mine = [note(await g.claude()), await pidOf(p, 'deaf')];
+    const mine = [await g.claude(), await pidOf(p, 'deaf')];
     const t0 = performance.now();
     g.send({ op: 'stop', why: 'person' });
     const took = await allGone(mine, t0);
@@ -246,41 +246,98 @@ describe('the guard of a run', () => {
     assert.equal(end.signal, 'SIGKILL');
   });
 
-  it('a Claude that is renewing the person’s login gets its TERM once that’s done; everything else goes at once; and it isn’t waited for forever', async t => {
+  it('a Claude that is renewing the person’s login gets its TERM once that’s done, however long, and so does what writes it in the keychain; everything else goes at once; and it isn’t waited for forever', async t => {
     const went = [];
     await Promise.all(
-      [['the renewal ends', 2500, 'after'], ['it never ends', 0, 'while renewing']].map(async ([what, ms, says]) => {
+      [
+        ['a renewal that takes 29 s, longer than any other limit here', 29_000, {}, 'after'],
+        ['a short one', 2500, {}, 'after'],
+        ['one that never ends', 0, { renew_ms: 4000 }, 'while renewing'],
+      ].map(async ([what, ms, spec, says]) => {
         const p = place();
         const at = name => path.join(p.root, name);
+        // What writes in the keychain is known by its name, so this is a program with that name. It ends at once when
+        // asked to. A Mac doesn't run a copy of its own `sleep`, so there it's a copy of node.
+        const [program, args] = process.platform === 'darwin' ? [process.execPath, ['-e', 'setTimeout(() => {}, 6e5)']] : ['/bin/sleep', ['600']];
+        fs.mkdirSync(at('bin'));
+        fs.copyFileSync(program, at('bin/security'), fs.constants.COPYFILE_FICLONE);
         // Claude holds the lock and notes when TERM reached it.
         const g = guard(
           p,
           `const lock = ${JSON.stringify(at('lock'))};
           fs.mkdirSync(lock); fs.writeFileSync(lock + '.owner', JSON.stringify({ pid: process.pid }));
           process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(at('term'))}, fs.existsSync(lock) ? 'while renewing' : 'after'); process.exit(0); });
+          fs.writeFileSync(pids + '/keeper', String(spawn(${JSON.stringify(at('bin/security'))}, ${JSON.stringify(args)}, { stdio: 'ignore' }).pid));
           ${server('server')}${STAY}`,
-          { spec: { lock: at('lock'), renew_ms: 4000 } },
+          { spec: { lock: at('lock'), ...spec } },
         );
         await g.claude();
-        const other = await pidOf(p, 'server');
+        const [keeper, other] = [await pidOf(p, 'keeper'), await pidOf(p, 'server')];
+        await sleep(1200); // the guard has seen them all, so nothing is spared for being new
         const t0 = performance.now();
         g.send({ op: 'stop', why: 'person' });
-        if (ms) setTimeout(() => fs.rmSync(at('lock'), { recursive: true }), ms);
         await until('the server to go', () => !running(other));
-        assert.ok(!fs.existsSync(at('term')), 'the rest doesn’t wait for the renewal');
+        const early = seconds(performance.now() - t0);
+        if (ms) {
+          while (performance.now() - t0 < ms) {
+            assert.ok(running(keeper) && !fs.existsSync(at('term')), `${what}: both are left alone, ${seconds(performance.now() - t0)} in`);
+            await sleep(100);
+          }
+          fs.rmSync(at('lock'), { recursive: true });
+        }
         const end = await g.ended();
-        assert.deepEqual([fs.readFileSync(at('term'), 'utf8'), end.gone, end.why, end.signal], [says, true, 'person', null]);
-        went.push(`${what}: ${seconds(performance.now() - t0)}`);
-        assert.ok(performance.now() - t0 < 12_000);
+        assert.deepEqual([fs.readFileSync(at('term'), 'utf8'), end.gone, end.why, end.signal, running(keeper)], [says, true, 'person', null, false], what);
+        went.push(`${what}: the rest gone after ${early}, all of it after ${seconds(performance.now() - t0)}`);
+        assert.ok(performance.now() - t0 < ms + 12_000);
       }),
     );
-    t.diagnostic(went.join(', '));
+    t.diagnostic(went.join('; '));
+  });
+
+  it('a lock left over, or one that a chat of the person’s own has, isn’t waited for; and sweep() waits for a renewal as the guard does', async () => {
+    const chat = note(spawn('/bin/sleep', ['600'], { stdio: 'ignore' }).pid);
+    const ended = spawnSync('/usr/bin/true').pid;
+    const claude = lock => `const lock = ${JSON.stringify(lock)}; process.on('SIGTERM', () => { fs.writeFileSync(lock + '.term', fs.existsSync(lock) ? 'locked' : 'free'); process.exit(0); }); fs.writeFileSync(pids + '/ready', String(process.pid)); ${STAY}`;
+    // With no way to list processes, all it can do is end Claude's whole group, which a renewal in it would hold up.
+    const blind = { TELEPATHY_GUARD_PS: '/usr/bin/false' };
+    const others = [['its process is gone', ended], ['the same, and it can’t look', ended, blind], ['a chat of theirs', chat], ['it says nobody, and it’s old', null]].map(async ([what, owner, env]) => {
+      const p = place();
+      const lock = path.join(p.root, 'lock');
+      const g = guard(p, claude(lock), { spec: { lock, look_ms: env ? 1500 : 400 }, env });
+      await g.claude();
+      await pidOf(p, 'ready');
+      await sleep(1200); // the guard has had its look
+      fs.mkdirSync(lock);
+      if (owner) fs.writeFileSync(`${lock}.owner`, JSON.stringify({ pid: owner }));
+      else fs.utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+      const t0 = performance.now();
+      g.send({ op: 'stop', why: 'person' });
+      assert.equal((await g.ended()).gone, !env, what); // blind, it can't say so
+      assert.ok(performance.now() - t0 < 10_000, `${what}: gone after ${seconds(performance.now() - t0)}`);
+      assert.equal(fs.readFileSync(`${lock}.term`, 'utf8'), 'locked', what);
+    });
+    const swept = async () => {
+      const p = place();
+      const lock = path.join(p.root, 'lock');
+      const g = guard(p, claude(lock));
+      const pid = await g.claude();
+      await pidOf(p, 'ready');
+      g.proc.kill('SIGKILL');
+      await g.gone;
+      fs.mkdirSync(lock); // it doesn't say whose it is
+      setTimeout(() => fs.rmdirSync(lock), 3000);
+      const its = { pid, started: started.get(pid) };
+      const out = await sweep({ rid: p.rid, pids: [its], claude: its, dir: p.dir, lock });
+      assert.deepEqual([out.gone, fs.readFileSync(`${lock}.term`, 'utf8')], [true, 'free']);
+    };
+    await Promise.all([...others, swept()]);
+    assert.ok(running(chat));
   });
 
   it('a renewed lease keeps a run going; without renewals it ends', async t => {
     const p = place();
     const g = guard(p, `${server('server')} ${STAY}`, { spec: { lease_ms: 4000 } });
-    const mine = [note(await g.claude()), await pidOf(p, 'server')];
+    const mine = [await g.claude(), await pidOf(p, 'server')];
     const from = performance.now();
     let renewed = 0;
     while (performance.now() - from < 6000) {
@@ -313,7 +370,7 @@ describe('the guard of a run', () => {
   it('a helper that’s gone: the run ends, and the end file says why', async t => {
     const p = place();
     const g = guard(p, `${server('server')} setInterval(() => console.log('{"type":"tick"}'), 20);`);
-    const mine = [note(await g.claude()), await pidOf(p, 'server')];
+    const mine = [await g.claude(), await pidOf(p, 'server')];
     const t0 = performance.now();
     g.proc.stdin.destroy();
     g.proc.stdout.destroy();
@@ -329,7 +386,7 @@ describe('the guard of a run', () => {
   it('the guard killed: sweep() clears what it was watching, and the Mac may sleep again', async t => {
     const p = place();
     const g = guard(p, `${server('server')} spawn('/bin/sleep', ['600'], { stdio: 'ignore' }); ${STAY}`);
-    const mine = [note(await g.claude()), await pidOf(p, 'server')];
+    const mine = [await g.claude(), await pidOf(p, 'server')];
     const claude = { pid: mine[0], started: started.get(mine[0]) };
     const under = pid => spawnSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).stdout.split('\n').map(l => l.trim().split(/\s+/)).filter(f => +f[1] === pid);
     if (MAC) {
