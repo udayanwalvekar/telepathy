@@ -186,7 +186,7 @@ describe('the answerer’s Claude login', () => {
     // `telepathy locks login forget` goes back to Claude Code's own login, which answers.
     const out = spawnSync(process.execPath, ['--no-warnings', CLI, 'locks', 'login', 'forget'], { env: { ...l.env, TELEPATHY_HOME: l.home, TELEPATHY_CLAUDE: claude.path }, encoding: 'utf8' });
     assert.equal(out.status, 0, out.stderr);
-    assert.match(out.stdout, /^Forgotten\. Your agent answers with this laptop’s Claude Code login from now on\.\nIt signs in with this laptop’s Claude Code login\./);
+    assert.match(out.stdout, /^Forgotten\. Your agent answers, and runs tasks, with this laptop’s Claude Code login from now on\.\nIt signs in with this laptop’s Claude Code login\./);
     assert.equal(fs.existsSync(path.join(l.home, 'answerer-login')), false);
     assert.equal((await answer(l, claude)).record.status, 'sent');
   });
@@ -620,8 +620,18 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     fs.writeFileSync(global, JSON.stringify({ ...JSON.parse(fs.readFileSync(global, 'utf8')), env: { PERSON_GLOBAL_ENV: 'PERSON-GLOBAL-ENV-SENTINEL' }, oauthAccount: { accountUuid: '00000000-0000-4000-8000-000000000001', emailAddress: 'meera.madeup@example.org', organizationUuid: '00000000-0000-4000-8000-000000000002' } }));
     madeUpLogin(p.home);
     const l = laptop();
-    turnedOn(l.home, { path: p.env.PATH });
-    const model = await startStandin(body => (toolResults(body).length ? { text: 'Looked.\n\nRESULT: done' } : { tool: 'Bash', input: { command: 'env; echo "folder: $(ls -A "$CLAUDE_CONFIG_DIR" | tr "\\n" " ")"', description: 'x' } }));
+    // If a refusal below ever failed, its command still couldn't reach the keychain of whoever runs this.
+    const safe = path.join(p.home, 'safe');
+    fs.mkdirSync(safe);
+    fs.writeFileSync(path.join(safe, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    turnedOn(l.home, { path: `${safe}:${p.env.PATH}` });
+    const bash = command => ({ tool: 'Bash', input: { command, description: 'x' } });
+    const steps = [
+      bash('env; echo "folder: $(ls -A "$CLAUDE_CONFIG_DIR" | tr "\\n" " ")"'),
+      bash('claude auth logout'),
+      bash('C=$(command -v claude); "$C" auth status --json'), // a way past the refusal: there's no login for it to find
+    ];
+    const model = await startStandin(body => steps[toolResults(body).length] ?? { text: 'Looked.\n\nRESULT: done' });
     const had = filesIn(p.home);
     const sent = [];
     const starts = [];
@@ -656,7 +666,12 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     for (const w of ['CLAUDE-MD', 'SKILL', 'AGENT']) assert.ok(raw.includes(`PERSON-${w}-SENTINEL`), w);
     assert.doesNotMatch(raw, /PERSON-(ENV|GLOBAL-ENV|KEY|MCP)-SENTINEL|person_tool|telepathy:telepathy/);
     assert.doesNotMatch(raw, /meera\.madeup@example\.org/, 'nor was it told the account’s address');
-    const env = toolResults(model.requests.at(-1).body).map(x => JSON.stringify(x.content)).join('');
+    const [first, logout, status] = toolResults(model.requests.at(-1).body).map(x => JSON.stringify(x.content));
+    // Its commands don't have that login: they can't sign the person out, or use it.
+    assert.match(logout, /denied|not allowed|permission/i);
+    assert.match(status, /loggedIn[^,]*false/);
+    assert.doesNotMatch(first, /CLAUDE_SECURESTORAGE_CONFIG_DIR/);
+    const env = first;
     assert.match(env, /CLAUDE_CONFIG_DIR=[^\\]*telepathy-run-/);
     assert.doesNotMatch(env, /sk-ant-/, 'the login isn’t in its environment');
     assert.doesNotMatch(env.match(/folder: [^\\"]*/)[0], /credentials/, 'nor copied into its folder');

@@ -37,6 +37,7 @@ const LOGIN_FD = 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR';
 const LOOK_MS = 1000; // how often the tree is looked at while a run goes on
 const NETS_MS = 15_000; // and the other two nets, which cost several times as much
 const GRACE_MS = 1500; // between TERM and KILL
+const RENEW_MS = 10_000; // the most a Claude renewing the person's own login is waited for
 const UNTIL_MS = 15_000; // when clearing gives up: on a Mac that's very busy one look can take seconds
 const ROUND_MS = 250; // between two looks while clearing
 const BLIND = 3; // this many failed looks in a row, and it can't look
@@ -275,12 +276,47 @@ class Watch {
 }
 
 /**
+ * The process that renews the person's own Claude login right now, or null. `lock`: Claude Code's lock for it. Ended half
+ * way, even by TERM, it can lose the new login after the old one stopped counting, and that signs all their chats out.
+ * When the lock doesn't say whose it is, it's taken to be the run's Claude (`lead`).
+ */
+function renewing(lock, lead) {
+  try {
+    if (!lock || !fs.statSync(lock).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  try {
+    const { pid } = JSON.parse(fs.readFileSync(`${lock}.owner`, 'utf8'));
+    if (Number.isInteger(pid)) return pid;
+  } catch {}
+  return lead;
+}
+
+/**
  * Ends everything of a run: TERM, then KILL from `graceMs` on, until two whole looks in a row find nothing, or `untilMs`
  * is up. `lead()` gives Claude's number while it's certainly still Claude's (not yet collected), for when there's no way
- * to look. Counted on the steady clock alone: while a Mac sleeps nothing of the run goes on either.
+ * to look. Counted on the steady clock alone: while a Mac sleeps nothing of the run goes on either. A Claude that renews
+ * the person's login (`lock`) gets its TERM once that's done, or after `renewMs`; everything else goes meanwhile.
  */
-async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () => null } = {}) {
+async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () => null, lock, renewMs = RENEW_MS } = {}) {
   const t0 = performance.now();
+  let spared = null; // the process waited for, and when it was last seen renewing
+  let sparedAt = t0;
+  const spare = () => {
+    const pid = performance.now() - t0 < renewMs ? renewing(lock, lead()) : null;
+    if (pid) [spared, sparedAt] = [pid, performance.now()];
+    return pid;
+  };
+  const isHard = pid => performance.now() - (pid === spared ? sparedAt : t0) >= graceMs;
+  /** To the whole group, unless one in it is being waited for. */
+  const toGroup = signal => {
+    const pid = lead();
+    if (!pid || spare() || (signal === 'SIGKILL' && spared && !isHard(spared))) return;
+    try {
+      process.kill(-pid, signal);
+    } catch {}
+  };
   const left = () => untilMs - (performance.now() - t0);
   const asked = new Set(); // had their TERM
   const ended = new Set(); // how many had to be ended at all
@@ -291,18 +327,16 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
   let done = null; // the search that just finished
   // What was the run's at the last look, a second ago at most while it ran, doesn't wait for the next one.
   const known = signal => {
+    const waited = spare();
     for (const r of watch.lastKnown()) {
-      if (!watch.mayTake(r.pid)) continue;
+      if (!watch.mayTake(r.pid) || r.pid === waited || (signal === 'SIGKILL' && r.pid === spared && !isHard(r.pid))) continue;
       try {
         process.kill(r.pid, signal);
         ended.add(r.key);
       } catch {}
       asked.add(r.key);
     }
-    if (!lead()) return;
-    try {
-      process.kill(-lead(), signal);
-    } catch {}
+    toGroup(signal);
   };
   known('SIGTERM');
   const kill = setTimeout(known, graceMs, 'SIGKILL');
@@ -312,15 +346,13 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
     const blind = !looked && watch.fails >= BLIND;
     if (looked) here = watch.alive;
     else if (blind) here = watch.lastKnown();
-    if (blind && lead()) {
-      try {
-        process.kill(-lead(), hard ? 'SIGKILL' : 'SIGTERM');
-      } catch {}
-    }
+    if (blind) toGroup(hard ? 'SIGKILL' : 'SIGTERM');
+    const waited = spare();
     for (const r of looked || blind ? here : []) {
-      if (!watch.mayTake(r.pid) || (!hard && asked.has(r.key))) continue;
+      const late = isHard(r.pid);
+      if (!watch.mayTake(r.pid) || r.pid === waited || (!late && asked.has(r.key))) continue;
       try {
-        process.kill(r.pid, hard ? 'SIGKILL' : 'SIGTERM');
+        process.kill(r.pid, late ? 'SIGKILL' : 'SIGTERM');
         ended.add(r.key);
       } catch {} // it ended by itself, or became another user's: the next look tells
       asked.add(r.key);
@@ -345,13 +377,13 @@ async function clear(watch, { graceMs = GRACE_MS, untilMs = UNTIL_MS, lead = () 
  * number, which is taken as whatever has it now: give one only if it was checked this moment.
  * Resolves { gone, killed, left: [{ pid, name }] }.
  */
-export async function sweep({ rid, pids = [], dir, graceMs, untilMs }) {
+export async function sweep({ rid, pids = [], dir, graceMs, untilMs, lock }) {
   const watch = new Watch({ rid, dir });
   for (const p of pids) {
     const { pid, started } = typeof p === 'number' ? { pid: p } : (p ?? {});
     if (typeof p === 'number' || (started && startTime(pid) === started)) watch.adopt(pid);
   }
-  return clear(watch, { graceMs, untilMs });
+  return clear(watch, { graceMs, untilMs, lock });
 }
 
 // ---- The program itself.
@@ -440,7 +472,7 @@ function main() {
     child.stdout.resume(); // what Claude said last is on its way, and it can't say much more
     let out;
     try {
-      out = await clear(watch, { graceMs: isMs(spec.grace_ms) ? spec.grace_ms : GRACE_MS, lead: () => (exited ? null : child.pid) });
+      out = await clear(watch, { graceMs: isMs(spec.grace_ms) ? spec.grace_ms : GRACE_MS, lead: () => (exited ? null : child.pid), lock: typeof spec.lock === 'string' ? spec.lock : undefined, ...(isMs(spec.renew_ms) ? { renewMs: spec.renew_ms } : {}) });
     } catch {
       try {
         if (!exited) process.kill(-child.pid, 'SIGKILL');

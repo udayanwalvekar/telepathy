@@ -76,25 +76,67 @@ function statusWord(status) {
  * here finds no login on a Mac: Claude Code then looks for one kept under that name.)
  */
 export const USUAL_LOGIN = Object.freeze({ CLAUDE_SECURESTORAGE_CONFIG_DIR: '' });
-/** Whether a task here may sign in that way: not when the person chose another command for Claude. */
-export const mayUseUsual = (l, env = process.env) => usesSavedLogin(claudeCommand(l, env));
+/** Whether a task here may sign in that way: only as plain `claude`. One the person named, by its path too, may pick an
+ * account of its own, and a task isn't started with it. */
+export const mayUseUsual = (l, env = process.env) => {
+  const command = claudeCommand(l, env);
+  return command.length === 1 && command[0] === 'claude';
+};
+/** The lock Claude Code holds while it renews that login: a folder, and beside it a file (`.owner`) naming the process. */
+export const renewalLock = userHome => path.join(userHome, '.claude', '.oauth_refresh.lock');
 /**
- * claudeCodeLogin for a task: asked as the task is started, in an empty config folder with USUAL_LOGIN, so a Claude Code
- * that doesn't know that switch says 'signed-out' and nothing starts. `soon`: as a promise, with nothing on hold.
+ * claudeCodeLogin for a task: asked as the task is started, in an empty config folder with USUAL_LOGIN. Also 'old-claude':
+ * it's signed in, but this Claude Code doesn't know that switch. Only 'signed-in' may start a task: null (no Claude Code,
+ * one that crashes, a keychain that never answers) may not. `soon`: as a promise, with nothing on hold.
  */
 export function taskLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000, soon = false } = {}) {
   const own = { ...env, HOME: env.HOME ?? os.homedir() };
   // As in src/ccd.js: a test never signs in as whoever runs it.
   if (process.env.NODE_TEST_CONTEXT && own.HOME === os.userInfo().homedir) return soon ? Promise.resolve('signed-out') : 'signed-out';
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-status-'));
-  const done = word => (fs.rmSync(dir, { recursive: true, force: true }), word);
-  const asTask = { ...asking(own, timeoutMs).env, ...USUAL_LOGIN, CLAUDE_CONFIG_DIR: dir };
-  if (soon) return authStatus({ command, env: asTask, cwd: dir, timeoutMs }).then(s => done(statusWord(s)), () => done(null));
-  const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(own, timeoutMs), env: asTask, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-  return done(r.error ? null : statusWord(claudeStatus(r.stdout)));
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-status-'));
+  } catch {
+    return soon ? Promise.resolve(null) : null; // a temp folder that can't be used: no run could have one either
+  }
+  const usual = asking(own, timeoutMs).env;
+  const asTask = { ...usual, ...USUAL_LOGIN, CLAUDE_CONFIG_DIR: dir };
+  // A key beside the login too: a run that starts with one is ended (run-claude.js checkRunStart).
+  const word = s => (s?.loggedIn === true && s.apiKeySource && s.apiKeySource !== 'none' ? 'api-key' : statusWord(s));
+  const clean = () => fs.rmSync(dir, { recursive: true, force: true });
+  if (soon)
+    return (async () => {
+      try {
+        const said = word(await authStatus({ command, env: asTask, cwd: dir, timeoutMs }));
+        return said === 'signed-out' && word(await authStatus({ command, env: usual, cwd: dir, timeoutMs })) === 'signed-in' ? 'old-claude' : said;
+      } catch {
+        return null;
+      } finally {
+        clean();
+      }
+    })();
+  const ask = env => {
+    const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], { ...asking(own, timeoutMs), env, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    return r.error ? null : word(claudeStatus(r.stdout));
+  };
+  try {
+    const said = ask(asTask);
+    return said === 'signed-out' && ask(usual) === 'signed-in' ? 'old-claude' : said;
+  } finally {
+    clean();
+  }
 }
-/** Whether what taskLogin said means no task can start. When Claude Code can't say, starting one tells. */
-export const cantSignIn = word => word === 'signed-out' || word === 'api-key';
+/** Folders a sign-in check left behind when it was cut short: an hour old, they go. */
+export function tidyChecks() {
+  try {
+    for (const n of fs.readdirSync(os.tmpdir())) {
+      const d = path.join(os.tmpdir(), n);
+      if (/^telepathy-status-\w{6}$/.test(n) && fs.statSync(d).mtimeMs < Date.now() - 3600_000) fs.rmSync(d, { recursive: true, force: true });
+    }
+  } catch {}
+}
+/** Why no task can start with what taskLogin said, as the runner's codes say it; null when one can. */
+export const cantSignIn = word => (word === 'signed-in' ? null : ({ 'signed-out': 'no-login', 'api-key': 'no-login', 'old-claude': 'old-claude' }[word] ?? 'claude-silent'));
 
 /**
  * How this laptop's agent signs in to answer, in the one word its team's owner may see (client.sayLogin): 'saved', 'ccd',

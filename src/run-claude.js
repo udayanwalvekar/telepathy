@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clean, cleanName, ownLine } from '../plugin/hooks/core.js';
 import { looksSecret } from '../convex/secrets.js';
+import { USUAL_LOGIN } from './claude-login.js';
 import { scrub } from './scrub.js';
 
 /** Claude Code's tools a run has. The MCP servers the person named for runs come on top. */
@@ -56,6 +57,7 @@ export const DENIED = Object.freeze([
   { name: 'your other chats', tools: ['SendMessage', 'ListAgents'] },
   { name: 'timers and jobs in the cloud', tools: ['CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'RemoteTrigger', 'Agent(isolation:remote)'] },
   { name: 'programs that start things for later', commands: ['launchctl', 'crontab', 'at'] },
+  { name: 'signing Claude Code in or out', commands: ['claude auth', 'claude login', 'claude logout', 'claude setup-token', 'npx *claude-code* auth'] },
   {
     name: 'Telepathy’s own commands (who may give you tasks, what runs here, notes signed as you)',
     commands: ['telepathy', 'npx telepathy', 'npx -* telepathy', 'npx *udayanwalvekar/telepathy*'],
@@ -285,10 +287,15 @@ export function prepareRun({ rid, home, userHome = os.homedir(), task, from_name
     const systemPromptFile = path.join(dir, 'system.txt');
     writePrivate(systemPromptFile, systemPrompt({ owner, userHome, work }));
     const settings = runSettings({ home, userHome, servers: Object.keys(servers) });
+    // The laptop's own login is for this Claude Code alone: a command it runs doesn't get the switch, so a `claude` in it
+    // finds no login, and signs nobody out.
+    const switches = Object.keys(USUAL_LOGIN).filter(k => k in extraEnv);
+    const forCommands = path.join(dir, 'commands.sh');
+    if (switches.length) writePrivate(forCommands, `unset ${switches.join(' ')}\n`);
     const spec = {
       command: [command].flat(),
       args: runArgs({ model, settings, mcpConfig, systemPromptFile }),
-      env: runEnv(env, { userHome, path: savedPath, dir, extra: extraEnv }),
+      env: runEnv(env, { userHome, path: savedPath, dir, extra: { ...extraEnv, ...(switches.length ? { CLAUDE_ENV_FILE: forCommands } : {}) } }),
       cwd: work,
       token,
       prompt,

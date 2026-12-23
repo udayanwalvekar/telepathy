@@ -73,12 +73,18 @@ function lasted(ms) {
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const list = names => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
-const SIGN_IN = 'In a terminal, sign Claude Code in (claude auth login), or save a login just for this (telepathy locks login).';
+/** Why no task can sign in here, and what to do. */
+const LOGIN = {
+  'no-login': 'This laptop has no Claude login a task can use. In a terminal, sign Claude Code in (claude auth login), or save a login just for this (telepathy locks login).',
+  'own-command': 'You chose your own command for Claude (telepathy locks claude), and tasks don’t use it. Save a login for them (telepathy locks login), or go back to plain Claude (telepathy locks claude default).',
+  'old-claude': 'Claude Code here is too old for a task to use its login. In a terminal, run: claude update',
+  'claude-silent': 'Claude Code here didn’t say how it signs in. See what this says in a terminal: claude auth status',
+};
 /** Why this laptop takes no task now, as the status says it. (WHY_NOT in src/runner.js is the same said on a task's card.) */
 const NOTHING = {
   'not-on': () => 'This laptop isn’t turned on, so nothing runs here by itself. Tasks wait as cards. Turn it on: telepathy runs on',
   paused: () => 'You paused it, so no new task starts here. To go on: telepathy runs resume',
-  'no-login': () => `This laptop has no Claude login a task can use, so nothing starts. ${SIGN_IN}`,
+  ...Object.fromEntries(Object.entries(LOGIN).map(([code, words]) => [code, () => `Nothing starts by itself. ${words}`])),
   'no-switch': () => 'Your team’s board hasn’t said whether Code Red is on, so nothing starts. It may be out of reach, and Telepathy keeps trying.',
   'code-red-off': () => 'Code Red is off, so nothing starts by itself. Tasks wait as cards.',
   busy: () => 'Two tasks are running, the most at once. The next one starts when one of them ends.',
@@ -117,7 +123,7 @@ export function runWords(r) {
     case 'unknown':
       return `not sure how it ended${why ? `: ${why}` : ''}`;
     case 'not-started':
-      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working', 'no-login': ': this laptop had no Claude login it could use', 'used-up': ': your Claude account had no usage left', 'no-room': ': ccd couldn’t give it a Claude account with room' }[r.why] ?? ''}`;
+      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working', 'no-login': ': this laptop had no Claude login it could use', 'claude-silent': ': Claude Code didn’t get going', 'used-up': ': your Claude account had no usage left', 'no-room': ': ccd couldn’t give it a Claude account with room' }[r.why] ?? ''}`;
     case 'stopping':
       return 'stopping';
     default:
@@ -138,13 +144,14 @@ async function helperRuns(home, what, { rid, ms = 3000 } = {}) {
 /** Whether a helper's process is there at all, answering or not. */
 const helperAlive = home => holderAlive(readJson(path.join(home, 'daemon.lock')));
 
-/** Whether a task here would have a Claude login: the one saved for it, else the person's ccd accounts (src/ccd.js), else
- * this laptop's Claude Code login. */
-function hasLogin(home, { userHome = os.homedir(), path: PATH } = {}) {
-  if (savedLogin(home)) return true;
+/** Why a task here would have no Claude login, a LOGIN code, or null when it would: the one saved for it, else the person's
+ * ccd accounts (src/ccd.js), else this laptop's Claude Code login. */
+function loginProblem(home, { userHome = os.homedir(), path: PATH } = {}) {
+  if (savedLogin(home)) return null;
   const { locks } = readLocks(home);
   const env = { ...process.env, HOME: userHome, PATH: PATH ?? process.env.PATH };
-  return !!ccdHere(locks, env) || (mayUseUsual(locks, env) && !cantSignIn(taskLogin(['claude'], env)));
+  if (ccdHere(locks, env)) return null;
+  return mayUseUsual(locks, env) ? cantSignIn(taskLogin(['claude'], env)) : 'own-command';
 }
 
 /** What this laptop's own files say when the helper doesn't. */
@@ -152,7 +159,7 @@ function fromDisk(home, now, userHome) {
   const c = readConfig(home);
   const hour = hourOf(runRecords(home), now);
   const heard = lastHeard({ dir: home, identity: readJson(path.join(home, 'identity.json')) });
-  const code = !c.on ? 'not-on' : c.paused ? 'paused' : !hasLogin(home, { userHome, path: c.path }) ? 'no-login' : helperAlive(home) ? 'helper-silent' : 'no-helper';
+  const code = !c.on ? 'not-on' : c.paused ? 'paused' : (loginProblem(home, { userHome, path: c.path }) ?? (helperAlive(home) ? 'helper-silent' : 'no-helper'));
   return { on: c.on, paused: c.paused, code_red: 'unknown', heard, running: [], waiting: 0, starts_left: hour.left, next_at: hour.next_at, why_not: { code } };
 }
 
@@ -184,7 +191,7 @@ export async function runsState(home, { userHome = os.homedir(), now = Date.now(
   const running = [...s.running, ...others].map(shape);
   const live = new Set(running.map(r => r.rid));
   const last = records
-    .filter(r => !live.has(r.rid) && !LIVE.includes(r.state) && !(r.state === 'not-started' && !['cannot-start', 'login-ended', 'no-login', 'used-up', 'no-room'].includes(r.why)))
+    .filter(r => !live.has(r.rid) && !LIVE.includes(r.state) && !(r.state === 'not-started' && !['cannot-start', 'login-ended', 'no-login', 'claude-silent', 'used-up', 'no-room'].includes(r.why)))
     .slice(0, 20)
     .map(r => ({ ...shape(r), why: r.why ?? null, ended_at: r.ended_at ?? null, words: runWords(r) }));
   const job = s.on ? jobState({ home, userHome }) : null;
@@ -270,8 +277,8 @@ export async function turnOn(home, { tools = [], path: PATH = process.env.PATH, 
   const did = readJson(path.join(home, 'identity.json'))?.did;
   if (!did)
     return { ok: false, code: 'not-joined', words: 'This laptop hasn’t joined a team yet. Paste your invite line into your Claude first, then turn it on. Nothing changed.' };
-  if (!hasLogin(home, { userHome, path: PATH }))
-    return { ok: false, code: 'no-login', words: `This laptop has no Claude login a task can use. ${SIGN_IN}\nThen: telepathy runs on\nNothing changed.` };
+  const problem = loginProblem(home, { userHome, path: PATH });
+  if (problem) return { ok: false, code: 'no-login', words: `${LOGIN[problem]}\nThen: telepathy runs on\nNothing changed.` };
   const have = Object.keys(ownServers(userHome));
   const named = [...new Set(tools)].sort();
   const unknown = named.filter(t => !have.includes(t));

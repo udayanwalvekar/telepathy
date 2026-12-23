@@ -24,9 +24,14 @@ const until = async (check, ms = 5000) => {
 };
 
 /** One person's laptop: on a team, with a saved Claude login, and a stand-in for macOS's loader. */
-function laptop(t, { joined = true, login = true } = {}) {
+function laptop(t, { joined = true, login = true, claude = 'echo \'{"loggedIn": false}\'' } = {}) {
   const p = person('riya');
   const home = p.tp;
+  // Their Claude Code, as it says how it signs in: a line of sh.
+  const bin = path.join(p.root, 'their-claude');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\n${claude}\n`, { mode: 0o755 });
+  p.env.PATH = `${bin}${path.delimiter}${p.env.PATH ?? process.env.PATH}`;
   fs.mkdirSync(path.join(home, 'runs'), { recursive: true });
   if (joined) fs.writeFileSync(path.join(home, 'identity.json'), JSON.stringify({ did: 'd_1', pid: 'p_riya' }));
   if (login) fs.writeFileSync(path.join(home, 'answerer-login'), 'made-up-login', { mode: 0o600 });
@@ -101,6 +106,29 @@ test('turning on is refused, with the next step, until the laptop has joined and
   assert.deepEqual([b.code, b.json.code], [1, 'no-login']);
   assert.match(b.json.message, /In a terminal, sign Claude Code in \(claude auth login\), or save a login just for this \(telepathy locks login\)\.\nThen: telepathy runs on\nNothing changed\./);
   assert.deepEqual([readConfig(l.home).on, l.hasJob(), fs.existsSync(path.join(l.userHome, 'Library'))], [false, false, false]);
+});
+
+test('Claude Code signed in on the laptop is all it takes; what’s in the way otherwise is said, and nothing changes', async t => {
+  const { version, ...none } = DEFAULT_LOCKS;
+  const yes = `echo '{"loggedIn": true, "authMethod": "claude.ai"}'`;
+  const l = laptop(t, { login: false, claude: yes });
+  await helper(t, l);
+  const on = await turnOn(l.home, { userHome: l.userHome, platform: 'linux', path: l.env.PATH });
+  assert.deepEqual([on.ok, readConfig(l.home, { platform: 'linux' }).on], [true, true], on.words);
+
+  for (const [claude, locks, words] of [
+    [`[ -n "\${CLAUDE_CONFIG_DIR+x}" ] && echo '{"loggedIn": false}' || ${yes}`, {}, /too old .* claude update/],
+    [`echo '{"loggedIn": true, "authMethod": "claude.ai", "apiKeySource": "/login managed key"}'`, {}, /no Claude login a task can use/],
+    ['exit 1', {}, /didn’t say how it signs in/],
+    [yes, { claude: ['my-claude'] }, /You chose your own command for Claude .*telepathy locks claude default/],
+  ]) {
+    const x = laptop(t, { login: false, claude });
+    writeLocks(x.home, { version, ...none, ...locks });
+    const no = await turnOn(x.home, { userHome: x.userHome, platform: 'linux', path: x.env.PATH });
+    assert.deepEqual([no.ok, no.code, readConfig(x.home, { platform: 'linux' }).on], [false, 'no-login', false]);
+    assert.match(no.words, words);
+    assert.match(no.words, /\nThen: telepathy runs on\nNothing changed\.$/);
+  }
 });
 
 test('turning on says what it means before anything changes, then turns on, adds the login job and tells the helper', async t => {
@@ -234,7 +262,7 @@ test('when the laptop takes no task, the one reason is said in plain words', asy
   for (const [status, words] of [
     [{ on: false, why_not: { code: 'not-on', words: null } }, /^This laptop isn’t turned on, so nothing runs here by itself\..*Turn it on: telepathy runs on$/],
     [{ paused: true, why_not: { code: 'paused', words: 'x' } }, /You paused it, so no new task starts here\. To go on: telepathy runs resume/],
-    [{ why_not: { code: 'no-login', words: 'x' } }, /no Claude login a task can use, so nothing starts\. In a terminal, sign Claude Code in \(claude auth login\)/],
+    [{ why_not: { code: 'no-login', words: 'x' } }, /Nothing starts by itself\. This laptop has no Claude login a task can use\. In a terminal, sign Claude Code in \(claude auth login\)/],
     [{ code_red: 'unknown', why_not: { code: 'no-switch', words: 'x' } }, /board hasn’t said whether Code Red is on/],
     [{ code_red: 'off', why_not: { code: 'code-red-off', words: null } }, /^This laptop is turned on\. Code Red is off, so nothing starts by itself\./],
     [{ running: [running(1), running(2)], why_not: { code: 'busy', words: 'x' } }, /Two tasks are running, the most at once/],

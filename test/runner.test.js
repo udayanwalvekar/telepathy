@@ -713,13 +713,13 @@ describe('a laptop with ccd', () => {
 describe('a laptop with only its Claude Code login', () => {
   /** `says`: what Claude Code says of that login each time it's asked (the last one from then on). `answer`: how the run
    * ends. `email`: the account's address, as a stand-in \`claude auth status\` in its usual folder names it. */
-  const plain = ({ says = ['signed-in'], answer = 'Found it.\nRESULT: done', error = false, body = '', email = 'riya.madeup@northwind.example', ...how } = {}) => {
+  const plain = ({ says = ['signed-in'], answer = 'Found it.\nRESULT: done', error = false, body = '', silent = false, email = 'riya.madeup@northwind.example', ...how } = {}) => {
     const seen = [];
     const asked = [];
     const person = tmp('person');
     const claude = path.join(person, 'claude');
     fs.writeFileSync(claude, `#!/bin/sh\necho "$CLAUDE_CONFIG_DIR|$CLAUDE_SECURESTORAGE_CONFIG_DIR" >> "$0.asked"\necho '${JSON.stringify({ loggedIn: true, ...(email ? { email } : {}) })}'\n`, { mode: 0o755 });
-    const script = standIn(`${body}\nsay({ type: 'result', subtype: 'success', is_error: ${error}, result: ${JSON.stringify(answer)} }); process.exit(0);`, null);
+    const script = silent ? 'setInterval(() => {}, 1000);' : standIn(`${body}\nsay({ type: 'result', subtype: 'success', is_error: ${error}, result: ${JSON.stringify(answer)} }); process.exit(0);`, null);
     const prepare = async o => {
       seen.push(o);
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-run-'));
@@ -769,7 +769,37 @@ describe('a laptop with only its Claude Code login', () => {
     await until(() => asked.length === 1);
     fs.writeFileSync(path.join(b.home, 'locks.json'), JSON.stringify({ version: 1, claude: ['work-claude'] }));
     const { offered } = send();
-    assert.deepEqual([offered, asked.length], [{ kept: false, note: WHY_NOT['no-login'] }, 1]);
+    assert.deepEqual([offered, asked.length, b.r.status().why_not.code], [{ kept: false, note: WHY_NOT['own-command'] }, 1, 'own-command']);
+    // Its path is a choice too: a wrapper called claude may pick another account.
+    fs.writeFileSync(path.join(b.home, 'locks.json'), JSON.stringify({ version: 1, claude: ['/opt/work/claude'] }));
+    assert.equal(send().offered.note, WHY_NOT['own-command']);
+  });
+
+  it('a Claude Code that can’t say, or is too old, starts nothing, and the card says what to do', async () => {
+    for (const [says, why] of [[null, 'claude-silent'], ['old-claude', 'old-claude']]) {
+      const { b, send } = plain({ says: [says] });
+      const { t } = send();
+      await settled(b, t);
+      assert.deepEqual([b.told.start.length, b.cards, b.r.status().why_not.code], [0, [{ id: t.id, note: WHY_NOT[why] }], why]);
+    }
+  });
+
+  it('one that never gets going after it said yes doesn’t hold the task: it’s the person’s again', async () => {
+    const { b, send } = plain({ silent: true, ccdStartMs: 300 });
+    const { t } = send();
+    await settled(b, t);
+    assert.deepEqual([b.record(t.id).state, b.record(t.id).why, b.told.sent, b.cards.at(-1).note], ['not-started', 'claude-silent', [], WHY_NOT['claude-silent']]);
+  });
+
+  it('what was heard of that login says nothing about a laptop with a saved one, or with ccd', async () => {
+    let ccd = null;
+    const { b, asked } = plain({ says: ['signed-out'], ccd: () => ccd });
+    await until(() => asked.length === 1 && b.r.status().why_not?.code === 'no-login');
+    ccd = '/made/up/ccd';
+    assert.equal(b.r.status().why_not, null);
+    ccd = null;
+    fs.writeFileSync(path.join(b.home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
+    assert.equal(b.r.status().why_not, null);
   });
 
   it('it stopped working, or has no usage left, before anything was done: the task is the person’s again, and nobody is sent an error', async () => {

@@ -930,17 +930,17 @@ async function locksCommand(words) {
   }
   if (what === 'login' && verb === 'forget') {
     fs.rmSync(path.join(home, 'answerer-login'), { force: true });
-    return say([ccdHere(l) ? 'Forgotten.' : 'Forgotten. Your agent answers with this laptop’s Claude Code login from now on.', loginWords(home, l)].filter(Boolean).join('\n'));
+    return say([ccdHere(l) ? 'Forgotten.' : 'Forgotten. Your agent answers, and runs tasks, with this laptop’s Claude Code login from now on.', loginWords(home, l)].filter(Boolean).join('\n'));
   }
   if (what === 'login') {
-    say((ccdHere(l) ? 'Your agent answers teammates, and runs tasks, on your ccd accounts, unless you save one login for it here.' : 'Your agent answers teammates with this laptop’s Claude Code login, unless you save a different one here (another Claude account, say). Tasks that run by themselves need one saved here.') + ' In a terminal run:\n  claude setup-token\nsign in, then paste the token it prints here. It is kept only on this laptop (mode 600).');
+    say((ccdHere(l) ? 'Your agent answers teammates, and runs tasks, on your ccd accounts, unless you save one login for it here.' : 'Your agent answers teammates, and runs tasks, with this laptop’s Claude Code login, unless you save a different one here (another Claude account, say).') + ' In a terminal run:\n  claude setup-token\nsign in, then paste the token it prints here. It is kept only on this laptop (mode 600).');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const token = (await new Promise(r => rl.question('Token: ', r))).trim();
     rl.close();
     if (!/^sk-ant-oat[0-9A-Za-z_-]{20,}$/.test(token)) fail('That doesn’t look like a token from claude setup-token. Nothing saved.');
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(home, 'answerer-login'), token + '\n', { mode: 0o600 });
-    return say('Saved. Your answerer signs in with it from now on.');
+    return say('Saved. Answers and tasks sign in with it from now on.');
   }
   fail('Usage: see telepathy help, "Answering for you".');
 }
