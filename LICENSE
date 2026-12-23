@@ -2,16 +2,33 @@ Required Notice: Copyright (c) 2026 Udayan Walvekar (https://github.com/udayanwa
 
 # Telepathy's licence
 
-You may use Telepathy under either of the two licences below, whichever fits you:
+You may use Telepathy under either of the two licences below, whichever fits you, together with the condition that
+follows:
 
 1. The PolyForm Noncommercial License 1.0.0, for people and for any noncommercial use.
 2. The PolyForm Internal Use License 1.0.0, for companies and anyone else using it for their own work.
 
-Neither one lets you sell Telepathy, or sell something built on it. For that, you need written permission from
-Udayan Walvekar.
+## Condition: no selling
 
-You may use earlier versions of Telepathy under these terms too, even if they came with a different licence. The full
-terms of both licences follow, and they are what counts.
+This condition is part of the terms whichever licence you choose, and whoever you are. Where a licence below would
+allow something this condition doesn't, this condition wins.
+
+You may not sell Telepathy. Selling means giving anyone else any of these for a fee or anything else of value:
+
+- Telepathy, or a changed copy of it
+- a product or service that is built on Telepathy or contains any part of it
+- the use of Telepathy, or of a changed copy, that you host or run for them
+
+Using Telepathy while you make or sell something else is not selling it, as long as what you sell isn't built on
+Telepathy and contains no part of it.
+
+To sell it, you need written permission from Udayan Walvekar first.
+
+## Earlier versions
+
+You may use earlier versions of Telepathy under these terms too, even if they came with a different licence.
+
+The condition above and the full terms of the licence you choose are what count.
 
 ---
 

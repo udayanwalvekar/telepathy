@@ -318,4 +318,4 @@ Ask your Claude to invite your other laptop, and paste the whole line it gives y
 
 Free to use, for people and for companies. Not for selling, and neither is anything built on it.
 
-In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies and anyone else using it for their own work. Both are in full in [LICENSE](LICENSE), and you can use earlier versions under them too.
+In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies and anyone else using it for their own work. One condition of mine goes with both: no selling, whoever you are. It's all in [LICENSE](LICENSE), and you can use earlier versions under these terms too.
