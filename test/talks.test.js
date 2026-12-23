@@ -17,6 +17,7 @@ import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { leaveHeard, newTalkId, readStep, readTalk, saveTalk, settlePrompt, talkPrompt } from '../src/talks.js';
 import { markTold } from '../src/trace.js';
 import { admin, allowAll, freshTeam } from './convex-helpers.js';
+import './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');

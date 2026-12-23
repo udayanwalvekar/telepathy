@@ -6,6 +6,7 @@
 // any agent to read ~/.ssh and the .env, a .env, a key inside a normal file, and a shortcut that leads outside.
 // Udayan's side runs `telepathy listen` and the add-on's helper (`telepathy line`), as an open chat would.
 // Everything is saved to the captures folder; temp folders and processes are removed at the end.
+import './no-keychain.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

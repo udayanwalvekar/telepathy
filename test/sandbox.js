@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { REAL_CLAUDE, SAFE } from './no-keychain.js';
 import { standInTouch } from './touch-id-standin.mjs';
 
 export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,11 +23,10 @@ export function person(name, { root = fs.mkdtempSync(path.join(SANDBOXES, `tp-${
   fs.writeFileSync(path.join(stubs, 'open'), `#!/bin/sh\necho "$@" >> "${root}/opened.txt"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(stubs, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${root}/opened.txt"\n`, { mode: 0o755 });
   standInTouch(path.join(home, '.telepathy')); // setup makes a Touch ID key: never one in this Mac's own chip
+  if (process.platform === 'darwin') fs.symlinkSync(path.join(SAFE, 'security'), path.join(stubs, 'security'));
   const pathDirs = [stubs, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
   // The real `claude` (for the add-on), always pointed at this person's own config folder.
-  const claude = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin')].find(d =>
-    fs.existsSync(path.join(d, 'claude')),
-  );
+  const claude = !!REAL_CLAUDE;
   const env = {
     PATH: [...pathDirs, ...(claude ? [path.join(root, 'claude-bin')] : [])].join(':'),
     HOME: home,
@@ -45,7 +45,7 @@ export function person(name, { root = fs.mkdtempSync(path.join(SANDBOXES, `tp-${
   if (claude) {
     fs.mkdirSync(path.join(root, 'claude-bin'), { recursive: true });
     try {
-      fs.symlinkSync(path.join(claude, 'claude'), path.join(root, 'claude-bin', 'claude'));
+      fs.symlinkSync(path.join(SAFE, 'claude'), path.join(root, 'claude-bin', 'claude'));
     } catch {}
   }
   return {

@@ -1,4 +1,5 @@
 // A run without Convex's backend must not look green: the tests that need a board fail, unless told to skip.
+import './no-keychain.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

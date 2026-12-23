@@ -6,6 +6,7 @@
 //   - the owner reads anyone's conversation from Claude (the command); nobody else can
 //   - names are matched forgivingly, and never guessed
 //   - the skill says a note goes right away, with no preview
+import './no-keychain.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

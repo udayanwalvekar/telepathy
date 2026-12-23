@@ -272,6 +272,7 @@ export class LineHub {
       },
       // Whether the person approves this sender's tasks first. One they sent themselves is theirs already.
       byItself: (at, task) => (task.from === backend.meId ? { auto: true } : byItself(at, task)),
+      onRanOut: () => void this.offerCcd('ran-out'),
       ...this.runnerOptions,
     }));
     runner.start();

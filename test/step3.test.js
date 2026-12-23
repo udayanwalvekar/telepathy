@@ -22,6 +22,7 @@ import { answerCard, runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
 import { markTold } from '../src/trace.js';
 import { markToldSpeakUp } from '../src/speak-up.js';
+import './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 import { freshTeam } from './convex-helpers.js';
 

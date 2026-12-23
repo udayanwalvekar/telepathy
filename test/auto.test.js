@@ -17,6 +17,7 @@ import { addRule, answerAsk, askWords, asks, byItself, no, removeRule, ruleId, r
 import { LineHub, permissionsPutOff, putOffPermissions } from '../src/line.js';
 import { DEFAULT_LOCKS, checkLocks, describeLocks, readLocks, writeLocks } from '../src/locks.js';
 import { WHY_NOT, writeConfig } from '../src/runner.js';
+import './no-keychain.js';
 import { turnedOn } from './touch-id-standin.mjs';
 import { startStandin, toolResults } from './standin-model.js';
 

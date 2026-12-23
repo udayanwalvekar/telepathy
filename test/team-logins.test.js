@@ -1,5 +1,6 @@
 // The owner can see whose agent can't answer yet, and that everyone uses ccd. A laptop says one word about itself, and
 // nothing else leaves it. The words first, then the real board, then the helper that says it.
+import './no-keychain.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

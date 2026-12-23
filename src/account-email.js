@@ -26,6 +26,7 @@ export const NO_ACCOUNT_EMAIL =
 /** Said on the card of an answer that was held. */
 export const HELD = 'its answer had the email address of the Claude account it runs as, so it waits for you and nothing was sent';
 export const RUN_HELD = 'What it found isn’t here: it had the email address of the Claude account it runs as.';
+export const RUN_HELD_UNKNOWN = 'What it found isn’t here: it had an email address in it, and Telepathy couldn’t tell whether it’s that of the Claude account it runs as.';
 export const HELD_UNKNOWN = 'its answer had an email address in it, and Telepathy couldn’t tell whether it’s that of the Claude account it runs as, so it waits for you and nothing was sent';
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
@@ -97,11 +98,10 @@ export function claudeStatus(out) {
 }
 
 /**
- * The email address(es) of the account a run signs in with, as Claude Code itself reports them (`claude auth status
- * --json`), signed in exactly as the run is: the same command, environment and config folder, the saved login on its
- * private pipe. Null when they can't be read: Claude Code can't say, isn't signed in, or names none.
+ * What Claude Code says about its login (`claude auth status --json`), asked signed in exactly as a run is: the same
+ * command, environment and config folder, the saved login on its private pipe. Null when it can't say.
  */
-export function accountEmails({ command, env, cwd = os.tmpdir(), token = null, timeoutMs = 15_000 }) {
+export function authStatus({ command, env, cwd = os.tmpdir(), token = null, timeoutMs = 15_000 }) {
   return new Promise(resolve => {
     let child;
     try {
@@ -131,10 +131,14 @@ export function accountEmails({ command, env, cwd = os.tmpdir(), token = null, t
     });
     child.on('close', () => {
       clearTimeout(timer);
-      const status = claudeStatus(out);
-      if (status?.loggedIn !== true) return resolve(null);
-      const found = emailsIn(status);
-      resolve(found.length ? found : null);
+      resolve(claudeStatus(out));
     });
   });
+}
+/** The email address(es) of the account a run signs in with, asked the same way. Null when they can't be read: Claude
+ * Code can't say, isn't signed in, or names none. */
+export async function accountEmails(how) {
+  const status = await authStatus(how);
+  const found = status?.loggedIn === true ? emailsIn(status) : [];
+  return found.length ? found : null;
 }

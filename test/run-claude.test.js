@@ -13,6 +13,7 @@ import path from 'node:path';
 import { looksSecret } from '../convex/secrets.js';
 import { DENIED, RESULT_MAX, TOOLS, checkRunStart, denyRules, outcome, prepareRun, removeRunFolder, resultText, runEnv, systemPrompt, taskPrompt } from '../src/run-claude.js';
 import { allFiles } from './sandbox.js';
+import './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 
 const HAS_CLAUDE = spawnSync('claude', ['--version'], { encoding: 'utf8' }).status === 0;

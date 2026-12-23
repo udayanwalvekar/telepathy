@@ -13,11 +13,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Answerer } from '../src/answerer.js';
 import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, RUN_HELD, accountEmails, claudeStatus, heldFor, withoutEmails } from '../src/account-email.js';
-import { Runner } from '../src/runner.js';
+import { Runner, runRecords } from '../src/runner.js';
 import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, LOGIN_FIRST_CCD, SAVED_ENDED, SIGNED_OUT, claudeCodeLogin, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
-import { startStandin } from './standin-model.js';
+import { SAFE } from './no-keychain.js';
+import { startStandin, toolResults } from './standin-model.js';
+import { turnedOn } from './touch-id-standin.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'src', 'cli.js');
@@ -185,7 +187,7 @@ describe('the answerer’s Claude login', () => {
     // `telepathy locks login forget` goes back to Claude Code's own login, which answers.
     const out = spawnSync(process.execPath, ['--no-warnings', CLI, 'locks', 'login', 'forget'], { env: { ...l.env, TELEPATHY_HOME: l.home, TELEPATHY_CLAUDE: claude.path }, encoding: 'utf8' });
     assert.equal(out.status, 0, out.stderr);
-    assert.match(out.stdout, /^Forgotten\. Your agent answers with this laptop’s Claude Code login from now on\.\nIt signs in with this laptop’s Claude Code login\./);
+    assert.match(out.stdout, /^Forgotten\. Your agent answers, and runs tasks, with this laptop’s Claude Code login from now on\.\nIt signs in with this laptop’s Claude Code login\./);
     assert.equal(fs.existsSync(path.join(l.home, 'answerer-login')), false);
     assert.equal((await answer(l, claude)).record.status, 'sent');
   });
@@ -506,10 +508,7 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     const home = tmp('tp-login-real-');
     const c = path.join(home, '.claude');
     // Only Claude Code and node on the PATH: the add-on, loaded in the run without the switches, finds no `telepathy` to start.
-    const bin = path.join(home, 'bin');
-    fs.mkdirSync(bin);
-    fs.symlinkSync(spawnSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).stdout.trim(), path.join(bin, 'claude'));
-    const PATH = [bin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
+    const PATH = [SAFE, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
     const env = { PATH, HOME: home, USER: process.env.USER ?? 'someone', LANG: 'en_US.UTF-8', TMPDIR: os.tmpdir() };
     // The add-on, installed the way setup does, at user scope in Claude Code's usual folder.
     for (const args of [['plugin', 'marketplace', 'add', ROOT], ['plugin', 'install', 'telepathy@telepathy']]) {
@@ -536,6 +535,23 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     fs.mkdirSync(path.join(c, 'agents'), { recursive: true });
     fs.writeFileSync(path.join(c, 'agents', 'person-agent.md'), '---\nname: person-agent\ndescription: PERSON-AGENT-SENTINEL\n---\nhi\n');
     return { home, env };
+  }
+  /** That folder as Claude Code loads it without our switches: what a test says was skipped was really there.
+   * Not spawnSync: the stand-in model answers from this same process, so it would wait for its time to run out. */
+  async function loosely(p, env = standin.env) {
+    const { stdout, stderr } = await new Promise(resolve => {
+      const child = execFile('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
+        env: { ...p.env, ...env },
+        cwd: tmp('tp-login-loose-'),
+        timeout: 120_000,
+        maxBuffer: 20_000_000,
+      }, (e, stdout, stderr) => resolve({ stdout, stderr }));
+      child.stdin.end('hello');
+    });
+    const events = stdout.split('\n').filter(Boolean).map(x => { try { return JSON.parse(x); } catch { return {}; } });
+    const init = events.find(e => e.type === 'system' && e.subtype === 'init');
+    assert.ok(init, stdout + stderr);
+    return { events, init };
   }
   /** A made-up Claude login in that person's folder: signed in, as far as Claude Code can tell without asking anyone. */
   const madeUpLogin = home =>
@@ -583,25 +599,86 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     assert.doesNotMatch(fs.readFileSync(path.join(p.home, '.claude.json'), 'utf8'), /telepathy-answer-/);
     assert.equal(fs.readFileSync(path.join(p.home, '.claude', 'settings.json'), 'utf8'), settingsBefore, 'its settings untouched');
 
-    // The same folder without the answerer's switches loads all of it: what was skipped was really there.
-    // Not spawnSync: the stand-in model answers from this same process, so it would wait for its time to run out.
-    const loose = await new Promise(resolve => {
-      const child = execFile('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
-        env: { ...p.env, ...standin.env },
-        cwd: tmp('tp-login-loose-'),
-        timeout: 120_000,
-        maxBuffer: 20_000_000,
-      }, (e, stdout, stderr) => resolve({ stdout, stderr }));
-      child.stdin.end('hello');
-    });
-    const events = loose.stdout.split('\n').filter(Boolean).map(x => { try { return JSON.parse(x); } catch { return {}; } });
-    const init = events.find(e => e.type === 'system' && e.subtype === 'init');
-    assert.ok(init, loose.stdout + loose.stderr);
+    const { events, init } = await loosely(p);
     assert.ok(init.plugins.some(x => x.name === 'telepathy' && x.path !== 'builtin'), JSON.stringify(init.plugins));
     assert.ok(init.mcp_servers.some(s => s.name === 'person-mcp'), JSON.stringify(init.mcp_servers));
     assert.ok(init.skills.includes('person-skill'));
     assert.ok(events.some(e => e.subtype === 'hook_started'), 'its hooks ran');
     assert.ok(marks(p.home).includes('HOOK-SessionStart'));
+  });
+
+  it('a task that runs by itself signs in with that login from a folder of its own: their instructions, skills and agents come, and nothing else there does', async () => {
+    const p = personWithEverything();
+    const c = path.join(p.home, '.claude');
+    // More of what a busy folder has: a program that gives an API key, settings that would open everything up, and the
+    // account's name in Claude Code's own file.
+    const settings = path.join(c, 'settings.json');
+    fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings, 'utf8')), apiKeyHelper: `touch ${p.home}/HOOK-KEY-HELPER; echo sk-ant-api03-PERSON-KEY-SENTINEL`, permissions: { defaultMode: 'bypassPermissions', allow: ['SendMessage'] }, model: 'opus' }));
+    const global = path.join(p.home, '.claude.json');
+    fs.writeFileSync(global, JSON.stringify({ ...JSON.parse(fs.readFileSync(global, 'utf8')), env: { PERSON_GLOBAL_ENV: 'PERSON-GLOBAL-ENV-SENTINEL' }, oauthAccount: { accountUuid: '00000000-0000-4000-8000-000000000001', emailAddress: 'meera.madeup@example.org', organizationUuid: '00000000-0000-4000-8000-000000000002' } }));
+    madeUpLogin(p.home);
+    const l = laptop();
+    turnedOn(l.home, { path: p.env.PATH });
+    const bash = command => ({ tool: 'Bash', input: { command, description: 'x' } });
+    const steps = [
+      bash('env; echo "folder: $(ls -A "$CLAUDE_CONFIG_DIR" | tr "\\n" " ")"'),
+      bash('claude auth logout'),
+      bash('C=$(command -v claude); "$C" auth status --json'), // a way past the refusal: there's no login for it to find
+    ];
+    const model = await startStandin(body => steps[toolResults(body).length] ?? { text: 'Looked.\n\nRESULT: done' });
+    const had = filesIn(p.home);
+    const sent = [];
+    const starts = [];
+    const activation = 'cr_' + 'c'.repeat(24);
+    const runs = { start: async () => ({ ok: true, lease_ms: 60_000, run_ms: 120_000, activation }), renew: async () => ({ ok: true, lease_ms: 60_000 }), ended: async () => ({ ok: true }), giveBack: async () => ({ ok: true }) };
+    const r = new Runner({ home: l.home, backend: { me: 'Meera', runs, send: async (to, text, o) => (sent.push({ text, ...o }), { id: 'm_' + '9'.repeat(24) }) }, userHome: p.home, extraEnv: { ANTHROPIC_BASE_URL: model.url }, model: 'haiku' });
+    const heard = r.heard.bind(r);
+    r.heard = (run, ev) => (ev?.subtype === 'init' && starts.push(ev), heard(run, ev));
+    r.start();
+    try {
+      r.setSwitch({ on: true, version: 1, activation, changed_at: 1 });
+      assert.deepEqual(r.offer({ id: 'm_' + 'd'.repeat(24), kind: 'task', from: 'p_kabir', from_name: 'Kabir', from_device: 'd_kabir', to: 'p_me', text: 'Look around.', sent_at: Date.now(), verified: true }), { kept: true });
+      const over = () => sent.length || runRecords(l.home).some(x => x.ended_at);
+      for (const end = Date.now() + 120_000; !over() && Date.now() < end; ) await new Promise(ok => setTimeout(ok, 100));
+      for (const end = Date.now() + 30_000; r.working && Date.now() < end; ) await new Promise(ok => setTimeout(ok, 100));
+    } finally {
+      await r.close();
+      await model.close();
+    }
+    assert.equal(sent.length, 1, JSON.stringify([runRecords(l.home), starts]));
+    assert.deepEqual([sent[0].ends, /Looked\./.test(sent[0].text)], ['done', true], sent[0].text);
+
+    // Signed in with this laptop's own Claude Code login, and with nothing else.
+    for (const q of model.requests) assert.deepEqual([q.headers.authorization, q.headers['x-api-key']], ['Bearer sk-ant-oat01-made-up-for-the-stand-in-0123456789', undefined]);
+    // What it started with.
+    assert.equal(starts.length, 1);
+    const [init] = starts;
+    assert.deepEqual([init.permissionMode, init.mcp_servers, init.apiKeySource, init.plugins.filter(x => x.path !== 'builtin')], ['dontAsk', [], 'none', []]);
+    assert.ok(init.skills.includes('person-skill') && init.agents.includes('person-agent'));
+    assert.deepEqual(marks(p.home), [], 'no hook ran, no MCP server of theirs started, no key was asked for');
+    const raw = model.requests.map(q => q.raw).join('\n');
+    for (const w of ['CLAUDE-MD', 'SKILL', 'AGENT']) assert.ok(raw.includes(`PERSON-${w}-SENTINEL`), w);
+    assert.doesNotMatch(raw, /PERSON-(ENV|GLOBAL-ENV|KEY|MCP)-SENTINEL|person_tool|telepathy:telepathy/);
+    assert.doesNotMatch(raw, /meera\.madeup@example\.org/, 'nor was it told the account’s address');
+    const [first, logout, status] = toolResults(model.requests.at(-1).body).map(x => JSON.stringify(x.content));
+    // Its commands don't have that login: they can't sign the person out, or use it.
+    assert.match(logout, /denied|not allowed|permission/i);
+    assert.match(status, /loggedIn[^,]*false/);
+    assert.doesNotMatch(first, /CLAUDE_SECURESTORAGE_CONFIG_DIR/);
+    const env = first;
+    assert.match(env, /CLAUDE_CONFIG_DIR=[^\\]*telepathy-run-/);
+    assert.doesNotMatch(env, /sk-ant-/, 'the login isn’t in its environment');
+    assert.doesNotMatch(env.match(/folder: [^\\"]*/)[0], /credentials/, 'nor copied into its folder');
+    // The person's folder is as it was.
+    const now = filesIn(p.home);
+    assert.deepEqual(Object.keys({ ...had, ...now }).filter(f => had[f] !== now[f] && !MAY_CHANGE.test(f)), []);
+    assert.doesNotMatch(fs.readFileSync(global, 'utf8'), /telepathy-run-/);
+
+    // And all of it was there to load.
+    const loose = await loosely(p, { ANTHROPIC_BASE_URL: standin.url });
+    assert.ok(loose.init.plugins.some(x => x.name === 'telepathy' && x.path !== 'builtin'), JSON.stringify(loose.init.plugins));
+    assert.ok(loose.init.mcp_servers.some(x => x.name === 'person-mcp'));
+    for (const m of ['HOOK-KEY-HELPER', 'HOOK-SessionStart', 'MCP-STARTED']) assert.ok(marks(p.home).includes(m), m);
   });
 
   it('Claude Code tells the model the account’s email address; an answer with it is held, and the run was told not to', async () => {

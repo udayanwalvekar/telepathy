@@ -14,6 +14,7 @@ import { derivedTrace, messageText, newId, newKeyPair, newTraceparent, traceMid,
 import { LineHub } from '../src/line.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { TRACE_NOTICE, Tracer, keepTurn, markTold, setTrace, traceForSend, traceState } from '../src/trace.js';
+import './no-keychain.js';
 import { startStandin, toolResults } from './standin-model.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');

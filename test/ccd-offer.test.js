@@ -1,5 +1,6 @@
 // Telling someone about ccd when it would have helped: a whole answer on a laptop whose one Claude account ran out, through
 // the laptop's helper, and what each button does. Throwaway HOMEs, a stand-in Claude Code and a stand-in clipboard.
+import './no-keychain.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -92,6 +93,12 @@ const quiet = () => new Promise(r => setTimeout(r, 400));
 const waits = x => () => x.cards().some(c => c.kind === 'question' && c.answer_error);
 
 describe('someone whose one Claude account ran out', () => {
+  it('hears of ccd too when it was a task that found no usage left', async () => {
+    const x = helper(laptop());
+    x.h.runner.onRanOut();
+    await until(() => x.card(), 'the card');
+  });
+
   it('is told once what ccd would do, beside the question that waits; Set it up copies its own line, installs nothing, and the card says when ccd is there', async () => {
     const l = laptop();
     const x = helper(l);

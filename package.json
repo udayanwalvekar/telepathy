@@ -27,7 +27,7 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --no-warnings --test --test-concurrency=1 --test-force-exit test/*.test.js",
+    "test": "node --no-warnings --import ./test/no-keychain.js --test --test-concurrency=1 --test-force-exit test/*.test.js",
     "build:board": "node scripts/build-board.js"
   },
   "repository": {

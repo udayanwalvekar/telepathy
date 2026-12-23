@@ -5,7 +5,7 @@
 //   - Only on a laptop that was turned on (`telepathy runs on`), on a Mac with its person's Touch ID: a settings file that
 //     only says "on" doesn't count (readConfig). Never by itself, never for a whole person.
 //   - A task starts only when all of these hold: Code Red is on, as heard live; the sender's proof checks out and their
-//     laptop is one this laptop trusts; this laptop has a Claude login of its own; and the board says yes in one write
+//     laptop is one this laptop trusts; this laptop has a Claude login (saved, ccd's or Claude Code's own); and the board says yes in one write
 //     (convex/runs.ts): the switch, the sender, one taker, two at once, ten an hour. Anything else and it's a card,
 //     as it always was, and the card says why.
 //   - A run goes on only while the board keeps saying so. Its lease lasts 20 seconds and is renewed every 3; the board's
@@ -23,9 +23,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
-import { RUN_HELD, accountEmails, heldFor } from './account-email.js';
-import { PassedOver, accountIn, accountStopped, ccdEnv } from './ccd.js';
-import { ccdHere, ccdSoon, personEnv } from './claude-login.js';
+import { RUN_HELD, RUN_HELD_UNKNOWN, accountEmails, heldFor } from './account-email.js';
+import { PassedOver, accountIn, accountStopped, ccdEnv, ranOut } from './ccd.js';
+import { cantSignIn, ccdHere, ccdSoon, mayUseUsual, personEnv, renewalLock, taskLogin, tidyChecks, USUAL_LOGIN } from './claude-login.js';
 import { LOGIN_DEAD } from './claude-words.js';
 import { readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
@@ -103,7 +103,11 @@ export function hourOf(records, now = Date.now()) {
 /** Why a task is a card and didn't run, in plain words. `code-red-off` and a laptop that isn't turned on say nothing: a
  * card is what a task is then. */
 export const WHY_NOT = {
-  'no-login': 'Code Red is on, but this laptop has no Claude login of its own for this yet, so it didn’t run. Run `telepathy locks login` once.',
+  'no-login': 'Code Red is on, but this laptop has no Claude login a task can use, so it didn’t run. In a terminal, sign Claude Code in (claude auth login), or save a login just for this (telepathy locks login).',
+  'own-command': 'Code Red is on, but you chose your own command for Claude (telepathy locks claude), and tasks don’t use it, so it didn’t run. Save a login for tasks (telepathy locks login), or go back to plain Claude (telepathy locks claude default).',
+  'old-claude': 'Code Red is on, but Claude Code here is too old for a task to use its login, so it didn’t run. In a terminal, run: claude update',
+  'claude-silent': 'Code Red is on, but Claude Code here didn’t say how it signs in, so it didn’t run. See what this says in a terminal: claude auth status',
+  'used-up': 'Code Red is on, but your Claude account has no usage left right now, so it didn’t run.',
   'no-room': 'Code Red is on, but ccd couldn’t give it a Claude account with room, so it didn’t run.',
   'new-laptop': 'Code Red is on, but this came from a laptop of theirs that yours doesn’t trust yet, so it didn’t run.',
   unverified: 'Code Red is on, but this task’s proof didn’t check out, so it didn’t run.',
@@ -125,7 +129,7 @@ export const WHY_NOT = {
   'no-answer': 'Your team’s board didn’t answer, so it didn’t run.',
 };
 const TURN = new Set(['busy', 'limit']); // these wait for their turn; everything else is a card for good
-const NEVER = new Set(['cannot-start', 'login-ended', 'no-room']); // taken, but Claude never did anything
+const NEVER = new Set(['cannot-start', 'login-ended', 'no-login', 'claude-silent', 'used-up', 'no-room']); // taken, but Claude never did anything
 const GONE = new Set(['other-laptop', 'another-chat', 'ended', 'not-found']); // someone has it, or it's over: no card from here
 
 /** Why a run stopped before it finished, for the card it leaves. */
@@ -153,7 +157,9 @@ export class Runner {
     userHome = os.homedir(),
     command = ['claude'],
     ccd = soon => (soon ? ccdSoon : ccdHere)(readLocks(home).locks, { ...process.env, HOME: userHome, PATH: readConfig(home).path ?? process.env.PATH }, { ms: 3000 }), // ccd's full path, or null; `soon`: as a promise
-    ccdStartMs = 60_000, // how long ccd may take to start Claude Code
+    ccdStartMs = 60_000, // how long ccd, or a Claude on this laptop's own login, may take to start
+    usual = () => taskLogin(command, this.usualEnv(), { soon: true }), // whether this laptop's Claude Code login works for a task (src/claude-login.js)
+    onRanOut = () => {}, // the person's one Claude account had no usage left for a task
     model,
     extraEnv = {}, // tests only: a stand-in model's address
     allowApiKey = false, // tests only: the stand-in's made-up key
@@ -164,7 +170,7 @@ export class Runner {
     tickMs = 1000,
     log = () => {},
   }) {
-    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, ccd, ccdStartMs, model, extraEnv, allowApiKey, prepare, allowed, byItself, renewMs, log });
+    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, ccd, ccdStartMs, usual, onRanOut, model, extraEnv, allowApiKey, prepare, allowed, byItself, renewMs, log });
     this.dir = runsDir(home);
     this.queueDir = path.join(this.dir, 'queue');
     this.runs = new Map(); // rid -> what runs here now
@@ -197,8 +203,8 @@ export class Runner {
         ? 'paused'
         : this.allowed()
           ? this.allowed()
-          : !this.hasLogin()
-            ? 'no-login'
+          : this.loginProblem()
+            ? this.loginProblem()
             : !this.switch
               ? 'no-switch'
               : off
@@ -235,10 +241,11 @@ export class Runner {
   start() {
     for (const d of [this.dir, this.queueDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     this.prune();
+    tidyChecks();
     this.heardBy = Date.now() + SWITCH_MS;
     // Only a run that was left makes the helper busy with settling it.
     const left = runRecords(this.home).filter(r => LIVE.includes(r.state));
-    if (readConfig(this.home).on && !savedLogin(this.home)) void Promise.resolve(this.ccd(true)).catch(() => {}); // so the first task doesn't wait for ccd to say its version
+    if (readConfig(this.home).on) void this.lookLogin(); // so the first task doesn't wait for ccd to say its version
     if (left.length)
       this.recovering = this.recover(left).finally(() => {
         this.recovering = null;
@@ -280,9 +287,30 @@ export class Runner {
     while (this.working && Date.now() < until) await sleep(50);
   }
 
-  /** Whether a run here has a Claude login: the one saved for it, else the person's ccd accounts. */
+  /** Whether a run here has a Claude login: the one saved for it, else the person's ccd accounts, else this laptop's Claude
+   * Code login. Whether that last one works is asked when a task starts (begin). */
   hasLogin() {
-    return this.allowApiKey || !!savedLogin(this.home) || !!this.ccd();
+    return this.allowApiKey || !!savedLogin(this.home) || !!this.ccd() || mayUseUsual(readLocks(this.home).locks);
+  }
+  /** Why no task can sign in here, as far as was last heard: a WHY_NOT code, or null. */
+  loginProblem() {
+    if (!this.hasLogin()) return 'own-command';
+    return this.cantUse && !savedLogin(this.home) && !this.ccd() ? this.cantUse : null;
+  }
+  /** What this laptop's Claude Code login is asked with: a run's own PATH and home, nothing of this helper's chat. */
+  usualEnv() {
+    return { ...process.env, HOME: this.userHome, PATH: readConfig(this.home).path ?? process.env.PATH, ...this.extraEnv };
+  }
+  /** Why a task can't sign in with this laptop's Claude Code login, asked now, or null. Kept for the status only. */
+  async lookUsual() {
+    this.cantUse = mayUseUsual(readLocks(this.home).locks) ? cantSignIn(await (async () => this.usual())().catch(() => null)) : 'own-command';
+    return this.cantUse;
+  }
+  /** Looks again at the login a task would have, for the status: `ms` at most. */
+  async lookLogin(ms = 0) {
+    if (this.allowApiKey || savedLogin(this.home)) return;
+    const look = (this.looking ??= (async () => (await this.ccd(true)) || (await this.lookUsual()))().catch(() => {}).finally(() => (this.looking = null)));
+    await Promise.race([look, sleep(ms)]);
   }
 
   /** A command changed this laptop's settings. */
@@ -323,7 +351,7 @@ export class Runner {
     if (c.paused) return 'paused';
     if (m.verified !== true) return 'unverified';
     if (m.new_device) return 'new-laptop';
-    if (!this.hasLogin()) return 'no-login';
+    if (!this.hasLogin()) return 'own-command';
     if (this.oldBoard > Date.now()) return 'old-board';
     return null;
   }
@@ -418,7 +446,9 @@ export class Runner {
       if (!asked.auto) return this.allowed() ?? asked.why ?? 'ask-first';
       const token = savedLogin(this.home);
       const ccd = token || this.allowApiKey ? null : await this.ccd(true);
-      if (!token && !ccd && !this.allowApiKey) return 'no-login';
+      const usual = !token && !ccd && !this.allowApiKey;
+      const cant = usual ? await this.lookUsual() : null;
+      if (cant) return cant;
 
       const rid = this.rids.get(q.id) ?? 'r_' + randomBytes(12).toString('hex');
       this.rids.set(q.id, rid);
@@ -445,13 +475,13 @@ export class Runner {
         if (r.why === 'limit') this.notBefore = Date.now() + Math.min(r.retry_ms ?? 60_000, HOUR);
         return r.why;
       }
-      return await this.launch(q, { rid, token, ccd, at, lease: r });
+      return await this.launch(q, { rid, token, ccd, usual, at, lease: r });
     } finally {
       this.starting.delete(q.id);
     }
   }
 
-  async launch(q, { rid, token, ccd = null, at, lease }) {
+  async launch(q, { rid, token, ccd = null, usual = false, at, lease }) {
     const rec = { rid, mid: q.id, from: q.from, from_name: cleanName(q.from_name ?? 'someone'), state: 'starting', why: null, activation: lease.activation, started_at: Date.now(), ended_at: null, helper: { pid: process.pid, started: startTime(process.pid) }, guard: null, told: false };
     const giveBack = async why => {
       Object.assign(rec, { state: 'not-started', why, ended_at: Date.now(), told: true });
@@ -484,7 +514,7 @@ export class Runner {
         tools: config.tools,
         env: process.env,
         model: this.model ?? locks.model,
-        extraEnv: { ...this.extraEnv, ...(ccd ? ccdEnv({ ...process.env, HOME: this.userHome }, this.usedUp.list()) : {}), ...(trace ? { TRACEPARENT: trace.traceparent } : {}) },
+        extraEnv: { ...this.extraEnv, ...(ccd ? ccdEnv({ ...process.env, HOME: this.userHome }, this.usedUp.list()) : {}), ...(usual ? USUAL_LOGIN : {}), ...(trace ? { TRACEPARENT: trace.traceparent } : {}) },
       });
       const left = lease.lease_ms - since(at);
       if (left <= 0) throw new Error('the board’s yes ran out before the run could start');
@@ -498,14 +528,15 @@ export class Runner {
       });
       child.on('error', () => {});
       child.stdin.on('error', () => {});
-      child.stdin.write(JSON.stringify({ rid, ...made.spec, lease_ms: left, run_ms: lease.run_ms, dir: made.dir, end_file: path.join(this.dir, `${rid}.end.json`) }) + '\n');
+      child.stdin.write(JSON.stringify({ rid, ...made.spec, ...(usual ? { lock: renewalLock(this.userHome) } : {}), lease_ms: left, run_ms: lease.run_ms, dir: made.dir, end_file: path.join(this.dir, `${rid}.end.json`) }) + '\n');
     } catch (e) {
       this.log(`run ${rid}: didn’t start (${e.message})`);
       trace?.finish('error', { why: 'other' });
       this.tidy(rid, made);
       return giveBack('cannot-start');
     }
-    const run = { rec, q, child, made, trace, ccd: !!ccd, result: null, end: null };
+    const run = { rec, q, child, made, trace, ccd: !!ccd, usual, result: null, end: null };
+    if (usual) run.emails = this.usualEmails();
     Object.assign(rec, { state: 'running', guard: { pid: child.pid, started: startTime(child.pid) }, dir: made.dir });
     this.save(rec);
     this.runs.set(rid, run);
@@ -513,8 +544,9 @@ export class Runner {
     trace?.step('start');
     this.follow(run);
     this.renew(run);
-    // ccd looks at each account before it starts one. One that never gets there doesn't hold the task for hours.
-    if (ccd)
+    // ccd looks at each account before it starts one, and Claude Code asks the keychain. One that never gets there doesn't
+    // hold the task for hours.
+    if (ccd || usual)
       run.slowly = setTimeout(() => {
         if (run.init || run.done || run.stopWhy) return;
         run.slow = true;
@@ -623,7 +655,7 @@ export class Runner {
 
   /** Claude never did anything here: it couldn't be started, or its login doesn't work. Why, or null. */
   neverRan(run) {
-    if (run.slow && run.gone && !run.init) return 'no-room';
+    if (run.slow && run.gone && !run.init) return run.ccd ? 'no-room' : 'claude-silent';
     if (run.stopWhy || run.acted || !run.gone) return null;
     if (run.end?.why === 'cannot-start') return 'cannot-start';
     // ccd named no account and started nothing, or the account it had couldn't go on from the first word.
@@ -632,7 +664,9 @@ export class Runner {
       if (used) this.usedUp.add(used); // the next task goes to another one
       return 'no-room';
     }
-    return !run.end?.why && run.result?.is_error && LOGIN_DEAD.test(String(run.result.result ?? '')) ? 'login-ended' : null;
+    if (run.end?.why || !run.result?.is_error) return null;
+    if (LOGIN_DEAD.test(String(run.result.result ?? ''))) return run.usual ? 'no-login' : 'login-ended';
+    return ranOut(run.result) ? 'used-up' : null;
   }
 
   /** The guard has ended: the result goes back, or the stop is told. */
@@ -643,7 +677,7 @@ export class Runner {
       if (!end) {
         // The guard died before it could say anything: what it was watching ends here.
         this.log(`run ${rec.rid}: its guard died`);
-        const left = await sweep({ rid: rec.rid, pids: [rec.claude], dir: made.dir }).catch(() => ({ gone: false, left: [] }));
+        const left = await sweep({ rid: rec.rid, pids: [rec.claude], dir: made.dir, lock: renewalLock(this.userHome) }).catch(() => ({ gone: false, left: [] }));
         end = { why: run.stopWhy ?? 'other', ...left };
       }
       run.gone = end.gone === true;
@@ -654,7 +688,8 @@ export class Runner {
         // Nothing of the task was done, so it's as if this laptop had never taken it.
         const back = await Promise.race([this.backend.runs.giveBack(rec.rid).then(() => true, () => false), sleep(5000)]);
         Object.assign(rec, back ? { state: 'not-started', why: never, told: true } : { state: 'stopped', why: never });
-        trace?.finish('error', { why: never === 'login-ended' ? 'no-login' : 'other' });
+        trace?.finish('error', { why: ['login-ended', 'no-login'].includes(never) ? 'no-login' : 'other' });
+        if (never === 'used-up' && run.usual) this.onRanOut();
       } else if (!why) await this.sendBack(run);
       else {
         Object.assign(rec, { state: run.gone ? 'stopped' : 'unknown', why });
@@ -688,11 +723,12 @@ export class Runner {
     const { rec, q, trace } = run;
     const out = outcome(run.result);
     let { text } = resultText({ ends: out.ends, body: out.body, owner: this.owner });
-    // A run signs in with the saved login: the address of that account, if Claude Code can name it, never goes.
-    const held = heldFor(text, await this.accountEmails(), { unknown: 'go' });
+    // The address of the account it ran as, if Claude Code can name it, never goes. On this laptop's Claude Code login,
+    // where the address is usually known, no real-looking one does when it isn't.
+    const held = heldFor(text, await (run.emails ?? this.accountEmails()), { unknown: run.usual ? 'like' : 'go' });
     if (held) {
       this.log('held', { rid: rec.rid, why: held });
-      text = resultText({ ends: out.ends, body: RUN_HELD, owner: this.owner }).text;
+      text = resultText({ ends: out.ends, body: held === 'account-email' ? RUN_HELD : RUN_HELD_UNKNOWN, owner: this.owner }).text;
     }
     const step = trace?.step('send');
     const until = Date.now() + 60_000;
@@ -740,6 +776,12 @@ export class Runner {
     }
   }
 
+  /** The same for this laptop's Claude Code login, asked in its usual folder, where Claude Code keeps the address. */
+  usualEmails() {
+    const env = { ...personEnv(this.usualEnv()), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ...this.extraEnv };
+    return accountEmails({ command: this.command, env });
+  }
+
   /** Runs that ended without a result: the board is told, again and again until it has heard. */
   async tellEnds() {
     if (this.telling) return this.telling;
@@ -781,7 +823,7 @@ export class Runner {
         const guarded = () => rec.guard?.pid && isRunning(rec.guard.pid) && startTime(rec.guard.pid) === rec.guard.started;
         while (!readJson(endFile) && guarded() && Date.now() < until) await sleep(200);
         if (!readJson(endFile)?.gone) {
-          await sweep({ rid: rec.rid, pids: [rec.claude, rec.guard], dir: rec.dir }).catch(() => {});
+          await sweep({ rid: rec.rid, pids: [rec.claude, rec.guard], dir: rec.dir, lock: renewalLock(this.userHome) }).catch(() => {});
         }
         if (rec.dir && path.basename(rec.dir).startsWith('telepathy-run-')) this.tidy(rec.rid, { cleanup: () => removeRunFolder(rec.dir) });
       }

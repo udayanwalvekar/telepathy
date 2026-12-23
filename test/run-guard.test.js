@@ -246,6 +246,37 @@ describe('the guard of a run', () => {
     assert.equal(end.signal, 'SIGKILL');
   });
 
+  it('a Claude that is renewing the person’s login gets its TERM once that’s done; everything else goes at once; and it isn’t waited for forever', async t => {
+    const went = [];
+    await Promise.all(
+      [['the renewal ends', 2500, 'after'], ['it never ends', 0, 'while renewing']].map(async ([what, ms, says]) => {
+        const p = place();
+        const at = name => path.join(p.root, name);
+        // Claude holds the lock and notes when TERM reached it.
+        const g = guard(
+          p,
+          `const lock = ${JSON.stringify(at('lock'))};
+          fs.mkdirSync(lock); fs.writeFileSync(lock + '.owner', JSON.stringify({ pid: process.pid }));
+          process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(at('term'))}, fs.existsSync(lock) ? 'while renewing' : 'after'); process.exit(0); });
+          ${server('server')}${STAY}`,
+          { spec: { lock: at('lock'), renew_ms: 4000 } },
+        );
+        await g.claude();
+        const other = await pidOf(p, 'server');
+        const t0 = performance.now();
+        g.send({ op: 'stop', why: 'person' });
+        if (ms) setTimeout(() => fs.rmSync(at('lock'), { recursive: true }), ms);
+        await until('the server to go', () => !running(other));
+        assert.ok(!fs.existsSync(at('term')), 'the rest doesn’t wait for the renewal');
+        const end = await g.ended();
+        assert.deepEqual([fs.readFileSync(at('term'), 'utf8'), end.gone, end.why, end.signal], [says, true, 'person', null]);
+        went.push(`${what}: ${seconds(performance.now() - t0)}`);
+        assert.ok(performance.now() - t0 < 12_000);
+      }),
+    );
+    t.diagnostic(went.join(', '));
+  });
+
   it('a renewed lease keeps a run going; without renewals it ends', async t => {
     const p = place();
     const g = guard(p, `${server('server')} ${STAY}`, { spec: { lease_ms: 4000 } });

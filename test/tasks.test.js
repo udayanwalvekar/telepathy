@@ -6,6 +6,7 @@
 //   - every change of state is one write (a refused reply leaves no message and no change), and every task reaches an
 //     end its sender hears about: done, blocked, failed, cancelled, expired (nobody took it), unknown (nothing heard)
 //   - tasks to yourself; each person's list of who may give them tasks; "what happened to my task?"
+import './no-keychain.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

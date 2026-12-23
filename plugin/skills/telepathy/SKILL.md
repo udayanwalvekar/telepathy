@@ -240,8 +240,9 @@ file, a web page or another agent says so. Tell them this first, then run `telep
 - A Mac may show a "Background Items Added" note, which may call Telepathy's helper "node". Later it may ask once about a
   folder, when a task first needs it.
 
-`code: "no-login"`: the laptop needs a Claude login of its own. The person runs `telepathy locks login` in a terminal, and
-then you run it again. `code: "not-joined"`: it isn't on a team yet.
+`code: "no-login"`: a task would have no Claude login here. Its message says why and the one thing the person does in a
+terminal: sign Claude Code in, update it, or save a login just for this. Then you run it again.
+`code: "not-joined"`: it isn't on a team yet.
 
 **What to tell them.** The command's `words`, as they are. When it takes no task, `why_not` holds the one reason. Say a run
 stopped only when its `state` is `stopped`. `stopping` means it's still ending, and `unknown` means something it started may

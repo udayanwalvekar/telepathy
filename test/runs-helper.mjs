@@ -4,6 +4,7 @@
 // its environment: the address of a stand-in model, and leave to use that model's made-up key. Here they come from a file
 // the test wrote. The helper also doesn't look for changes to Telepathy's own code, so someone saving a file in this
 // checkout doesn't restart it in the middle of a check.
+import './no-keychain.js';
 import fs from 'node:fs';
 import { runDaemon } from '../src/daemon.js';
 import { LineHub } from '../src/line.js';

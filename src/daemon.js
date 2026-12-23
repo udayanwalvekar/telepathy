@@ -222,6 +222,7 @@ export async function runDaemon({
     if (m.do === 'stop') return { ok: true, ...(await runner.stopRuns(m.rid)), ...runner.status() };
     if (m.do === 'reload') runner.reload();
     else if (m.do !== 'status') return { ok: false, error: 'Ask for status, stop or reload' };
+    await runner.lookLogin(1500); // whoever asks may have just signed in, or out
     return { ok: true, ...runner.status() };
   }
 

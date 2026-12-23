@@ -1,6 +1,7 @@
 // The login job (src/login-job.js): what macOS is told to start, that it's added once and taken away whole, and that a
 // test or a trial home can never put one on the real Mac. Nothing real is loaded here: TELEPATHY_LAUNCHCTL names a
 // stand-in that only writes down what it was asked, and every home is a throwaway one.
+import './no-keychain.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
