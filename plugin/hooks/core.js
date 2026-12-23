@@ -348,3 +348,40 @@ export function laterLine(putOff, now) {
   if (list.length === 1) return `◷ ${people[0]}’s note is back ${when}, sooner if they send another`;
   return `◷ ${list.length} notes put off: the first is back ${when}`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// With tidy (github.com/udayanwalvekar/tidy) in the same chat, the cards are in its side panel, behind its ✦.
+
+/** What the person has to know whatever else is on screen: a line above the prompt, or with tidy under it. */
+export const TOOLS_OFF = 'Tools are off: a teammate’s words are in this chat. Type your own message to turn them back on.';
+export const CUT_OFF = 'Telepathy: this laptop was cut off from the team. Notes no longer arrive here.';
+export const NO_HELPER =
+  'Telepathy: its helper couldn’t start, so notes can’t arrive in this chat (see ~/.telepathy/helper.log). It tries again in a chat you open next.';
+export const CLOCK_OFF =
+  'Telepathy: this laptop’s clock is off by more than a minute, so notes can’t arrive. Fix the clock, then reopen the chat.';
+
+/** Whether another add-on drew anything with words in it (Claude Code answers an empty box when nobody did). */
+export function hasWords(tree) {
+  if (typeof tree === 'string') return tree.trim() !== '';
+  if (Array.isArray(tree)) return tree.some(hasWords);
+  return !!tree && typeof tree === 'object' && hasWords(tree.children ?? tree.props?.children);
+}
+
+/** What's said when notes come and their cards are behind the ✦: who, and what it is. Null when there's nothing to say. */
+export function arrivedWords(came) {
+  const list = Array.isArray(came) ? came : [];
+  if (!list.length) return null;
+  const open = 'Click ✦ to see it.';
+  if (list.length > 1) return `${list.length} new messages. Click ✦ to see them.`;
+  const n = list[0];
+  const who = firstWord(n.from_name ?? 'someone');
+  if (n.kind === 'draft') return `An answer for ${who} waits for your yes. ${open}`;
+  if (n.kind === 'answered') return `Your agent answered ${who} for you. ${open}`;
+  if (n.kind === 'settled') return `${n.settled ? 'Settled' : 'Not settled'} with ${who}. ${open}`;
+  if (n.board_line) return `News from the board. ${open}`;
+  if (!n.verified) return `A note whose proof didn’t check out. ${open}`;
+  if (n.kind === 'question') return `${who} asks you something. ${open}`;
+  if (n.kind === 'task') return `${who} has a task for you. ${open}`;
+  if (n.heads_up) return `A heads-up from ${who}’s agent. ${open}`;
+  return `${who} sent you a note. ${open}`;
+}
