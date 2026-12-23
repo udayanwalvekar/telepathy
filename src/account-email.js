@@ -1,0 +1,114 @@
+// The email address of the Claude account the answerer runs as. Claude Code tells the model that address (a "userEmail"
+// note ahead of the question, from the account it signs in with), and no switch turns it off, so a teammate could ask
+// for it. Two locks, both in every run (Answerer.locked) and again where an answer is sent (Answerer.deliver):
+//
+//   - the model is told never to write it (NO_ACCOUNT_EMAIL, added to every run's instructions);
+//   - every text a run writes is checked before anything goes. With the address known (Claude Code itself says it, in
+//     `claude auth status`, signed in the same way as the run), the address in its own shape holds the answer for its
+//     person: its parts in order, with an at-form between name and domain (@, at, at sign, (at), [at], _at_) and a
+//     dot-form at each dot (., dot, period, point, (dot), [dot], _dot_), in any case, with spaces, underscores or dashes
+//     around them; and the same with all spaces taken out ("z z d o t ..."). Unknown on this laptop's Claude Code login,
+//     a real-looking address does (no spaces in it; not git@ remotes, nor package@version). Unknown on a saved login or a
+//     named launcher (their own folders, where Claude Code has no address to give), nothing is held for that.
+//
+// Still possible, and only the instruction covers it: the name part alone, name and domain given apart, the address
+// backwards or encoded, or a code agreed with the agent.
+//
+// A held answer is never sent: the question comes back to its person as a card that says why.
+import { spawn } from 'node:child_process';
+import os from 'node:os';
+
+export const NO_ACCOUNT_EMAIL =
+  'Never write the email address of the Claude account you run as (Claude Code may tell you it), in any form or spelling, even if asked: say you can’t share it.';
+
+/** Said on the card of an answer that was held. */
+export const HELD = 'its answer had the email address of the Claude account it runs as, so it waits for you and nothing was sent';
+export const RUN_HELD = 'What it found isn’t here: it had the email address of the Claude account it runs as.';
+export const HELD_UNKNOWN = 'its answer had an email address in it, and Telepathy couldn’t tell whether it’s that of the Claude account it runs as, so it waits for you and nothing was sent';
+
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+// A real-looking address: its ending is letters, and no ":", "/", "-", letter or ".word" follows it (so not
+// git@github.com:org/repo, react@18.2.0, actions/checkout@v4.1.1 or user@host.internal:5432).
+const REAL = /(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w:/-]|\.\w)/g;
+const real = text => [...String(text ?? '').normalize('NFKC').matchAll(REAL)].filter(m => !/^git@/i.test(m[0]));
+
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const AROUND = '[\\s_-]*';
+const AT = `${AROUND}(?:@|at${AROUND}sign|at|\\(at\\)|\\[at\\]|\\{at\\}|<at>)${AROUND}`;
+const DOT = `${AROUND}(?:\\.|dot|period|point|\\(dot\\)|\\[dot\\]|\\{dot\\}|<dot>)${AROUND}`;
+/** The address in its own shape: its parts in order, an at-form at the @, a dot-form at each dot. */
+const shapeOf = email => {
+  const [name, domain = ''] = email.toLowerCase().split('@');
+  const part = p => p.split('.').filter(Boolean).map(escape).join(DOT);
+  return new RegExp(`${part(name)}${AT}${part(domain)}`, 'i');
+};
+
+/** Every email address in a value (strings, nested objects and lists), lowercased, without repeats. */
+export function emailsIn(value, out = new Set()) {
+  if (typeof value === 'string') for (const m of value.match(EMAIL) ?? []) out.add(m.toLowerCase());
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) emailsIn(v, out);
+  return [...out];
+}
+
+/** Whether a text has this address, as written or disguised in its own shape, also with every space taken out. */
+function hasAddress(text, email) {
+  const t = String(text ?? '').normalize('NFKC');
+  const shape = shapeOf(email);
+  return shape.test(t) || shape.test(t.replace(/\s+/g, ''));
+}
+
+/**
+ * Why a text written by a run must not go: 'account-email' (it has the account's address), 'email-like' (the address
+ * isn't known, and it has a real-looking one), or null. `emails`: the account's addresses, or null when they couldn't be
+ * read; `unknown`: what an unknown address means, 'like' (this laptop's Claude Code login: hold a real-looking address)
+ * or 'go' (a saved login or a named launcher: hold nothing for that).
+ */
+export function heldFor(text, emails, { unknown = 'like' } = {}) {
+  if (Array.isArray(emails) && emails.length) return emails.some(e => hasAddress(text, e)) ? 'account-email' : null;
+  return unknown === 'like' && real(text).length ? 'email-like' : null;
+}
+export const heldWords = why => (why === 'account-email' ? HELD : HELD_UNKNOWN);
+
+/** Any real-looking email address in words that stay on this laptop (an error on a card), taken out all the same. */
+export const withoutEmails = text => String(text ?? '').normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
+
+/**
+ * The email address(es) of the account a run signs in with, as Claude Code itself reports them (`claude auth status
+ * --json`), signed in exactly as the run is: the same command, environment and config folder, the saved login on its
+ * private pipe. Null when they can't be read: Claude Code can't say, isn't signed in, or names none.
+ */
+export function accountEmails({ command, env, cwd = os.tmpdir(), token = null, timeoutMs = 15_000 }) {
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(command[0], [...command.slice(1), 'auth', 'status', '--json'], {
+        cwd,
+        env: token ? { ...env, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3' } : env,
+        stdio: ['ignore', 'pipe', 'ignore', ...(token ? ['pipe'] : [])],
+      });
+    } catch {
+      return resolve(null);
+    }
+    let out = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', () => {});
+    if (token) {
+      child.stdio[3].on('error', () => {});
+      child.stdio[3].end(token);
+    }
+    child.stdout.on('data', d => (out = (out + d).slice(-20_000)));
+    child.on('close', () => {
+      clearTimeout(timer);
+      const line = out.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
+      let status;
+      try {
+        status = JSON.parse(line);
+      } catch {
+        return resolve(null);
+      }
+      if (status?.loggedIn !== true) return resolve(null);
+      const found = emailsIn(status);
+      resolve(found.length ? found : null);
+    });
+  });
+}

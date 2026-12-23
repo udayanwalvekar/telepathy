@@ -754,9 +754,12 @@ describe('telepathy settle and telepathy talks', () => {
   it('starts one, shows it, and stops it', async () => {
     await quiet();
     writeLocks(udayan.dir, { ...DEFAULT_LOCKS });
-    const none = await cli(udayan, ['settle', 'Kabir', 'who fixes it']);
+    // A laptop whose Claude Code says it isn't signed in.
+    const signedOut = path.join(tmp(), 'claude');
+    fs.writeFileSync(signedOut, `#!/bin/sh\necho '{"loggedIn": false}'\n`, { mode: 0o755 });
+    const none = await cli(udayan, ['settle', 'Kabir', 'who fixes it'], { TELEPATHY_CLAUDE: signedOut });
     assert.notEqual(none.code, 0);
-    assert.match(none.stdout + none.stderr, /telepathy locks login/);
+    assert.match(none.stdout + none.stderr, /claude auth login/);
     assert.equal((await udayan.talks()).filter(t => t.state === 'open').length, 0, 'nothing was started');
 
     const env = { TELEPATHY_CLAUDE: 'claude --standin' };
@@ -843,7 +846,7 @@ describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn
         writeLocks(c.dir, { ...DEFAULT_LOCKS, folders: [folder], mode: 'send', ask: { everyone: true, people: [], groups: [] } });
         const line = new Client(c.dir);
         const backend = openBackend(c.dir, line);
-        const hub = new LineHub({ home: c.dir, backend, answerer: new Answerer({ home: c.dir, backend, claude: ['claude'], extraEnv: standin.env, allowApiKey: true }), tickMs: 50, isChatAlive: () => true }).start();
+        const hub = new LineHub({ home: c.dir, backend, answerer: new Answerer({ home: c.dir, backend, claude: ['claude'], env: { ...process.env, HOME: tmp() }, extraEnv: standin.env, allowApiKey: true }), tickMs: 50, isChatAlive: () => true }).start();
         open.push(async () => (await hub.close(), await line.close()));
         return hub;
       });

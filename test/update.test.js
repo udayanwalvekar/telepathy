@@ -653,6 +653,23 @@ describe('the switch, and what an update leaves alone', () => {
     assert.equal(fs.statSync(path.join(p.tp, 'identity.json')).mode & 0o777, 0o600);
   });
 
+  it('a saved Claude login survives an update byte for byte, and the answerer signs in with it before and after', async () => {
+    source.serve(good);
+    const p = laptop('pia');
+    ownFiles(p);
+    const saved = path.join(p.tp, 'answerer-login');
+    const token = 'sk-ant-oat01-made-up-for-this-test-0123456789\n';
+    fs.writeFileSync(saved, token, { mode: 0o600 });
+    const login = async () => (await p.installed(['locks'])).stdout.split('\n').find(l => /signs in|signed in/.test(l));
+    const before = await login();
+    assert.ok(before?.startsWith('It signs in with the Claude login you saved for it.'), before);
+    const r = await p.installed(['update', '--json']);
+    assert.deepEqual([r.json.status, r.json.version], ['updated', '0.1.4'], r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(saved, 'utf8'), token);
+    assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+    assert.equal(await login(), before, 'the update didn’t change which login it uses');
+  });
+
   it('a copy installed from a folder, and a checkout of the repo, never update themselves', async () => {
     source.serve(good);
     const p = laptop('pau');
