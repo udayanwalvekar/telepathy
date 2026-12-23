@@ -17,6 +17,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { LOGIN_DEAD } from './claude-words.js';
 
 export const CCD_MIN = [1, 15, 0];
 const ASK_MS = 10_000; // how long `ccd version` gets: a tenth of a second usually, seconds on a busy laptop
@@ -156,9 +157,9 @@ export const isCcd = command => path.basename(command?.[0] ?? '') === 'ccd';
 export const accountIn = stderr => String(stderr ?? '').match(/^ccd-account=([\w.@-]+)\s*$/m)?.[1] ?? null;
 
 /** Claude Code's words when the account itself can't go on: used up, signed out, or switched off by its organisation. */
-const ACCOUNT_STOPPED =
-  /(hit|reached) your .{0,40}limit|usage limit reached|out of (extra )?usage|(needs|requires?) (extra )?usage credits|credit balance is too low|organization has disabled|not logged in|run \/login|oauth (access )?token (has )?(expired|been revoked|revoked)|authentication_error|invalid bearer token/i;
-export const accountStopped = result => result?.is_error === true && ACCOUNT_STOPPED.test(String(result.result ?? ''));
+const NO_ROOM =
+  /(hit|reached) your .{0,40}limit|usage limit reached|out of (extra )?usage|(needs|requires?) (extra )?usage credits|credit balance is too low|organization has disabled/i;
+export const accountStopped = result => result?.is_error === true && [NO_ROOM, LOGIN_DEAD].some(re => re.test(String(result.result ?? '')));
 
 /** The accounts that turned out to be used up although ccd saw room (a limit on one model hides in its figures). */
 export class PassedOver {

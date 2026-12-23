@@ -26,6 +26,7 @@ import { cleanName } from '../plugin/hooks/core.js';
 import { RUN_HELD, accountEmails, heldFor } from './account-email.js';
 import { PassedOver, accountIn, accountStopped, ccdEnv } from './ccd.js';
 import { ccdHere, ccdSoon, personEnv } from './claude-login.js';
+import { LOGIN_DEAD } from './claude-words.js';
 import { readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
 import { hiddenError } from './client.js';
@@ -125,7 +126,6 @@ export const WHY_NOT = {
 };
 const TURN = new Set(['busy', 'limit']); // these wait for their turn; everything else is a card for good
 const NEVER = new Set(['cannot-start', 'login-ended', 'no-room']); // taken, but Claude never did anything
-const NOT_IN = /not logged in|run \/login|oauth token|authentication_error|invalid bearer token/i; // Claude Code's words when its login doesn't work
 const GONE = new Set(['other-laptop', 'another-chat', 'ended', 'not-found']); // someone has it, or it's over: no card from here
 
 /** Why a run stopped before it finished, for the card it leaves. */
@@ -632,7 +632,7 @@ export class Runner {
       if (used) this.usedUp.add(used); // the next task goes to another one
       return 'no-room';
     }
-    return !run.end?.why && run.result?.is_error && NOT_IN.test(String(run.result.result ?? '')) ? 'login-ended' : null;
+    return !run.end?.why && run.result?.is_error && LOGIN_DEAD.test(String(run.result.result ?? '')) ? 'login-ended' : null;
   }
 
   /** The guard has ended: the result goes back, or the stop is told. */

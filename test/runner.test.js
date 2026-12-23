@@ -216,10 +216,11 @@ describe('when a task runs by itself, and when it’s a card', () => {
   });
 
   it('Claude can’t be started, or its login has stopped working: the task goes back as if never taken, and the card says what to do', async () => {
-    const answer = `say({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' });`;
+    const says = words => ({ script: standIn(`say({ type: 'result', subtype: 'success', is_error: true, result: '${words}' });`, null).replace('setInterval(() => {}, 1000);', '') });
     const cases = [
       [{ prepare: async () => ({ dir: tmp('run'), spec: { command: ['/nowhere/claude'], args: [], env: {}, prompt: '' }, cleanup() {} }) }, 'cannot-start'],
-      [{ script: standIn(answer, null).replace('setInterval(() => {}, 1000);', '') }, 'login-ended'],
+      [says('Not logged in · Please run /login'), 'login-ended'],
+      [says('Failed to authenticate. API Error: 401 OAuth access token is invalid.'), 'login-ended'], // Anthropic's own reply to a login that isn't one
     ];
     for (const [how, why] of cases) {
       const b = laptop(how);

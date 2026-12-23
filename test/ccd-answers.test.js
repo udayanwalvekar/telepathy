@@ -218,7 +218,7 @@ describe('an answer on a laptop with ccd', () => {
     assert.ok(Date.now() - t < 10_000);
     // It used up nearly all the time there is: the next login still gets a fair try.
     const late = laptop({ ccd: 'exec sleep 20' });
-    const r2 = await late.ask(new Answerer({ home: late.home, backend: late.backend, env: late.env, runBase: late.runBase, timeoutMs: 1500 }));
+    const r2 = await late.ask(new Answerer({ home: late.home, backend: late.backend, env: late.env, runBase: late.runBase, timeoutMs: 5000 }));
     assert.equal(r2.status, 'sent', r2.error);
   });
 

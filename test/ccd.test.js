@@ -152,7 +152,7 @@ describe('asking ccd', () => {
 
   it('an account that can’t go on is told from an answer that only talks about limits', () => {
     const says = (result, is_error = true) => accountStopped({ is_error, result });
-    for (const s of ['You’ve hit your weekly limit · resets Dec 7 at 9:30am', "You've hit your Opus limit", 'Not logged in · Please run /login', 'Your organization has disabled Claude subscription access for Claude Code', 'OAuth token has expired', 'You’re out of extra usage · resets 3pm', 'Your org is out of usage · contact your admin', 'Your organization is out of usage credits for Claude Code', 'Credit balance is too low', 'Fable 5 requires usage credits', 'Failed to authenticate: OAuth token revoked.']) assert.ok(says(s), s);
+    for (const s of ['You’ve hit your weekly limit · resets Dec 7 at 9:30am', "You've hit your Opus limit", 'Not logged in · Please run /login', 'Your organization has disabled Claude subscription access for Claude Code', 'OAuth token has expired', 'You’re out of extra usage · resets 3pm', 'Your org is out of usage · contact your admin', 'Your organization is out of usage credits for Claude Code', 'Credit balance is too low', 'Fable 5 requires usage credits', 'Failed to authenticate: OAuth token revoked.', 'Failed to authenticate. API Error: 401 OAuth access token is invalid.']) assert.ok(says(s), s);
     assert.ok(!says('The API limit is in limits.md: You’ve hit your weekly limit is its message.', false));
     assert.ok(!says('Overloaded'));
     assert.ok(!accountStopped(null));

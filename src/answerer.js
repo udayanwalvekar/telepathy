@@ -35,6 +35,7 @@ import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
 import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
 import { PassedOver, isCcd, namedCcdSoon, throughCcd } from './ccd.js';
+import { LOGIN_DEAD } from './claude-words.js';
 import { API_KEY, CCD_FULL, SAVED_ENDED, SIGNED_OUT, answererLogin, ccdSoon, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
@@ -343,7 +344,7 @@ const noAnswer = (out, signedOut, ownLogin = false) =>
       ? `the answerer's locks didn't hold (${out.wrong.join('; ')}), so it was stopped and nothing was sent`
       : out.killed
         ? `the answerer was stopped: ${out.killed}`
-        : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
+        : LOGIN_DEAD.test(String(out.result?.result ?? ''))
           ? signedOut()
           : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
 
@@ -353,7 +354,7 @@ function traceEnd(out, signal) {
   if (out.held) return ['stopped', { why: 'locks' }];
   if (out.killed === OUT_OF_TIME) return ['timeout', { why: 'timeout' }];
   if (out.wrong.length) return out.init ? ['stopped', { why: 'locks' }] : ['error', { why: 'claude' }];
-  return ['error', { why: /not logged in|run \/login/i.test(String(out.result?.result ?? '')) ? 'no-login' : 'claude' }];
+  return ['error', { why: LOGIN_DEAD.test(String(out.result?.result ?? '')) ? 'no-login' : 'claude' }];
 }
 
 /** The text that goes back to the asker: marked as answered for the owner, scrubbed, with the files used. */

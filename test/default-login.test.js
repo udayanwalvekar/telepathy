@@ -51,7 +51,7 @@ after(() => {
  * signed in or not. `email`: the address of this laptop's Claude Code account, `savedEmail` that of the saved login, as
  * `claude auth status` reports them. What it answers is in a file, so a test can change it between runs.
  */
-function standInClaude({ signedIn = true, tokenWorks = true, hook = false, apiKey = false, email = null, savedEmail = null } = {}) {
+function standInClaude({ signedIn = true, tokenWorks = true, refusal = 'Not logged in · Please run /login', hook = false, apiKey = false, email = null, savedEmail = null } = {}) {
   const dir = tmp('tp-login-bin-');
   const f = path.join(dir, 'claude');
   const log = path.join(dir, 'starts.jsonl');
@@ -81,7 +81,7 @@ if (args[0] === 'auth' && args[1] === 'status') {
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
 say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], permissionMode: 'dontAsk', apiKeySource: ${apiKey} && !own ? '/login managed key' : 'none' });
 if (${hook} && args.includes('--include-hook-events')) say({ type: 'system', subtype: 'hook_started', hook_name: 'UserPromptSubmit', hook_event: 'UserPromptSubmit' });
-say(signedIn ? { type: 'result', is_error: false, result: fs.readFileSync(${JSON.stringify(says)}, 'utf8') } : { type: 'result', is_error: true, result: 'Not logged in · Please run /login' });
+say(signedIn ? { type: 'result', is_error: false, result: fs.readFileSync(${JSON.stringify(says)}, 'utf8') } : { type: 'result', is_error: true, result: ${JSON.stringify(refusal)} });
 `,
     { mode: 0o755 },
   );
@@ -179,6 +179,9 @@ describe('the answerer’s Claude login', () => {
     fs.writeFileSync(path.join(l.home, 'answerer-login'), `${SAVED}\n`, { mode: 0o600 });
     const { record } = await answer(l, claude);
     assert.deepEqual([record.status, record.error], ['failed', SAVED_ENDED]);
+    // The same in Anthropic's own words for a login it refuses.
+    const refused = await answer(l, standInClaude({ tokenWorks: false, refusal: 'Failed to authenticate. API Error: 401 OAuth access token is invalid.' }));
+    assert.deepEqual([refused.record.status, refused.record.error], ['failed', SAVED_ENDED]);
     // `telepathy locks login forget` goes back to Claude Code's own login, which answers.
     const out = spawnSync(process.execPath, ['--no-warnings', CLI, 'locks', 'login', 'forget'], { env: { ...l.env, TELEPATHY_HOME: l.home, TELEPATHY_CLAUDE: claude.path }, encoding: 'utf8' });
     assert.equal(out.status, 0, out.stderr);
