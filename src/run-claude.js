@@ -288,7 +288,8 @@ export function prepareRun({ rid, home, userHome = os.homedir(), task, from_name
     writePrivate(systemPromptFile, systemPrompt({ owner, userHome, work }));
     const settings = runSettings({ home, userHome, servers: Object.keys(servers) });
     // The laptop's own login is for this Claude Code alone: a command it runs doesn't get the switch, so a `claude` in it
-    // finds no login, and signs nobody out.
+    // finds no login, and signs nobody out by accident. On purpose it still could (delete the keychain's item, or the
+    // file): a run has the person's own access, as they agreed.
     const switches = Object.keys(USUAL_LOGIN).filter(k => k in extraEnv);
     const forCommands = path.join(dir, 'commands.sh');
     if (switches.length) writePrivate(forCommands, `unset ${switches.join(' ')}\n`);
