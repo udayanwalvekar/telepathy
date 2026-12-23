@@ -139,7 +139,7 @@ Yes, for you and for your company. The board runs on a free account of your own.
 
 ### Can I use it at work?
 
-Yes. It's built for companies. Your whole team can use it for your own work, and you can change it to suit your team. The name has to stay Telepathy, and your copy has to stay inside your company.
+Yes. It's built for companies. Your whole team can use it for your own work, and you can change it to suit your team. The name has to stay Telepathy, and the credit to me has to stay on it.
 
 ### Can I sell it, or build on it and sell that?
 
@@ -322,4 +322,8 @@ Ask your Claude to invite your other laptop, and paste the whole line it gives y
 
 Free to use, for people and for companies. Not for selling, and neither is anything built on it.
 
-In legal terms, you can use it under either of two licences: PolyForm Noncommercial 1.0.0 for people, or PolyForm Internal Use 1.0.0 for companies and anyone else using it for their own work. Two conditions of mine go with both, whoever you are: no selling, and the name stays Telepathy. It's all in [LICENSE](LICENSE), and you can use earlier versions under these terms too.
+You can change it. The name stays Telepathy, the credit below stays on it, and your copy says that you changed it. If you give a copy to someone else, it has to be free and for a non-commercial purpose.
+
+The full terms are in [LICENSE](LICENSE). It's the Sustainable Use License, the one n8n uses, with my own terms on top about selling, the name and the credit.
+
+Telepathy, made by Udayan Walvekar. https://github.com/udayanwalvekar/telepathy
