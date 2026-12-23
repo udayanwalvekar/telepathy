@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanName, localTime } from '../plugin/hooks/core.js';
+import { ccdHere } from './claude-login.js';
 import { TelepathyError } from './client.js';
 import { lastHeard } from './code-red.js';
 import { readLocks } from './locks.js';
@@ -115,7 +116,7 @@ export function runWords(r) {
     case 'unknown':
       return `not sure how it ended${why ? `: ${why}` : ''}`;
     case 'not-started':
-      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working' }[r.why] ?? ''}`;
+      return `didn’t start${{ 'cannot-start': ': Claude couldn’t be started here', 'login-ended': ': this laptop’s own Claude login has stopped working', 'no-room': ': ccd couldn’t give it a Claude account with room' }[r.why] ?? ''}`;
     case 'stopping':
       return 'stopping';
     default:
@@ -136,12 +137,15 @@ async function helperRuns(home, what, { rid, ms = 3000 } = {}) {
 /** Whether a helper's process is there at all, answering or not. */
 const helperAlive = home => holderAlive(readJson(path.join(home, 'daemon.lock')));
 
+/** Whether a task here would have a Claude login: the one saved for it, else the person's ccd accounts (src/ccd.js). */
+const hasLogin = (home, { userHome = os.homedir(), path: PATH } = {}) => !!savedLogin(home) || !!ccdHere(readLocks(home).locks, { ...process.env, HOME: userHome, PATH: PATH ?? process.env.PATH });
+
 /** What this laptop's own files say when the helper doesn't. */
-function fromDisk(home, now) {
+function fromDisk(home, now, userHome) {
   const c = readConfig(home);
   const hour = hourOf(runRecords(home), now);
   const heard = lastHeard({ dir: home, identity: readJson(path.join(home, 'identity.json')) });
-  const code = !c.on ? 'not-on' : c.paused ? 'paused' : !savedLogin(home) ? 'no-login' : helperAlive(home) ? 'helper-silent' : 'no-helper';
+  const code = !c.on ? 'not-on' : c.paused ? 'paused' : !hasLogin(home, { userHome, path: c.path }) ? 'no-login' : helperAlive(home) ? 'helper-silent' : 'no-helper';
   return { on: c.on, paused: c.paused, code_red: 'unknown', heard, running: [], waiting: 0, starts_left: hour.left, next_at: hour.next_at, why_not: { code } };
 }
 
@@ -154,7 +158,7 @@ const asksFirst = home => {
 /** Everything `telepathy runs` knows: the helper's word when it answers, this laptop's files when it doesn't. */
 export async function runsState(home, { userHome = os.homedir(), now = Date.now(), helper } = {}) {
   const said = helper ?? (await helperRuns(home, 'status'));
-  const s = said ?? fromDisk(home, now);
+  const s = said ?? fromDisk(home, now, userHome);
   const me = readJson(path.join(home, 'identity.json'))?.pid ?? null;
   const records = runRecords(home);
   const from = new Map(records.map(r => [r.rid, r.from]));
@@ -173,7 +177,7 @@ export async function runsState(home, { userHome = os.homedir(), now = Date.now(
   const running = [...s.running, ...others].map(shape);
   const live = new Set(running.map(r => r.rid));
   const last = records
-    .filter(r => !live.has(r.rid) && !LIVE.includes(r.state) && !(r.state === 'not-started' && !['cannot-start', 'login-ended'].includes(r.why)))
+    .filter(r => !live.has(r.rid) && !LIVE.includes(r.state) && !(r.state === 'not-started' && !['cannot-start', 'login-ended', 'no-room'].includes(r.why)))
     .slice(0, 20)
     .map(r => ({ ...shape(r), why: r.why ?? null, ended_at: r.ended_at ?? null, words: runWords(r) }));
   const job = s.on ? jobState({ home, userHome }) : null;
@@ -259,7 +263,7 @@ export async function turnOn(home, { tools = [], path: PATH = process.env.PATH, 
   const did = readJson(path.join(home, 'identity.json'))?.did;
   if (!did)
     return { ok: false, code: 'not-joined', words: 'This laptop hasn’t joined a team yet. Paste your invite line into your Claude first, then turn it on. Nothing changed.' };
-  if (!savedLogin(home))
+  if (!hasLogin(home, { userHome, path: PATH }))
     return { ok: false, code: 'no-login', words: 'This laptop needs a Claude login of its own for this. In a terminal, run: telepathy locks login\nThen: telepathy runs on\nNothing changed.' };
   const have = Object.keys(ownServers(userHome));
   const named = [...new Set(tools)].sort();

@@ -35,7 +35,8 @@ joined, and from which laptop.
 Code is signed in needs nothing more. It uses none of the rest of Claude Code's folder: no settings, hooks, plugins, MCP
 servers or CLAUDE.md. Claude Code does tell it that account's email address: it's told never to share it, and an answer
 that has it waits for its person instead of going. Where Claude Code isn't signed in, setup and join say so in one line,
-and teammates' questions wait as cards until it is. To answer from a different Claude account: `telepathy locks login`,
+and teammates' questions wait as cards until it is. If they use ccd (1.15.0 or newer), the agent answers on their ccd
+accounts instead, by itself; `telepathy locks claude claude` keeps it to the plain login. To answer from a different Claude account: `telepathy locks login`,
 in a terminal. The owner also picks the folders it may read, since setup doesn't ask for them:
 `telepathy locks folders add <folder>`.
 
