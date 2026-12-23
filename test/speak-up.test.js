@@ -480,6 +480,7 @@ describe('who a change touches', () => {
     fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\nexec '${ssh}' -F '${bin}/config' "$@"\n`, { mode: 0o755 });
     const was = process.env.PATH;
     process.env.PATH = `${bin}:${was}`;
+    execFileSync(path.join(bin, 'ssh'), ['-G', 'github-work'], { stdio: 'ignore' }); // a brand-new program's first start can be slow on a busy Mac
     try {
       for (const r of ['git@github-work:acme/web.git', 'git@github_work:acme/web.git', 'git@github.com-work:Acme/Web', 'ssh://git@github-work/acme/web', 'blocked:acme/web']) assert.equal(await su.addressIn(r), 'github.com/acme/web', r);
       assert.equal(await su.addressIn('git@team:acme/web'), 'git.client.com/acme/web'); // called "team", and it's a client's
