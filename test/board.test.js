@@ -92,6 +92,15 @@ describe('Step 4: the board in a browser', () => {
     assert.equal(fs.readFileSync(new URL('../convex/boardPage.ts', import.meta.url), 'utf8'), ts, 'run npm run build:board');
   });
 
+  it('the maker’s credit is on the board in short, linked, the way LICENSE asks', async () => {
+    const { script } = await buildBoard();
+    // One link: the words, the address, a new tab and no referrer, around UW.
+    const link = script.match(/"a\.uw",\{([^{}]*(?:\$\{[^{}]*\}[^{}]*)*)\},"UW"/)?.[1] ?? '';
+    for (const part of ['href:"https://github.com/udayanwalvekar/telepathy"', 'target:"_blank"', 'rel:"noopener noreferrer"', 'title:', '"aria-label":'])
+      assert.ok(link.includes(part), `the UW link has ${part}`);
+    assert.ok(script.includes('Telepathy, made by Udayan Walvekar'));
+  });
+
   it('the link is the sign-in: the browser is in at once as its person, with no code; without a link nothing is readable', async () => {
     // Before any link: a made-up pass reads nothing and writes nothing.
     const http = new ConvexHttpClient(team.url);
