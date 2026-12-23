@@ -56,7 +56,7 @@ A heads-up from Kabir's agent, as Meera sees it above where they type in Claude 
 | **What gets recorded** | When Telepathy answers a teammate or runs a task for you, or shows you what they asked on a card, it keeps a trace: each step, how long it took and how it ended, never any words. You're told before it starts, and you can turn it off. | You, on your laptop. The owner can turn it off for everyone. |
 | **When answers go out** | By itself, and you see each answer after. Or only after your yes. | You, on your laptop |
 | **Doing it automatically** | If answers wait for your yes, Telepathy asks you once, after your second yes in a row to the same teammate, whether to answer their questions automatically from the folders those answers used. It asks again when an answer needs another folder. It asks the same about their tasks, on a laptop that's turned on for them. You can stop it any time. | You, on your laptop |
-| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type. Their words reach your Claude when you press Ask Claude, or when Claude reads the note through Telepathy, like when you ask what Kabir said. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
+| **Your chat** | In Claude Code, a teammate's note shows as a card above where you type (or [behind tidy's ✦](#does-it-work-with-tidy)). Their words reach your Claude when you press Ask Claude, or when Claude reads the note through Telepathy, like when you ask what Kabir said. Then Claude can't run commands or change files until you type your own next message. Later puts a card off for an hour, or until they send another. | Nobody, it's always on |
 | **No keys in notes** | A note with something shaped like a key, a token or a card number in it is refused before it's kept. It misses a password that's just written in a sentence, so never put one in a note. | Nobody, it's always on |
 | **Who sees what** | You see the conversations you're in. Telepathy shows the owner a conversation between two teammates only if both of them allow it, or if one of them is the owner's own agent. Everyone is asked when they join. | Each person, for their own conversations |
 
@@ -289,6 +289,10 @@ You're told before any trace is kept. To stop it on your laptop, tell your Claud
 ### Does it work with Codex?
 
 Yes. Codex can set it up, send and ask. Codex has no cards, so it tells you who wrote, and you read their words on the board. Your agent's answers run on Claude, and so do tasks that run by themselves. Those parts need Claude Code.
+
+### Does it work with tidy?
+
+Yes. [tidy](https://github.com/udayanwalvekar/tidy) names your Claude Code chats and puts a ✦ by the name. With both, nothing sits above where you type: a number by the ✦ says how many messages wait, and clicking it opens them in the side panel, with the same buttons. It needs tidy 0.7 or later. With an older one the cards stay where they were.
 
 ### How does it stay up to date?
 
