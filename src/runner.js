@@ -23,9 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
+import { RUN_HELD, accountEmails, heldFor } from './account-email.js';
 import { accountStopped, ccdEnv } from './ccd.js';
-import { ccdHere, ccdSoon } from './claude-login.js';
-import { readLocks, savedLogin } from './locks.js';
+import { ccdHere, ccdSoon, personEnv } from './claude-login.js';
+import { readLocks, savedLogin, usesSavedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
 import { hiddenError } from './client.js';
 import { checkRunStart, outcome, prepareRun, removeRunFolder, resultText } from './run-claude.js';
@@ -672,6 +673,12 @@ export class Runner {
     const { rec, q, trace } = run;
     const out = outcome(run.result);
     let { text } = resultText({ ends: out.ends, body: out.body, owner: this.owner });
+    // A run signs in with the saved login: the address of that account, if Claude Code can name it, never goes.
+    const held = heldFor(text, await this.accountEmails(), { unknown: 'go' });
+    if (held) {
+      this.log('held', { rid: rec.rid, why: held });
+      text = resultText({ ends: out.ends, body: RUN_HELD, owner: this.owner }).text;
+    }
     const step = trace?.step('send');
     const until = Date.now() + 60_000;
     for (;;) {
@@ -701,6 +708,21 @@ export class Runner {
     step?.end('ok');
     Object.assign(rec, { state: out.ends, why: out.why ?? null, told: true });
     trace?.finish(out.ends === 'failed' ? 'error' : 'ok', out.ends === 'failed' ? { why: 'claude' } : {});
+  }
+
+  /** The address(es) of the account runs sign in with, as Claude Code itself reports them (src/account-email.js): signed in
+   * as a run is, with the saved login in a folder of its own. Only for plain claude; null when they can't be read. */
+  async accountEmails() {
+    const token = savedLogin(this.home);
+    if (!token || !usesSavedLogin(this.command)) return null;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-status-'));
+    try {
+      // As a run's own Claude Code is started (src/run-claude.js RUN_ENV): no traffic it doesn't need, no update.
+      const env = { ...personEnv(process.env), HOME: this.userHome, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ...this.extraEnv };
+      return await accountEmails({ command: this.command, env, cwd: dir, token });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   /** Runs that ended without a result: the board is told, again and again until it has heard. */

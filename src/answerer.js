@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
 import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
-import { PassedOver, ccdTooOld, isCcd, throughCcd } from './ccd.js';
+import { PassedOver, ccdTooOldSoon, isCcd, throughCcd } from './ccd.js';
 import { API_KEY, CCD_FULL, SAVED_ENDED, SIGNED_OUT, answererLogin, ccdSoon, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
@@ -779,8 +779,8 @@ export class Answerer {
     try {
       const ccd = login.kind === 'claude-code' && !this.claude ? await ccdSoon(locks, this.env) : null; // a saved login comes first
       if (ccd) login = { kind: 'ccd', ccd };
-      const old = login.kind === 'command' ? ccdTooOld(command, this.env) : null;
-      if (old) return { run, out: { wrong: [], result: null, events: [], stderr: '', code: null, killed: null }, reads: [], emails, failed: old };
+      const old = login.kind === 'command' ? await ccdTooOldSoon(command, this.env) : null;
+      if (old) return { run, out: { wrong: [], result: null, events: [], stderr: '', code: null, killed: null }, reads: [], emails, unknown: 'go', failed: old };
       const work = path.join(runDir, 'work'); // its own empty working folder
       fs.mkdirSync(work, { mode: 0o700 });
       const readerConfig = path.join(runDir, 'reader.json');
@@ -845,13 +845,15 @@ export class Answerer {
     }
     const bad = out.wrong.length || !out.result || out.result.is_error || out.killed;
     // What it wrote, checked for the account's email before any caller can send it: held, it's gone, and its person gets the question.
-    out.held = bad ? null : heldFor(out.result.result, emails);
+    // On a saved login, ccd or a named launcher (their own folders) Claude Code has no address to give: an unknown one holds nothing there.
+    const unknown = login.kind === 'claude-code' ? 'like' : 'go';
+    out.held = bad ? null : heldFor(out.result.result, emails, { unknown });
     if (out.held) {
       out.result = { ...out.result, result: '' };
       this.log('held', { ...what, run, why: out.held });
     }
     const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(full && login.kind === 'command' && !out.killed ? CCD_FULL : noAnswer(out, () => this.signedOut(command, login, full), login.kind === 'claude-code')) : null;
-    return { run, out, reads: this.reads(run), emails, failed };
+    return { run, out, reads: this.reads(run), emails, unknown, failed };
   }
 
   async run(m, rec, locks, trace, plan, earlier = []) {
@@ -892,7 +894,7 @@ export class Answerer {
     const ours = list => list.filter(c => c.tool?.startsWith(`mcp__${SERVER}__`)).length;
     const folders = foldersUsed(reads, locks.folders, ours(calls) - ours(denied));
     // The account's email stays with the record, on this laptop only, so a draft sent later is checked again (deliver).
-    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init), account_emails: ran.emails ?? null });
+    Object.assign(rec, { run, files, folders, refused, calls, denied, start: summarizeStart(out.init), account_emails: ran.emails ?? null, email_unknown: ran.unknown });
     if (stop.signal.aborted || out.held || out.wrong.length || !out.result || out.result.is_error || out.killed) {
       const why = stop.signal.aborted
         ? stop.signal.reason === STOPPING
@@ -950,8 +952,10 @@ export class Answerer {
   /** Sends an answer as a reply to its question, marked as answered for the owner. */
   async deliver(rec, how, edited, trace) {
     const body = edited !== undefined ? edited : rec.answer;
-    // What the run wrote is checked again where it's sent (the person's own edit is theirs): never the account's email.
-    const held = edited === undefined ? heldFor(body, rec.account_emails ?? null) : null;
+    const { text, count } = answerText({ owner: this.owner, body, files: rec.files ?? [], how });
+    // What goes is checked again where it's sent, file names and all (the person's own edit is theirs): never the
+    // account's email. A record from before this check counts as one whose address isn't known.
+    const held = edited === undefined ? heldFor(text, rec.account_emails ?? null, { unknown: rec.email_unknown ?? 'like' }) : null;
     if (held) {
       Object.assign(rec, { status: 'failed', error: heldWords(held), answer: '' });
       this.save(rec);
@@ -959,7 +963,6 @@ export class Answerer {
       trace?.finish('stopped', { why: 'locks' });
       throw Object.assign(new Error(`Not sent: ${heldWords(held)}.`), { code: 'held' });
     }
-    const { text, count } = answerText({ owner: this.owner, body, files: rec.files ?? [], how });
     const step = trace?.step('send');
     const sent = await this.backend.send(rec.from, text, { kind: 'result', replyTo: rec.qid, trace: rec.trace });
     step?.end();

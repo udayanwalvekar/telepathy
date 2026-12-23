@@ -20,7 +20,7 @@
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { ccdTooOld, findCcd, isCcd, lookForCcd } from './ccd.js';
+import { ccdAccounts, ccdTooOld, findCcd, isCcd, lookForCcd } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
 /** The only variables of the person's environment that Claude Code gets from the answerer (and the sign-in check). */
@@ -91,6 +91,14 @@ export const API_KEY = 'Claude Code on this laptop signs in with an API key, and
 /** Said wherever a person hears that their agent answers for them (setup, join, `telepathy locks`), only while it can't. */
 export const LOGIN_FIRST = 'Your agent can’t answer teammates yet: Claude Code isn’t signed in on this laptop. Sign in once (in a terminal: claude auth login), and it answers from then on.';
 export const API_KEY_FIRST = `Your agent can’t answer teammates yet: ${API_KEY}`;
+/** LOGIN_FIRST for a person whose chats sign in through ccd: those chats are signed in, Claude Code's own login isn't. */
+export const LOGIN_FIRST_CCD = 'Your agent can’t answer teammates yet: it signs in with Claude Code’s own login on this laptop, not the one your chats get from ccd, and that isn’t signed in. Sign it in once (in a terminal: claude auth login), or save a login for answers: telepathy locks login';
+/** The same, when ccd is here and only too old to be used (src/ccd.js): then a newer one is all it takes. */
+export const LOGIN_FIRST_OLD_CCD = 'Your agent can’t answer teammates yet. It can use your ccd accounts once ccd is up to date: run `ccd update` in a terminal.';
+/** Whether the chat this runs in signs in through ccd (its settings are in the environment). Only for words. */
+const viaCcd = env => Object.keys(env ?? {}).some(k => k.startsWith('CCD_'));
+
+const signedOutWords = (l, env) => (mayUseCcd(l, env) && ccdAccounts(env) && ccdTooOld(['ccd'], env) ? LOGIN_FIRST_OLD_CCD : viaCcd(env) ? LOGIN_FIRST_CCD : LOGIN_FIRST);
 
 /** LOGIN_FIRST (or API_KEY_FIRST), or null when the answerer has a login: one saved, a command that signs in its own
  * way, Claude Code signed in, or Claude Code that can't say. */
@@ -98,7 +106,7 @@ export function loginFirst(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   if (answererLogin(home, command, () => ccdHere(l, env)).kind !== 'claude-code') return null;
   const s = claudeCodeLogin(command, env);
-  return s === 'signed-out' ? LOGIN_FIRST : s === 'api-key' ? API_KEY_FIRST : null;
+  return s === 'signed-out' ? signedOutWords(l, env) : s === 'api-key' ? API_KEY_FIRST : null;
 }
 
 /** `telepathy locks` when ccd is used by itself: what it does, and how to have it not. */
@@ -118,12 +126,12 @@ export const KEEPS_EMAIL = 'It knows that account’s email address: it’s told
 export function loginWords(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   const { kind } = answererLogin(home, command, () => ccdHere(l, env));
-  if (kind === 'saved') return `It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`;
+  if (kind === 'saved') return 'It signs in with the Claude login you saved for it.';
   if (kind === 'ccd') return CCD_WORDS;
   if (isCcd(command)) return ccdTooOld(command, env) ?? 'It signs in with your ccd accounts, whichever has room.';
   if (kind === 'command') return `It signs in the way ${path.basename(command[0])} does.`;
   const s = claudeCodeLogin(command, env);
-  return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': LOGIN_FIRST, 'api-key': API_KEY_FIRST }[s] ?? null;
+  return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': signedOutWords(l, env), 'api-key': API_KEY_FIRST }[s] ?? null;
 }
 
 /** The answer's error when the saved login stopped working: save a new one, or go back to Claude Code's own. */

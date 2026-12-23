@@ -87,10 +87,16 @@ async function versionSoon(file, env, ms) {
  * their own "claude_args" into a locked run. */
 export function ccdTooOld(command, env = process.env) {
   if (!isCcd(command)) return null;
-  const files = path.isAbsolute(command[0]) ? [command[0]] : String(env.PATH ?? '').split(path.delimiter).filter(d => path.isAbsolute(d)).map(d => path.join(d, command[0]));
-  const version = files.map(f => versionAt(f, plainEnv(env), ASK_MS)).find(Boolean);
+  const version = named(command, env).map(f => versionAt(f, plainEnv(env), ASK_MS)).find(Boolean);
   return version && !newEnough(version) ? `ccd ${version} is too old for this: run \`ccd update\` once` : null;
 }
+
+/** The same without putting anything on hold, for the helper. */
+export async function ccdTooOldSoon(command, env = process.env) {
+  if (isCcd(command)) for (const f of named(command, env)) if (await versionSoon(f, plainEnv(env), ASK_MS)) break;
+  return ccdTooOld(command, env);
+}
+const named = ([word], env) => (path.isAbsolute(word) ? [word] : String(env.PATH ?? '').split(path.delimiter).filter(d => path.isAbsolute(d)).map(d => path.join(d, word)));
 
 const plainEnv = env => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? os.homedir(), LANG: env.LANG ?? 'en_US.UTF-8' });
 

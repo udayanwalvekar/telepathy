@@ -3,9 +3,16 @@
 // for it. Two locks, both in every run (Answerer.locked) and again where an answer is sent (Answerer.deliver):
 //
 //   - the model is told never to write it (NO_ACCOUNT_EMAIL, added to every run's instructions);
-//   - every text a run writes is checked before anything goes: with the address known (Claude Code itself says it, in
-//     `claude auth status`, signed in the same way as the run), any form of it (case, spaces, punctuation, "at" and
-//     "dot" spelt out) holds the answer for its person; with the address unknown, any email-like text does.
+//   - every text a run writes is checked before anything goes. With the address known (Claude Code itself says it, in
+//     `claude auth status`, signed in the same way as the run), the address in its own shape holds the answer for its
+//     person: its parts in order, with an at-form between name and domain (@, at, at sign, (at), [at], _at_) and a
+//     dot-form at each dot (., dot, period, point, (dot), [dot], _dot_), in any case, with spaces, underscores or dashes
+//     around them; and the same with all spaces taken out ("z z d o t ..."). Unknown on this laptop's Claude Code login,
+//     a real-looking address does (no spaces in it; not git@ remotes, nor package@version). Unknown on a saved login or a
+//     named launcher (their own folders, where Claude Code has no address to give), nothing is held for that.
+//
+// Still possible, and only the instruction covers it: the name part alone, name and domain given apart, the address
+// backwards or encoded, or a code agreed with the agent.
 //
 // A held answer is never sent: the question comes back to its person as a card that says why.
 import { spawn } from 'node:child_process';
@@ -16,22 +23,25 @@ export const NO_ACCOUNT_EMAIL =
 
 /** Said on the card of an answer that was held. */
 export const HELD = 'its answer had the email address of the Claude account it runs as, so it waits for you and nothing was sent';
+export const RUN_HELD = 'What it found isn’t here: it had the email address of the Claude account it runs as.';
 export const HELD_UNKNOWN = 'its answer had an email address in it, and Telepathy couldn’t tell whether it’s that of the Claude account it runs as, so it waits for you and nothing was sent';
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-// Email-like text, written plainly or spelt out: "a@b.c", "a (at) b (dot) c", "a at b dot c", "a＠b．c".
-const LIKE = [
-  /[\w.+-]+\s*(?:@|＠|\(at\)|\[at\]|\{at\}|<at>)\s*[\w-]+(?:\s*(?:\.|．|\(dot\)|\[dot\]|\{dot\}|<dot>|\sdot\s)\s*[\w-]+)+/i,
-  /[\w.+-]+\s+at\s+[\w-]+(?:\s+dot\s+[\w-]+)+/i,
-];
+// A real-looking address: its ending is letters, and no ":", "/", "-", letter or ".word" follows it (so not
+// git@github.com:org/repo, react@18.2.0, actions/checkout@v4.1.1 or user@host.internal:5432).
+const REAL = /(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w:/-]|\.\w)/g;
+const real = text => [...String(text ?? '').normalize('NFKC').matchAll(REAL)].filter(m => !/^git@/i.test(m[0]));
 
-/** Lowercase, "at" and "dot" as words out, then everything but letters and digits: how an address is looked for. */
-const squash = s =>
-  String(s ?? '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\b(?:at|dot)\b/g, '')
-    .replace(/[^\p{L}\p{N}]/gu, '');
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const AROUND = '[\\s_-]*';
+const AT = `${AROUND}(?:@|at${AROUND}sign|at|\\(at\\)|\\[at\\]|\\{at\\}|<at>)${AROUND}`;
+const DOT = `${AROUND}(?:\\.|dot|period|point|\\(dot\\)|\\[dot\\]|\\{dot\\}|<dot>)${AROUND}`;
+/** The address in its own shape: its parts in order, an at-form at the @, a dot-form at each dot. */
+const shapeOf = email => {
+  const [name, domain = ''] = email.toLowerCase().split('@');
+  const part = p => p.split('.').filter(Boolean).map(escape).join(DOT);
+  return new RegExp(`${part(name)}${AT}${part(domain)}`, 'i');
+};
 
 /** Every email address in a value (strings, nested objects and lists), lowercased, without repeats. */
 export function emailsIn(value, out = new Set()) {
@@ -40,23 +50,27 @@ export function emailsIn(value, out = new Set()) {
   return [...out];
 }
 
+/** Whether a text has this address, as written or disguised in its own shape, also with every space taken out. */
+function hasAddress(text, email) {
+  const t = String(text ?? '').normalize('NFKC');
+  const shape = shapeOf(email);
+  return shape.test(t) || shape.test(t.replace(/\s+/g, ''));
+}
+
 /**
- * Why a text written by a run must not go: 'account-email' (it has the account's address, in any form), 'email-like'
- * (the address isn't known, and it has something like one), or null. `emails`: the account's addresses, or null when
- * they couldn't be read.
+ * Why a text written by a run must not go: 'account-email' (it has the account's address), 'email-like' (the address
+ * isn't known, and it has a real-looking one), or null. `emails`: the account's addresses, or null when they couldn't be
+ * read; `unknown`: what an unknown address means, 'like' (this laptop's Claude Code login: hold a real-looking address)
+ * or 'go' (a saved login or a named launcher: hold nothing for that).
  */
-export function heldFor(text, emails) {
-  const body = String(text ?? '');
-  if (Array.isArray(emails) && emails.length) {
-    const t = squash(body);
-    return emails.some(e => squash(e).length >= 5 && t.includes(squash(e))) ? 'account-email' : null;
-  }
-  return LIKE.some(re => re.test(body)) ? 'email-like' : null;
+export function heldFor(text, emails, { unknown = 'like' } = {}) {
+  if (Array.isArray(emails) && emails.length) return emails.some(e => hasAddress(text, e)) ? 'account-email' : null;
+  return unknown === 'like' && real(text).length ? 'email-like' : null;
 }
 export const heldWords = why => (why === 'account-email' ? HELD : HELD_UNKNOWN);
 
-/** Any email address in words that stay on this laptop (an error on a card), taken out all the same. */
-export const withoutEmails = text => LIKE.reduce((t, re) => t.replace(new RegExp(re.source, 'gi'), '[removed: email]'), String(text ?? ''));
+/** Any real-looking email address in words that stay on this laptop (an error on a card), taken out all the same. */
+export const withoutEmails = text => String(text ?? '').normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
 
 /**
  * The email address(es) of the account a run signs in with, as Claude Code itself reports them (`claude auth status

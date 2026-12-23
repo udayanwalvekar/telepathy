@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Answerer } from '../src/answerer.js';
-import { CCD_FULL, CCD_HELLO, CCD_WORDS, LOGIN_FIRST, SIGNED_OUT, loginFirst, loginSaid, loginWords } from '../src/claude-login.js';
+import { CCD_FULL, CCD_HELLO, CCD_WORDS, LOGIN_FIRST, LOGIN_FIRST_CCD, LOGIN_FIRST_OLD_CCD, SIGNED_OUT, loginFirst, loginSaid, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 
@@ -48,7 +48,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.en
 const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
 say({ type: 'system', subtype: 'init', cwd: process.cwd(), tools: ${JSON.stringify(READER_TOOLS)}, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], agents: [], skills: [], slash_commands: [], plugins: [], permissionMode: 'dontAsk', apiKeySource: 'none' });
 const how = own ? st.accounts[account] ?? 'signed-out' : st.signedIn ? 'ok' : 'signed-out';
-say({ type: 'result', is_error: how !== 'ok', result: { ok: 'Launch is on 14 January.', limit: ${JSON.stringify(LIMIT)}, 'signed-out': 'Not logged in · Please run /login' }[how] });
+say({ type: 'result', is_error: how !== 'ok', result: { ok: fs.existsSync(${JSON.stringify(path.join(person, 'says'))}) ? fs.readFileSync(${JSON.stringify(path.join(person, 'says'))}, 'utf8') : 'Launch is on 14 January.', limit: ${JSON.stringify(LIMIT)}, 'signed-out': 'Not logged in · Please run /login' }[how] });
 `,
     { mode: 0o755 },
   );
@@ -140,6 +140,13 @@ describe('an answer on a laptop with ccd', () => {
     assert.doesNotMatch(l.sent.join(), /limit/);
   });
 
+  it('an answer with an email address or a package’s version in it goes: this way Claude Code has no address of the account’s to give', async () => {
+    const l = laptop();
+    fs.writeFileSync(path.join(l.person, 'says'), 'Write to help@acme.example, and use react@18.2.0.');
+    assert.equal((await l.ask()).status, 'sent');
+    assert.match(l.sent[0], /help@acme\.example/);
+  });
+
   it('every account used up or signed out: the laptop’s Claude Code login answers', async () => {
     const l = laptop({ accounts: { work: 'limit', mine: 'signed-out' } });
     assert.equal((await l.ask()).status, 'sent');
@@ -209,6 +216,11 @@ describe('an answer on a laptop with ccd', () => {
     assert.equal(loginSaid(l.home, undefined, l.env), LOGIN_FIRST, 'kept to the plain login, that one has to be signed in');
     const none = laptop({ ccd: 'none', signedIn: false });
     assert.equal(loginSaid(none.home, undefined, none.env), LOGIN_FIRST);
+    // ccd here but too old, and no other login: the one step that fixes it. Kept to the plain login, that one's step.
+    const old = laptop({ version: '1.14.1', signedIn: false });
+    const chat = { ...old.env, PATH: `${path.dirname(old.at)}:${old.env.PATH}`, CCD_ACCOUNT: 'work' };
+    assert.equal(loginSaid(old.home, undefined, chat), LOGIN_FIRST_OLD_CCD);
+    assert.equal(loginSaid(old.home, { ...DEFAULT_LOCKS, claude: ['claude'] }, chat), LOGIN_FIRST_CCD);
     const plain = laptop({ ccd: 'none' });
     assert.equal(loginSaid(plain.home, undefined, plain.env), null, 'ccd is never mentioned to someone who doesn’t have it');
   });
