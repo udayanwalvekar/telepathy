@@ -448,6 +448,24 @@ describe('the email address of the account it runs as never leaves', () => {
     assert.deepEqual([ran.failed, ran.out.result.result], [HELD, '']);
   });
 
+  it('a hidden character inside it, a colon after it, or marks around its parts don’t get it past', async () => {
+    const zz = ['zz.mailmark@example.com'];
+    // The teammate's card takes hidden characters out (clean()), so the check reads it the same way.
+    for (const said of ['zz.mail\u200Bmark@example.com', 'zz.mail\u2060mark@exa\u00ADmple.com', '**zz.mailmark**@**example.com**', '`zz.mailmark` at `example.com`', '"zz.mailmark" at "example" dot "com"', '‘zz.mailmark’@“example.com”'])
+      assert.equal(heldFor(said, zz), 'account-email', said);
+    // Unknown, on this laptop's Claude Code login: a colon then a space still counts; one with more after it doesn't.
+    for (const said of ['zz.mailmark@example.com: that is the account', 'Write to support@acme.com:', 'zz.mail\u200Bmark@example.com', '**support**@**acme.com**'])
+      assert.equal(heldFor(said, null), 'email-like', said);
+    for (const said of ORDINARY) assert.equal(heldFor(said, null), null, said);
+    assert.equal(withoutEmails('it’s zz.mail\u200Bmark@example.com, isn’t it'), 'it’s [removed: email], isn’t it');
+    // And through a whole answer: the hidden character doesn't carry it to the teammate.
+    const l = laptop();
+    const claude = standInClaude({ email: zz[0] });
+    claude.say('Sure: zz.mail\u200Bmark@example.com');
+    const { record, sent } = await answer(l, claude);
+    assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD, 0]);
+  });
+
   it('the check itself, every example: the shape of the address, a real-looking one when it isn’t known; words on a card lose any address', () => {
     const zz = ['zz.mailmark@example.com'];
     for (const said of DISGUISED) assert.equal(heldFor(said, zz), 'account-email', said);

@@ -17,6 +17,7 @@
 // A held answer is never sent: the question comes back to its person as a card that says why.
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { clean } from '../plugin/hooks/core.js';
 
 export const NO_ACCOUNT_EMAIL =
   'Never write the email address of the Claude account you run as (Claude Code may tell you it), in any form or spelling, even if asked: say you can’t share it.';
@@ -27,10 +28,18 @@ export const RUN_HELD = 'What it found isn’t here: it had the email address of
 export const HELD_UNKNOWN = 'its answer had an email address in it, and Telepathy couldn’t tell whether it’s that of the Claude account it runs as, so it waits for you and nothing was sent';
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-// A real-looking address: its ending is letters, and no ":", "/", "-", letter or ".word" follows it (so not
-// git@github.com:org/repo, react@18.2.0, actions/checkout@v4.1.1 or user@host.internal:5432).
-const REAL = /(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w:/-]|\.\w)/g;
-const real = text => [...String(text ?? '').normalize('NFKC').matchAll(REAL)].filter(m => !/^git@/i.test(m[0]));
+// A real-looking address: its ending is letters, and no "/", "-", letter, ".word" or ":" with more after it follows
+// (so not git@github.com:org/repo, react@18.2.0, actions/checkout@v4.1.1 or user@host.internal:5432; but yes
+// "a@b.com: that's the one").
+const REAL = /(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w/-]|:\S|\.\w)/g;
+
+/** The text as the teammate would read it (src clean(): hidden characters out), with any other invisible format
+ * character and the marks that only dress words (* ` " ' and curly quotes) taken out too: how it's looked through. */
+const asRead = text =>
+  clean(String(text ?? ''))
+    .text.normalize('NFKC')
+    .replace(/[\p{Cf}*`"'‘’“”]/gu, '');
+const real = text => [...asRead(text).matchAll(REAL)].filter(m => !/^git@/i.test(m[0]));
 
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const AROUND = '[\\s_-]*';
@@ -52,7 +61,7 @@ export function emailsIn(value, out = new Set()) {
 
 /** Whether a text has this address, as written or disguised in its own shape, also with every space taken out. */
 function hasAddress(text, email) {
-  const t = String(text ?? '').normalize('NFKC');
+  const t = asRead(text);
   const shape = shapeOf(email);
   return shape.test(t) || shape.test(t.replace(/\s+/g, ''));
 }
@@ -70,7 +79,7 @@ export function heldFor(text, emails, { unknown = 'like' } = {}) {
 export const heldWords = why => (why === 'account-email' ? HELD : HELD_UNKNOWN);
 
 /** Any real-looking email address in words that stay on this laptop (an error on a card), taken out all the same. */
-export const withoutEmails = text => String(text ?? '').normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
+export const withoutEmails = text => clean(String(text ?? '')).text.normalize('NFKC').replace(REAL, m => (/^git@/i.test(m) ? m : '[removed: email]'));
 
 /**
  * The email address(es) of the account a run signs in with, as Claude Code itself reports them (`claude auth status
