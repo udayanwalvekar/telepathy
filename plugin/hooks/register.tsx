@@ -19,6 +19,7 @@ import {
   LOCK0,
   NO_HELPER,
   TOOLS_OFF,
+  TOOLS_OFF_LINE,
   ago,
   arrivedWords,
   clean,
@@ -201,7 +202,7 @@ async function handle($: $, raw: string) {
     heard = new Set([...(heard ?? []), ...list.map(n => n.id)])
     panelDrawn = false
     await update($, notes, () => list)
-    const said = withTidy ? arrivedWords(came) : null
+    const said = withTidy ? arrivedWords(came, folded) : null
     if (said) void sayArrived($, said)
     // A reply box or an open note that another chat took, or that was dealt with, goes too.
     const ids = new Set(list.map(n => n.id))
@@ -657,13 +658,11 @@ type Els = ReturnType<EngineInterface['ui']['resolve']>
 
 const isLocked = (held: Lock) => held.on || held.entering.length > 0
 
-/** What the person has to know whatever else is on screen, one thing at a time: tools are off, or notes can't arrive. */
-function troubleOf(status: LineInfo, locked: boolean): { glyph: string; words: string } | null {
-  if (locked) return { glyph: '⏸', words: TOOLS_OFF }
-  if (status.state === 'cut-off') return { glyph: '⚠', words: CUT_OFF }
-  if (status.state === 'no-helper') return { glyph: '⚠', words: NO_HELPER }
-  if (status.state === 'offline' && status.why === 'clock') return { glyph: '⚠', words: CLOCK_OFF }
-  return null
+/** What the person has to know whatever else is on screen: tools are off, or notes can't arrive. */
+function troubles(status: LineInfo, locked: boolean): { glyph: string; words: string }[] {
+  const line =
+    status.state === 'cut-off' ? CUT_OFF : status.state === 'no-helper' ? NO_HELPER : status.state === 'offline' && status.why === 'clock' ? CLOCK_OFF : ''
+  return [...(locked ? [{ glyph: '⏸', words: TOOLS_OFF }] : []), ...(line ? [{ glyph: '⚠', words: line }] : [])]
 }
 
 /**
@@ -683,6 +682,7 @@ async function tidyHasRoom($: $): Promise<boolean> {
 // person has to know is a line under it, which nothing folds; and a note that comes is said once, as its card isn't there
 // to be seen until they open the ✦.
 let withTidy = false
+let folded = false // what is above the prompt is folded away, tidy's ✦ with it
 let panelDrawn = false // the cards were drawn in the panel since the list last changed: it's open
 async function sayArrived($: $, words: string) {
   await $.clock.sleep(500)
@@ -849,8 +849,8 @@ async function drawCards($: $, els: Els, at: { in: 'band' | 'panel'; columns: nu
   const { list, status, locked, replyId, editId, ask, auto } = await waitingNow($)
   const pick = await read($, choosing)
   const stopped = await read($, autoOff)
-  const trouble = panel ? null : troubleOf(status, locked) // with tidy it's a line under the prompt (sayTrouble)
-  if (!list.length && !ask && !auto && !trouble) return null
+  const trouble = panel ? [] : troubles(status, locked) // with tidy it's a line under the prompt (sayTrouble)
+  if (!list.length && !ask && !auto && !trouble.length) return null
 
   const { Box, Button, Input, Text } = els
   const now = await $.clock.now()
@@ -1299,11 +1299,11 @@ async function drawCards($: $, els: Els, at: { in: 'band' | 'panel'; columns: nu
 
   return (
     <Box flexDirection="column" gap={panel ? 1 : 0}>
-      {trouble && (
+      {trouble.map(t => (
         <Text color="warning" wrap="truncate-end">
-          {`▌ ${trouble.glyph} ${trouble.words}`}
+          {`▌ ${t.glyph} ${t.words}`}
         </Text>
-      )}
+      ))}
       {list.slice(0, SHOWN).map(card)}
       {list.length > SHOWN && (
         <Text dimColor>{`${panel ? '' : '  '}+ ${list.length - SHOWN} more note${list.length - SHOWN === 1 ? '' : 's'}`}</Text>
@@ -1457,11 +1457,17 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    withTidy = await tidyHasRoom($)
-    const trouble = troubleOf(await read($, line), isLocked(await read($, lock)))
-    sayTrouble($, withTidy && trouble ? trouble.words.replace(/^Telepathy: /, '') : '')
-    band = undefined
-    if (e.props.hasSurvey || withTidy) return next(e)
+    const hosted = await tidyHasRoom($)
+    // Another screen on the same chat (a phone, the desktop app) has no ✦ and draws the cards itself: what's said in
+    // the terminal goes by the terminal's drawing alone.
+    if (e.surface === 'terminal') {
+      withTidy = hosted
+      folded = e.props.isCollapsed
+      const trouble = troubles(await read($, line), isLocked(await read($, lock)))
+      sayTrouble($, hosted ? trouble.map(t => (t.words === TOOLS_OFF ? TOOLS_OFF_LINE : t.words.replace(/^Telepathy: /, ''))).join(' ') : '')
+      band = undefined
+    }
+    if (e.props.hasSurvey || hosted) return next(e)
     band = e.requestId
     return (await drawCards($, $.ui.resolve(e), { in: 'band', columns: e.props.bodyColumns, isFocused: e.props.isFocused })) ?? next(e)
   })
@@ -1475,7 +1481,7 @@ export const register: Register = on => {
   })
   on('ui.render', { plugin: 'telepathy', component: 'messages' }, async ($, e, next) => {
     panelDrawn = true
-    return (await drawCards($, $.ui.resolve(e), { in: 'panel', columns: e.props.columns })) ?? next(e)
+    return (await drawCards($, $.ui.resolve(e), { in: 'panel', columns: e.props.columns, isFocused: e.props.isFocused })) ?? next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

@@ -40,10 +40,12 @@ export function firstWord(name: unknown): string
 export function receiptWords(r: { to_name?: string; kind?: string; how?: string; heads_up?: boolean }): string
 export function laterLine(putOff: { from_name?: string; until: number }[] | undefined, now: number): string | null
 export const TOOLS_OFF: string
+export const TOOLS_OFF_LINE: string
 export const CUT_OFF: string
 export const NO_HELPER: string
 export const CLOCK_OFF: string
 export function hasWords(tree: unknown): boolean
 export function arrivedWords(
   came: readonly { from_name?: string; kind: string; verified: boolean; heads_up?: boolean; board_line?: string; settled?: boolean }[],
+  folded?: boolean,
 ): string | null

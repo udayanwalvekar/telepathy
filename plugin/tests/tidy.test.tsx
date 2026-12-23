@@ -51,7 +51,7 @@ const tidy = {
         <Box flexDirection="column">
           <Text>count:</Text>
           {await $.ui.render({ plugin: 'telepathy', component: 'badge', props: {} })}
-          {await $.ui.render({ plugin: 'telepathy', component: 'messages', props: { columns: 55 } })}
+          {await $.ui.render({ plugin: 'telepathy', component: 'messages', props: { columns: 55, isFocused: e.props.isFocused } })}
         </Box>
       )
     })
@@ -169,6 +169,14 @@ test('a note that comes is said once: not what waited at the start, nor what the
   expect(s.toasts.length).toBe(1)
 })
 
+test('a note that comes while the row above the prompt is folded: how to bring the ✦ back is said', WITH, async ($, on) => {
+  const s = await start($, on, 'yes', [])
+  await shown($, { ...BAND, props: { ...BAND.props, isCollapsed: true } } as never)
+  await s.say({ type: 'view', notes: [NOTE] })
+  await s.clock.advance(1000)
+  expect(s.toasts).toEqual(['Kabir asks you something. Click “plugin panel hidden”, then ✦, to see it.'])
+})
+
 test('a laptop cut off from the team is a line under the prompt, and goes when it’s back', WITH, async ($, on) => {
   const s = await start($, on)
   await shown($, BAND)
@@ -178,6 +186,32 @@ test('a laptop cut off from the team is a line under the prompt, and goes when i
   await s.say({ type: 'line', state: 'live', me: 'Udayan' })
   await shown($, BAND)
   expect(s.status.at(-1)).toBe(undefined)
+})
+
+test('tools off and cut off at the same time: both are said, what to do first', WITH, async ($, on) => {
+  on('state.get', ($, e, next) =>
+    e.plugin === 'telepathy' && e.key === 'lock' ? ({ value: { value: { shape: 'lock-1', value: { on: true, entering: null, person: [], turn: null } }, version: 1 } } as never) : next(e),
+  )
+  const s = await start($, on)
+  await s.say({ type: 'line', state: 'cut-off' })
+  await shown($, BAND)
+  expect(s.status.at(-1)).toMatch(/^Tools are off until you type your own message.*cut off from the team/)
+  s.room = ''
+  const band = await shown($, BAND)
+  expect(band).toContain('Tools are off')
+  expect(band).toContain('cut off from the team')
+})
+
+test('another screen on the same chat, without the ✦, changes nothing said in the terminal', WITH, async ($, on) => {
+  const s = await start($, on)
+  await s.say({ type: 'line', state: 'cut-off' })
+  await shown($, BAND)
+  s.room = ''
+  expect(await shown($, { ...BAND, surface: 'desktop' } as never)).toContain('Kabir')
+  expect(s.status.at(-1)).toMatch(/cut off from the team/)
+  await s.say({ type: 'view', notes: [NOTE, HEADS_UP] })
+  await s.clock.advance(1000)
+  expect(s.toasts).toEqual(['A heads-up from Meera’s agent. Click ✦ to see it.'])
 })
 
 test('Read opens the note on its card in the panel, taken by this chat, and Show less closes it', WITH, async ($, on) => {
@@ -204,6 +238,7 @@ test('Reply in the panel: the note stays in sight, the box replaces its buttons,
   expect(panel).toContain(`reply-box-${NOTE.id}`)
   expect(panel).toContain(`cancel-${NOTE.id}`)
   expect(panel).not.toContain(`later-${NOTE.id}`)
+  expect(panel).toContain('press ctrl+x tab, then type') // the panel hasn't the keyboard: typing would go to Claude
   const sent = ui.input({ key: `reply-box-${NOTE.id}`, text: 'Yes, since six', plugin: 'telepathy' })
   for (let i = 0; i < 10; i++) await s.clock.advance(10)
   await sent
@@ -231,6 +266,7 @@ test('what’s said when a note comes: who, and what it is', () => {
   expect(said({ verified: false })).toBe('A note whose proof didn’t check out. Click ✦ to see it.')
   expect(said({ board_line: 'joined' })).toBe('News from the board. Click ✦ to see it.')
   expect(arrivedWords([NOTE, HEADS_UP])).toBe('2 new messages. Click ✦ to see them.')
+  expect(arrivedWords([NOTE], true)).toBe('Kabir asks you something. Click “plugin panel hidden”, then ✦, to see it.')
   expect(hasWords({ type: 'Text', children: ['yes'] })).toBe(true)
   expect(hasWords({ type: 'Box', children: [] })).toBe(false)
   expect(hasWords(undefined)).toBe(false)

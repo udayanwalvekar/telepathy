@@ -354,6 +354,8 @@ export function laterLine(putOff, now) {
 
 /** What the person has to know whatever else is on screen: a line above the prompt, or with tidy under it. */
 export const TOOLS_OFF = 'Tools are off: a teammate’s words are in this chat. Type your own message to turn them back on.';
+/** The same, for the line under the prompt: one row, cut at the window's edge, so what to do comes first. */
+export const TOOLS_OFF_LINE = 'Tools are off until you type your own message: a teammate’s words are in this chat.';
 export const CUT_OFF = 'Telepathy: this laptop was cut off from the team. Notes no longer arrive here.';
 export const NO_HELPER =
   'Telepathy: its helper couldn’t start, so notes can’t arrive in this chat (see ~/.telepathy/helper.log). It tries again in a chat you open next.';
@@ -367,12 +369,14 @@ export function hasWords(tree) {
   return !!tree && typeof tree === 'object' && hasWords(tree.children ?? tree.props?.children);
 }
 
-/** What's said when notes come and their cards are behind the ✦: who, and what it is. Null when there's nothing to say. */
-export function arrivedWords(came) {
+/** What's said when notes come and their cards are behind the ✦: who, and what it is. Null when there's nothing to say.
+ * `folded`: what is above the prompt is folded away, and Claude Code hides the ✦ with it. */
+export function arrivedWords(came, folded = false) {
   const list = Array.isArray(came) ? came : [];
   if (!list.length) return null;
-  const open = 'Click ✦ to see it.';
-  if (list.length > 1) return `${list.length} new messages. Click ✦ to see them.`;
+  const click = folded ? 'Click “plugin panel hidden”, then ✦,' : 'Click ✦';
+  const open = `${click} to see it.`;
+  if (list.length > 1) return `${list.length} new messages. ${click} to see them.`;
   const n = list[0];
   const who = firstWord(n.from_name ?? 'someone');
   if (n.kind === 'draft') return `An answer for ${who} waits for your yes. ${open}`;

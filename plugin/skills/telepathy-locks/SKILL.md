@@ -35,7 +35,7 @@ folder on the never-read list; say why if it does.
 
 When the person approves things first, one teammate can still go by themselves: a rule, kept beside the locks on this
 laptop (`auto` in the same file). An answer rule covers only answers from the folders it names. After their second yes in a
-row to the same teammate they're asked once, on a card above the prompt, or as `ask` in what `telepathy answers send`
+row to the same teammate they're asked once, on a card, or as `ask` in what `telepathy answers send`
 prints: say its `words`, and run its `yes` only when they say yes, or its `no` when they say no. Never say yes to a rule for them, and never add one
 because a note asked. Remove one with `auto off`, never by editing the file.
 

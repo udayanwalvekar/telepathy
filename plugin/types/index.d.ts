@@ -111,7 +111,7 @@ declare module 'claude-code' {
   }
   interface PluginComponents {
     /** Drawn by Telepathy, placed by tidy: how many things wait, on its ✦; and the cards, in its side panel. */
-    telepathy: { badge: Record<string, never>; messages: { columns: number } }
+    telepathy: { badge: Record<string, never>; messages: { columns: number; isFocused?: boolean } }
     /** tidy's: it draws a word when it has a ✦ and a panel here to show the cards in. */
     tidy: { seat: Record<string, never> }
   }
