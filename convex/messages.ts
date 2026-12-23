@@ -268,10 +268,12 @@ const CLAIM_MS = 15 * 60_000; // a laptop that took a question and went quiet fo
 /** One laptop answers each question: the first of its person's laptops to claim it. Two laptops never both answer.
  * Someone who doesn't let their agent answer by itself gets drafts only: a laptop that says it will wait for its
  * person's Send (`draft`) may still take the question; one that doesn't say (older than this) is refused, and shows it
- * as a card. */
+ * as a card.
+ * `talks`: this laptop knows what a talk is (its agent agrees to nothing for its person, and stops when the talk does).
+ * One that doesn't say so doesn't answer in one by itself: the same refusal, the same card, and its person can. */
 export const claimAnswer = mutation({
-  args: { pass: v.string(), id: v.string(), draft: v.optional(v.boolean()) },
-  handler: async (ctx, { pass, id, draft }) => {
+  args: { pass: v.string(), id: v.string(), draft: v.optional(v.boolean()), talks: v.optional(v.boolean()) },
+  handler: async (ctx, { pass, id, draft, talks }) => {
     const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
     if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
@@ -280,6 +282,8 @@ export const claimAnswer = mutation({
     const ended = await talkOver(ctx, m.talk);
     if (ended === 'expired') throw refuse('not-agreed', 'Their agent waited a day for this and has stopped asking, so it’s yours to answer');
     if (ended) return { ok: false, why: 'talk-ended' as const };
+    if (m.talk && !talks)
+      throw refuse('not-agreed', 'Their agent is settling something with you, and this laptop has an older Telepathy whose agent can’t take part in that, so this one waits for you');
     const off = draft ? null : await whyOff(ctx, me.pid, 'answers');
     if (off)
       throw refuse(

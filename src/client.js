@@ -765,18 +765,19 @@ export class Client {
   /** Claims the answering of a question for this laptop: true for exactly one of a person's laptops. `draft` says the
    * answer will wait for its person's Send, which the board needs to hear from someone who doesn't let their agent
    * answer by itself (it refuses otherwise). */
-  async claimAnswer(id, { draft = false } = {}) {
+  async claimAnswer(id, { draft = false, talks = false } = {}) {
+    const more = talks ? { talks: true } : {}; // only for a question in a talk, so only to a board that has them
     // Without `draft` a claim says the answer may go by itself, so it's left out only for a board that's known not to ask
     // people: never on a guess.
     const say = draft && (await this.boardCan('permissions')) !== false;
     let r;
     try {
-      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(say ? { draft: true } : {}) });
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(say ? { draft: true } : {}), ...more });
     } catch (e) {
       const since = draft && !say && e?.code === 'not-agreed'; // the board was updated since it was last asked what it can do
       if (!since && !(say && olderBoard(e, 'draft'))) throw e;
       if (since) this._boardVersion = null;
-      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}) });
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}), ...more });
     }
     return !!r?.ok;
   }
@@ -1148,6 +1149,11 @@ export class Client {
   }
   /** Hears the team's switch now and whenever it changes: onState(on). A board that couldn't say (older ones have none):
    * onState(null), which changes nothing this laptop heard before. */
+  followTalks(onStopped) {
+    // A board from before talks doesn't have this: nothing comes, nothing breaks.
+    return this.convex.onUpdate(api.talks.stopped, { pass: this.pass }, r => r?.status === 'ok' && onStopped(r.ids), () => {});
+  }
+
   followTraces(onState) {
     let open = true;
     const say = on => open && onState(on);

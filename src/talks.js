@@ -181,6 +181,13 @@ export class Talker {
     return read;
   }
 
+  /** The board says these were stopped: any that go on here are looked at now, not when their turn comes. */
+  stopped(ids) {
+    const mine = ids.filter(id => readTalk(this.home, id)?.state === 'open');
+    for (const id of mine) this.next.delete(id);
+    if (mine.length) void this.pump();
+  }
+
   /** Answers `telepathy listen` took on this laptop. */
   takeHeard() {
     for (const f of fs.readdirSync(talksDir(this.home)).filter(x => x.endsWith('.heard'))) {

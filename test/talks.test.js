@@ -90,7 +90,7 @@ async function quiet() {
   for (const x of open.splice(0)) await x();
   for (const c of [udayan, kabir]) for (const t of await c.talks()) if (t.state === 'open') await c.stopTalk(t.id);
   for (const c of [udayan, kabir]) for (const d of ['inbox', 'talks', 'answers', 'queue']) fs.rmSync(path.join(c.dir, d), { recursive: true, force: true });
-  await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: {} } });
+  await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talks_per_day: 1000 } } });
 }
 
 /** A team of its own for each group of tests: a laptop may sign in 60 times a minute, and here it does so every few seconds. */
@@ -185,19 +185,26 @@ describe('two agents settle something', () => {
     const { id } = await settle(udayan, kabir);
     const card = await until(() => them.cards().find(n => n.kind === 'question'), 'the question as a card');
     assert.equal(card.run_note, NEEDS_YOU);
+    assert.match(NEEDS_YOU, /Only you can answer this one/, 'a decision isn’t something their files could have answered');
     assert.equal((await words(kabir, id)).length, 1, 'nothing went by itself');
     assert.equal((await them.press('reply', { id: card.id, text: 'Yes, take it.' })).ok, true);
     assert.equal((await isOver(me)).settled, true);
     assert.match(me.runs[1].prompt, /│ Yes, take it\./);
   });
 
-  it('a laptop that knows nothing of talks answers as it always did', async () => {
+  it('a laptop from before this may not let its agent answer: it doesn’t know what an agent mustn’t agree to. Its person can', async () => {
     await quiet();
     const me = laptop(udayan, (x, n) => ['ASK\nOne?', 'SETTLED\nDone.'][n - 1]);
     const { id } = await settle(udayan, kabir);
     const [q] = await until(async () => (await words(kabir, id)).length && words(kabir, id), 'the question');
-    await kabir.send(udayan.identity.pid, 'Answered for Kabir.', { kind: 'result', replyTo: q.id });
+    // What those laptops ask, answers going by themselves or not. They show the reason on the question's card.
+    for (const opts of [{}, { draft: true }])
+      await assert.rejects(kabir.claimAnswer(q.id, opts), { code: 'not-agreed', message: /older Telepathy/ }, JSON.stringify(opts));
+    assert.equal(await kabir.claimAnswer(q.id, { talks: true }), true);
+    await kabir.send(udayan.identity.pid, 'Answered by Kabir.', { kind: 'result', replyTo: q.id });
     assert.equal((await isOver(me)).settled, true);
+    const plain = await udayan.send(kabir.identity.pid, 'And outside one?', { kind: 'question' });
+    assert.equal(await kabir.claimAnswer(plain.id), true, 'any other question: as it always was');
   });
 });
 
@@ -205,7 +212,7 @@ describe('it can’t go on and on', () => {
   before(newTeam);
   it('the board refuses one question more than the team allows, whatever the laptop does', async () => {
     await quiet();
-    await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talk_questions: 2 } } });
+    await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talk_questions: 2, talks_per_day: 1000 } } });
     const me = laptop(udayan, () => 'ASK\nAnd another thing?');
     const them = laptop(kabir, () => 'Yes.');
     const { id, max } = await settle(udayan, kabir);
@@ -228,7 +235,7 @@ describe('it can’t go on and on', () => {
 
   it('a team can switch it off, and the number is checked', async () => {
     await quiet();
-    const rules = n => udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talk_questions: n } } });
+    const rules = n => udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talk_questions: n, talks_per_day: 1000 } } });
     await rules(0);
     await assert.rejects(settle(udayan, kabir), { code: 'talk-off' });
     for (const n of [-1, 1.5, 51, 'six']) await assert.rejects(rules(n), /talk_questions/);
@@ -241,6 +248,40 @@ describe('it can’t go on and on', () => {
     await assert.rejects(settle(udayan, riya), { code: 'talk-busy' });
     await udayan.stopTalk(ids[0]);
     await settle(udayan, kabir);
+  });
+
+  it('so many a day from one person, their agents’ on the same count, then it says when the next can start', async () => {
+    await quiet();
+    const rules = limits => udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits } });
+    const start = async (c, to = kabir) => {
+      const { id } = await settle(c, to);
+      await c.stopTalk(id);
+      return id;
+    };
+    // A team that hasn't said: ten. Whatever was started in this group's other tests is over a day old here.
+    for (const t of await udayan.talks()) await admin().mutation(anyApi.devtools.ageTalk, { tid: t.id, ms: 25 * 3600_000 });
+    await rules({});
+    const first = await start(udayan);
+    for (let i = 1; i < 10; i++) await start(udayan);
+    const no = await settle(udayan, riya).then(() => null, e => e);
+    assert.equal(no?.code, 'talk-day');
+    assert.match(no.message, /10 .*in a day/);
+    assert.ok(Math.abs(no.next_at - Date.now() - 24 * 3600_000) < 60_000, 'a day after the first one');
+    await start(kabir, riya); // someone else's own count
+
+    const cmd = await cli(udayan, ['settle', 'Riya', 'who fixes it'], { TELEPATHY_CLAUDE: 'claude --standin' });
+    assert.match(cmd.stdout + cmd.stderr, /in a day.*\. The next one can start \w{3},? \d\d:\d\d/);
+    const scout = await team.add('Scout', { kind: 'agent' });
+    await assert.rejects(settle(scout, kabir), { code: 'talk-day' }, 'an agent of theirs is on their count');
+
+    await admin().mutation(anyApi.devtools.ageTalk, { tid: first, ms: 25 * 3600_000 });
+    await start(udayan);
+    await rules({ talks_per_day: 11 });
+    await start(udayan);
+    await assert.rejects(settle(udayan, kabir), { code: 'talk-day' });
+    await rules({ talks_per_day: 0 });
+    await assert.rejects(settle(udayan, kabir), { code: 'talk-off' });
+    for (const n of [-1, 1.5, 1001, 'ten']) await assert.rejects(rules({ talks_per_day: n }), /talks_per_day/);
   });
 
   it('only the laptop that started it asks in it', async () => {
@@ -482,6 +523,58 @@ describe('either of us can stop it', () => {
     assert.equal(me.runs.length, 1);
   });
 
+  it('stopped by me while it waits for them: their card goes at once, so nothing late comes to me', async () => {
+    await quiet();
+    laptop(udayan, () => 'ASK\nMay I use your slot?');
+    const them = laptop(kabir, () => 'NEEDS-PERSON');
+    const plain = await riya.send(kabir.identity.pid, 'Something else?', { kind: 'question' });
+    const { id } = await settle(udayan, kabir);
+    const mine = () => them.cards().filter(n => n.talk === id);
+    const [card] = await until(() => mine().length && mine(), 'the question as a card');
+    await until(() => them.cards().some(n => n.id === plain.id || n.question_id === plain.id), 'the other one’s card');
+    await them.press('later', { id: card.id });
+    assert.deepEqual(mine(), []);
+    await udayan.stopTalk(id);
+    // Put off, then back: it still doesn't come up again.
+    await until(() => them.hub.inbox.isDone(card.id), 'it to be over for them', 5000);
+    assert.equal(them.cards().some(n => n.id === plain.id || n.question_id === plain.id), true, 'only that talk’s');
+  });
+
+  it('an answer that waits for their Send when it’s stopped: the draft goes, and can’t be sent any more', async () => {
+    await quiet();
+    laptop(udayan, () => 'ASK\nOne?');
+    const them = laptop(kabir, () => 'Draft words.', { mode: 'approve' });
+    const { id } = await settle(udayan, kabir);
+    const draft = await until(() => them.cards().find(n => n.kind === 'draft'), 'the draft');
+    // The very moment between the stop and the card going: Send asks the board first.
+    const { stopped } = them.hub;
+    them.hub.stopped = () => {};
+    await udayan.stopTalk(id);
+    const out = await them.press('send-draft', { id: draft.id });
+    assert.equal(out.ok, false);
+    assert.match(out.error, /over now/);
+    assert.deepEqual((await words(udayan, id)).map(m => m.kind), ['question']);
+    assert.deepEqual(them.cards(), []);
+    assert.equal(them.hub.answerer.record(draft.question_id).status, 'over');
+    them.hub.stopped = stopped;
+
+    const again = await settle(udayan, kabir);
+    const next = await until(() => them.cards().find(n => n.kind === 'draft'), 'the next draft');
+    await udayan.stopTalk(again.id);
+    await until(() => !them.cards().length, 'the draft to go by itself', 5000);
+    await assert.rejects(them.hub.answerer.sendDraft(next.question_id), /No draft/);
+  });
+
+  it('stopped by them: I’m told at once, not when my laptop next looks', async () => {
+    await quiet();
+    const me = laptop(udayan, () => 'ASK\nWho owns it?');
+    const { id } = await settle(udayan, kabir);
+    await until(async () => (await words(kabir, id)).length && !me.hub.talker.working, 'the question to be out');
+    await kabir.stopTalk(id);
+    const card = await until(() => me.cards().find(n => n.kind === 'settled'), 'the card', 5000);
+    assert.equal(card.text, 'Kabir stopped it.');
+  });
+
   it('nobody answers for a day: it’s over, I’m told, and their late agent doesn’t answer by itself', async () => {
     await quiet();
     const { id } = await settle(udayan, kabir);
@@ -646,6 +739,7 @@ describe('telepathy settle and telepathy talks', () => {
     const made = JSON.parse((await cli(udayan, ['settle', 'kabir', GOAL, '--json'], env)).stdout);
     assert.equal(made.to_name, 'Kabir');
     assert.equal(made.running, false);
+    assert.match(made.private, /can reach Kabir/, 'said where Claude reads it too');
     assert.equal(readTalk(udayan.dir, made.id).goal, GOAL);
     assert.equal(fs.statSync(path.join(udayan.dir, 'talks', `${made.id}.json`)).mode & 0o777, 0o600);
     assert.match((await cli(udayan, ['talks'])).stdout, new RegExp(`^Your agent with Kabir’s: going on, 0 of 6 questions asked  ${made.id}\n  Who fixes the login test`));
@@ -672,7 +766,7 @@ describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn
   before(newTeam);
   const OLD = 'v0.1.13'; // a release that knows nothing of talks
   const git = (...a) => spawnSync('git', ['-C', ROOT, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
-  it('a teammate still on the release before this answers with their agent, and gets how it ended as a note', { timeout: 60_000, ...(git('cat-file', '-e', `${OLD}^{commit}`).status ? { skip: `${OLD} isn’t in this copy’s history` } : {}) }, async () => {
+  it('a teammate still on the release before this gets the question as a card: their agent answers nothing, they do, and they get how it ended', { timeout: 60_000, ...(git('cat-file', '-e', `${OLD}^{commit}`).status ? { skip: `${OLD} isn’t in this copy’s history` } : {}) }, async () => {
     await quiet();
     const old = tmp();
     spawnSync('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', ROOT, OLD, old]);
@@ -689,13 +783,20 @@ describe('with the real Claude Code', HAS_CLAUDE ? {} : { skip: 'Claude Code isn
       const backend = oldBackend.openBackend(kabir.dir, line);
       const hub = new oldLine.LineHub({ home: kabir.dir, backend, answerer: new oldAnswerer.Answerer({ home: kabir.dir, backend, claude: ['claude'], extraEnv: standin.env, allowApiKey: true }), tickMs: 50, isChatAlive: () => true }).start();
       open.push(async () => (await hub.close(), await line.close()));
+      const events = [];
+      const chat = hub.attach({ session: 'chat-1', pid: process.pid, emit: e => events.push(e) });
       await settle(udayan, kabir);
+      const view = () => hub.inbox.view().filter(n => !n.board_line);
+      const q = await until(() => view().find(n => n.kind === 'question'), 'the question as a card', 50_000);
+      assert.match(q.run_note, /older Telepathy/, 'with why');
+      assert.equal(standin.requests.length, 0, 'their agent never started');
+      await chat.onLine(JSON.stringify({ req: 1, op: 'reply', id: q.id, text: 'I own it.' }));
+      assert.equal(events.find(e => e.type === 'result' && e.req === 1).ok, true);
       const card = await until(() => me.cards().find(n => n.kind === 'settled'), 'the end', 50_000);
       assert.deepEqual([card.settled, card.text], [true, 'Kabir fixes it.']);
-      assert.match(me.runs[1].prompt, /│ Kabir owns it\./);
-      const view = () => hub.inbox.view().filter(n => !n.board_line);
+      assert.match(me.runs[1].prompt, /│ I own it\./);
       const cards = await until(() => view().some(n => n.kind === 'note') && view(), 'how it ended, as a note');
-      assert.deepEqual(cards.map(n => n.kind).sort(), ['answered', 'note'], 'and the answer that went, as always');
+      assert.deepEqual(cards.map(n => n.kind), ['note']);
       assert.match(cards.find(n => n.kind === 'note').text, /^Settled, as Udayan's agent understood it/);
     } finally {
       await quiet();

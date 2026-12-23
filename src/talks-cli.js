@@ -7,7 +7,8 @@ import { ping } from './relay.js';
 import { MAX_GOAL, newTalkId, readTalk, saveTalk } from './talks.js';
 
 export const TALKS_HELP = `Settle something with a teammate's agent (yours asks, reads the answer and asks again, then stops):
-  telepathy settle <who> "<what to settle>"              you get a card with how it ended. Your words stay on this laptop
+  telepathy settle <who> "<what to settle>"              you get a card with how it ended. What you write can reach
+                                                         them, so keep private reasons out of it
   telepathy talks                                        what's being settled, by whom, and how the last ones ended
   telepathy talks stop <id>                              stop one; either of the two can`;
 
@@ -18,6 +19,8 @@ const STATE = {
   stopped: 'stopped',
   expired: 'over: nothing new in it for a day',
 };
+
+const clock = ms => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
 export async function settleCommand(c, pos, { home, out, fail, nameOf }) {
   const [who, ...words] = pos;
@@ -32,7 +35,13 @@ export async function settleCommand(c, pos, { home, out, fail, nameOf }) {
   const person = who.startsWith('p_') ? { id: who } : await c.findPerson(who);
   const name = (await nameOf())(person.id);
   const id = newTalkId();
-  const { max } = await c.startTalk(id, person.id);
+  let max;
+  try {
+    ({ max } = await c.startTalk(id, person.id));
+  } catch (e) {
+    if (e?.next_at) fail(`${e.message}. The next one can start ${clock(e.next_at)}`, e.code);
+    throw e;
+  }
   try {
     saveTalk(home, { id, to: person.id, to_name: name, goal, at: Date.now(), max, state: 'open', tries: 0 });
   } catch (e) {
@@ -41,10 +50,13 @@ export async function settleCommand(c, pos, { home, out, fail, nameOf }) {
   }
   const running = !!(await ping(home));
   const theirs = `${firstWord(name)}’s agent`;
+  // Its agent is told to keep limits and reasons to itself. That's a request to a model, not a lock, so it's said.
+  const open = `What you wrote isn’t sent as it is, but anything in it can reach ${firstWord(name)} in what your agent asks.`;
   return out(
-    { ok: true, id, to: person.id, to_name: name, max_questions: max, running },
+    { ok: true, id, to: person.id, to_name: name, max_questions: max, running, private: open },
     [
       running ? `Your agent is asking ${theirs} now. It asks at most ${max} question${max === 1 ? '' : 's'}, and you get a card when it ends.` : `Kept. Your agent starts asking ${theirs} once a Claude Code chat is open on this laptop.`,
+      open,
       `See it or stop it: telepathy talks`,
     ].join('\n'),
   );

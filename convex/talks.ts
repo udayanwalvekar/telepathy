@@ -3,7 +3,10 @@
 //
 //   - Only the laptop that started a talk asks in it (messages.send counts each question here). The other side only
 //     answers, and an answer never sets off another, so two agents can't go on for ever.
-//   - The team's own number (rules.limits.talk_questions) caps the questions. Zero: nobody's agent settles anything.
+//   - The team's own number (rules.limits.talk_questions) caps the questions, and another (talks_per_day) how many one
+//     person starts in a day. Zero in either: nobody's agent settles anything.
+//   - An agent answers in one only from a laptop that knows what it is (messages.claimAnswer): never agreeing for its
+//     person is what the laptop tells it. On an older one the question is its person's.
 //   - Either of the two can stop it. A talk nobody touched for a day is over too.
 //   - What the person told their agent isn't here: it stays on their laptop. The board has the messages, like any others.
 import { v } from 'convex/values';
@@ -13,7 +16,12 @@ import { callerByPass, getSetting, log, person, refuse, requireLaptop } from './
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 
 export const TALK_QUESTIONS = 6; // when the team hasn't said
+// Each one is up to six questions, so up to six runs of a Claude on the other side and a few more on this one, and nobody
+// presses anything in between. Ten is a busy day for a person who asks for each one, and stops a confused agent at sixty.
+export const TALKS_A_DAY = 10; // when the team hasn't said
 export const TALK_IDLE_MS = 24 * 3600_000;
+const DAY = 24 * 3600_000;
+const HEARD = 50; // the newest talks a laptop is told of when they're stopped
 const OPEN_AT_ONCE = 3; // talks one person's agents have going at a time
 const TID = /^t_[0-9a-f]{24}$/;
 
@@ -62,7 +70,8 @@ export const start = mutation({
     if (to.pid === me.pid) throw refuse('bad-request', 'Settle something with someone else, or with an agent of yours');
     const rules = await getSetting<Rules>(ctx, 'rules', DEFAULT_RULES);
     const max = talkLimit(rules);
-    if (!max) throw refuse('talk-off', 'Your team doesn’t let agents settle things by themselves. The owner or an admin can change that.');
+    const day = rules.limits?.talks_per_day ?? TALKS_A_DAY;
+    if (!max || !day) throw refuse('talk-off', 'Your team doesn’t let agents settle things by themselves. The owner or an admin can change that.');
     const no = refusal(rules, me, to, 'question');
     if (no) throw refuse('rules', no);
     const now = Date.now();
@@ -70,7 +79,11 @@ export const start = mutation({
     const mine = await ctx.db.query('talks').withIndex('by_from', q => q.eq('from', me.pid)).order('desc').take(100);
     if (mine.filter(t => talkState(t, now) === 'open').length >= OPEN_AT_ONCE)
       throw refuse('talk-busy', `Your agent is settling ${OPEN_AT_ONCE} things already. Wait for one to end, or stop one: telepathy talks`);
-    await ctx.db.insert('talks', { tid: a.tid, from: me.pid, to: to.pid, did: device.did, state: 'open', turns: 0, max, at: now, lastAt: now });
+    const counted = me.agentOf ?? me.pid;
+    const today = await ctx.db.query('talks').withIndex('by_counted', q => q.eq('counted', counted).gt('at', now - DAY)).order('desc').take(day);
+    if (today.length >= day)
+      throw refuse('talk-day', `Not started: that’s ${day} in a day, the team’s limit for one person`, { next_at: today[day - 1].at + DAY });
+    await ctx.db.insert('talks', { tid: a.tid, from: me.pid, counted, to: to.pid, did: device.did, state: 'open', turns: 0, max, at: now, lastAt: now });
     await log(ctx, me.pid, 'talk.started', { tid: a.tid, to: to.pid });
     return { ok: true, max };
   },
@@ -185,5 +198,21 @@ export const list = query({
     ];
     const now = Date.now();
     return { status: 'ok' as const, talks: [...a, ...b].sort((x, y) => y.at - x.at).slice(0, 20).map(t => view(t, now)) };
+  },
+});
+
+/** Live: my talks somebody stopped, so a laptop hears at once. What waits for its person in one goes away, and the agent that
+ * asks in it stops. One that ended any other way says so in a message. */
+export const stopped = query({
+  args: { pass: v.string() },
+  handler: async (ctx, { pass }) => {
+    const c = await callerByPass(ctx, pass);
+    if ('error' in c) return { status: c.error };
+    const me = c.person.pid;
+    const [a, b] = [
+      await ctx.db.query('talks').withIndex('by_from', q => q.eq('from', me)).order('desc').take(HEARD),
+      await ctx.db.query('talks').withIndex('by_to', q => q.eq('to', me)).order('desc').take(HEARD),
+    ];
+    return { status: 'ok' as const, ids: [...a, ...b].filter(t => t.state === 'stopped').map(t => t.tid) };
   },
 });

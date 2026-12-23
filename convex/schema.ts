@@ -206,6 +206,7 @@ export default defineSchema({
   talks: defineTable({
     tid: v.string(),
     from: v.string(),
+    counted: v.string(), // whose day it counts in: the person's, also when an agent of theirs started it
     to: v.string(),
     did: v.string(), // the one laptop that asks in it
     state: v.union(v.literal('open'), v.literal('settled'), v.literal('not-settled'), v.literal('stopped')),
@@ -218,6 +219,7 @@ export default defineSchema({
   })
     .index('by_tid', ['tid'])
     .index('by_from', ['from', 'at'])
+    .index('by_counted', ['counted', 'at'])
     .index('by_to', ['to', 'at'])
     .index('by_lastAt', ['lastAt']),
 

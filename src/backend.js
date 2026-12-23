@@ -61,14 +61,14 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     joined: c.joined,
     me: c.identity?.name ?? null,
     pid: c.identity?.pid ?? null,
-    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces, onPermissions } = {}) =>
+    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces, onStopped, onPermissions } = {}) =>
       c.connect(onMessage, {
         onReady,
         onReceipt,
         onTask,
         onPermissions,
         also: () => {
-          const stops = [onCodeRed && followCodeRed(c, onCodeRed), onTraces && c.followTraces(onTraces)].filter(Boolean);
+          const stops = [onCodeRed && followCodeRed(c, onCodeRed), onTraces && c.followTraces(onTraces), onStopped && c.followTalks(onStopped)].filter(Boolean);
           return () => stops.forEach(stop => stop());
         },
         onClose: code => onClose?.({ cutOff: code === 4003, ...(typeof code === 'string' ? { why: code } : {}) }),

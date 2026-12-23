@@ -300,6 +300,6 @@ export const ageTalk = internalMutation({
   handler: async (ctx, { tid, ms }) => {
     if (process.env.TELEPATHY_ALLOW_RESET !== '1') throw refuse('forbidden', 'Switched off on this deployment');
     const t = await ctx.db.query('talks').withIndex('by_tid', q => q.eq('tid', tid)).unique();
-    if (t) await ctx.db.patch('talks', t._id, { lastAt: t.lastAt - ms });
+    if (t) await ctx.db.patch('talks', t._id, { at: t.at - ms, lastAt: t.lastAt - ms });
   },
 });

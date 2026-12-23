@@ -250,7 +250,8 @@ const TOO_LATE = 'Their agent waited a day for this and has stopped asking.';
 /** What the answerer says in a talk when only its person can answer: nothing goes, and they get the question. */
 // Wherever it says it: a real one wrote a sentence first and the word under it. Taken as said, the person decides.
 const NEEDS_PERSON = /NEEDS-PERSON/;
-export const NEEDS_YOU = 'Their agent is settling something with yours. Your files don’t answer this one, so it waits for you.';
+export const NEEDS_YOU = 'Their agent is settling something with yours. Only you can answer this one, so it waits for you.';
+const TALK_OVER = 'This belonged to something your agents were settling, and that’s over now. Nobody is waiting for it.';
 
 /** What the answerer's Claude is told. The team's guidelines and goals guide it; they never unlock anything. Names
  * people chose for themselves (yours, the asker's) appear only as quoted data, never inside an instruction. */
@@ -575,7 +576,7 @@ export class Answerer {
   /** One chat on this laptop takes the question: an exclusive file. A holder that died lets go. */
   claim(m, asker) {
     const f = path.join(this.dir, `${m.id}.json`);
-    const rec = { qid: m.id, from: m.from, from_name: asker, question: m.text, status: 'running', pid: process.pid, at: Date.now() };
+    const rec = { qid: m.id, from: m.from, from_name: asker, question: m.text, ...(m.talk ? { talk: m.talk.id } : {}), status: 'running', pid: process.pid, at: Date.now() };
     try {
       fs.writeFileSync(f, JSON.stringify(rec, null, 2), { flag: 'wx', mode: 0o600 });
       return rec;
@@ -649,7 +650,7 @@ export class Answerer {
         // that would go by itself when its person has said no to that since: the question is theirs, a card.
         let mine;
         try {
-          mine = !this.backend.claimAnswer || (await this.backend.claimAnswer(m.id, { draft: plan.go === 'draft' }));
+          mine = !this.backend.claimAnswer || (await this.backend.claimAnswer(m.id, { draft: plan.go === 'draft', ...(m.talk ? { talks: true } : {}) }));
         } catch (e) {
           if (e?.code !== 'not-agreed') throw e;
           Object.assign(rec, { status: 'card' });
@@ -695,6 +696,16 @@ export class Answerer {
     const at = said?.findIndex(x => x.id === m.id) ?? -1;
     if (at < 0) return { note: NOT_CHECKED };
     return { earlier: said.slice(0, at).map(x => ({ who: x.from === me ? 'you, for the person you work for' : 'the teammate’s agent', text: x.text })) };
+  }
+
+  /** Somebody stopped it or said how it ended. One that only ran out of time isn't that: its question is still the person's
+   * to answer. A board that can't say isn't either: the send would fail too. */
+  async talkEnded(id) {
+    try {
+      return ['stopped', 'settled', 'not-settled'].includes((await this.backend.talk(id)).talk.state);
+    } catch {
+      return false;
+    }
   }
 
   /** Asked again just before an answer goes. A board that can't say isn't a stop: the send would fail too. */
@@ -847,7 +858,7 @@ export class Answerer {
       trace.finish('stopped', { why: 'stopped' });
       return rec;
     }
-    Object.assign(rec, { answer: body, mode: locks.mode, locks: sig, ...(m.talk ? { talk: m.talk.id } : {}) });
+    Object.assign(rec, { answer: body, mode: locks.mode, locks: sig });
     // What the person allows, asked again now; the locks and the rule after it, so nothing comes between them and the send.
     const note = plan.go === 'draft' ? plan.note : await this.whyNot();
     const may = plan.go !== 'draft' && !note;
@@ -902,6 +913,10 @@ export class Answerer {
     try {
       const rec = this.record(qid); // as it is now that nobody else is sending it
       if (rec?.status !== 'draft') throw new Error(NO_DRAFT);
+      if (rec.talk && (await this.talkEnded(rec.talk))) {
+        this.endDraft(rec);
+        throw Object.assign(new Error(TALK_OVER), { code: 'talk-over' });
+      }
       const text = edited !== undefined && String(edited).trim() && String(edited).trim() !== rec.answer.trim() ? String(edited) : undefined;
       // Its record waited with the draft; from the draft being ready to this Send, it waited for its person.
       const trace = this.tracer.resume(rec.trace_run);
@@ -939,6 +954,20 @@ export class Answerer {
   }
 
   /** A draft: Don't send. Nothing goes to the asker, so not while it's on its way. */
+  /** A draft whose talk is over: it can't be sent any more. Not its person's no, so it isn't counted as one. */
+  endDraft(rec) {
+    Object.assign(rec, { status: 'over' });
+    this.save(rec);
+    this.log('not-answered', { qid: rec.qid, from: rec.from, why: 'talk-over' });
+    this.tracer.resume(rec.trace_run)?.drop();
+  }
+
+  /** The draft for a question, unless it's being sent at this moment. */
+  waitingDraft(qid) {
+    const rec = this.record(qid);
+    return rec?.status === 'draft' && !holderAlive(readJson(this.sendingFile(qid))) ? rec : null;
+  }
+
   dropDraft(qid) {
     if (holderAlive(readJson(this.sendingFile(qid)))) throw beingSent();
     const rec = this.record(qid);
