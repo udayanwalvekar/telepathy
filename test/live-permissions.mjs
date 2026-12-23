@@ -160,7 +160,8 @@ try {
   const sc = clientOf(sam);
   turnedOn(sam.tp, { path: sam.env.PATH, at: Date.now() });
   const samBackend = openBackend(sam.tp, sc);
-  const answerer = new Answerer({ home: sam.tp, backend: samBackend, extraEnv: standin.env, allowApiKey: true });
+  // Sam's own throwaway HOME: with no login saved, the answerer's Claude Code runs on that HOME's folder, never this Mac's.
+  const answerer = new Answerer({ home: sam.tp, backend: samBackend, env: { ...process.env, HOME: sam.home }, extraEnv: standin.env, allowApiKey: true });
   hub = new LineHub({ home: sam.tp, backend: samBackend, answerer, tickMs: 500, runnerOptions: { userHome: sam.home, extraEnv: standin.env, allowApiKey: true } }).start();
   const chat = openChat(hub);
   await until(() => chat.last.line?.state === 'live');

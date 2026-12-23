@@ -44,8 +44,9 @@ itself (`answers` in their permissions), every answer waits for them whatever th
 `telepathy permissions --json`, in the telepathy skill.
 
 **It signs in with this laptop's own Claude Code login**, so there's nothing to set up when Claude Code is signed in here.
-It uses none of the rest of Claude Code's folder (settings, hooks, plugins, MCP servers, CLAUDE.md). `telepathy locks`
-says which login it uses. Only when it says Claude Code isn't signed in, tell the person to sign in once, in a terminal:
+It uses none of the rest of Claude Code's folder (settings, hooks, plugins, MCP servers, CLAUDE.md). It knows that
+account's email address (Claude Code tells it), is told never to share it, and an answer that has it waits for the person
+as a card. `telepathy locks` says which login it uses. Only when it says Claude Code isn't signed in, tell the person to sign in once, in a terminal:
 `claude auth login`. To answer from a different Claude account, the person runs `telepathy locks login` themselves, in a
 terminal. Never ask them for the token, and never run either command for them.
 

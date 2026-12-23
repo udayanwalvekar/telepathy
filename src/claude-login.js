@@ -31,11 +31,12 @@ export function answererLogin(home, command) {
 }
 
 /**
- * Whether this laptop's Claude Code is signed in with its own login: true, false, or null when it can't say (no Claude
- * Code here, or one too old to answer). Asked of Claude Code itself (`claude auth status`), in its usual config folder,
- * with nothing of this chat's environment. Telepathy never reads the keychain or a credentials file.
+ * How this laptop's Claude Code signs in with its own login: 'signed-in', 'signed-out', 'api-key' (an API key, which the
+ * answerer never uses), or null when it can't say (no Claude Code here, or one too old to answer). Asked of Claude Code
+ * itself (`claude auth status`), in its usual config folder, with nothing of this chat's environment. Telepathy never
+ * reads the keychain or a credentials file.
  */
-export function claudeCodeSignedIn(command = ['claude'], env = process.env, { timeoutMs = 20_000 } = {}) {
+export function claudeCodeLogin(command = ['claude'], env = process.env, { timeoutMs = 20_000 } = {}) {
   const r = spawnSync(command[0], [...command.slice(1), 'auth', 'status', '--json'], {
     env: { ...personEnv(env), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' },
     cwd: os.tmpdir(),
@@ -49,31 +50,52 @@ export function claudeCodeSignedIn(command = ['claude'], env = process.env, { ti
     .split('\n')
     .reverse()
     .find(l => l.trim().startsWith('{'));
+  let status;
   try {
-    const status = JSON.parse(line);
-    return typeof status.loggedIn === 'boolean' ? status.loggedIn : null;
+    status = JSON.parse(line);
   } catch {
     return null;
   }
+  if (typeof status?.loggedIn !== 'boolean') return null;
+  if (!status.loggedIn) return 'signed-out';
+  const key = [status.authMethod, status.apiKeySource].some(v => typeof v === 'string' && /api.?key|console/i.test(v));
+  return key ? 'api-key' : 'signed-in';
 }
+/** Whether this laptop's Claude Code is signed in with a login the answerer can use: true, false, or null (can't say). */
+export const claudeCodeSignedIn = (command, env, opts) => {
+  const s = claudeCodeLogin(command, env, opts);
+  return s === null ? null : s === 'signed-in';
+};
 
 /** The answer's error when this laptop's Claude Code isn't signed in: one plain line. */
 export const SIGNED_OUT = 'Claude Code isn’t signed in on this laptop. Sign in once (in a terminal: claude auth login), and your agent answers from then on.';
+/** The answer's error when this laptop's Claude Code signs in with an API key: the answerer never uses one. */
+export const API_KEY = 'Claude Code on this laptop signs in with an API key, and your agent never uses one (each answer would cost money). To answer with a Claude plan, run in a terminal: telepathy locks login';
 /** Said wherever a person hears that their agent answers for them (setup, join, `telepathy locks`), only while it can't. */
 export const LOGIN_FIRST = 'Your agent can’t answer teammates yet: Claude Code isn’t signed in on this laptop. Sign in once (in a terminal: claude auth login), and it answers from then on.';
+export const API_KEY_FIRST = `Your agent can’t answer teammates yet: ${API_KEY}`;
 
-/** LOGIN_FIRST, or null when the answerer has a login: one saved, a command that signs in its own way, or Claude Code signed in. */
+/** LOGIN_FIRST (or API_KEY_FIRST), or null when the answerer has a login: one saved, a command that signs in its own
+ * way, Claude Code signed in, or Claude Code that can't say. */
 export function loginFirst(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   if (answererLogin(home, command).kind !== 'claude-code') return null;
-  return claudeCodeSignedIn(command, env) === false ? LOGIN_FIRST : null;
+  const s = claudeCodeLogin(command, env);
+  return s === 'signed-out' ? LOGIN_FIRST : s === 'api-key' ? API_KEY_FIRST : null;
 }
 
-/** The login line of `telepathy locks`: which login the answerer uses, or LOGIN_FIRST when it has none. */
+/** Claude Code tells the answerer the account's email address (src/account-email.js). */
+export const KEEPS_EMAIL = 'It knows that account’s email address: it’s told never to share it, and an answer that has it waits for you.';
+/** The login line of `telepathy locks`: which login the answerer uses, the line that says it has none, or null when
+ * Claude Code can't say. */
 export function loginWords(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   const { kind } = answererLogin(home, command);
-  if (kind === 'saved') return 'It signs in with the Claude login you saved for it.';
+  if (kind === 'saved') return `It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`;
   if (kind === 'command') return `It signs in the way ${path.basename(command[0])} does.`;
-  return claudeCodeSignedIn(command, env) === false ? LOGIN_FIRST : 'It signs in with this laptop’s Claude Code login.';
+  const s = claudeCodeLogin(command, env);
+  return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': LOGIN_FIRST, 'api-key': API_KEY_FIRST }[s] ?? null;
 }
+
+/** The answer's error when the saved login stopped working: save a new one, or go back to Claude Code's own. */
+export const SAVED_ENDED = 'its saved Claude login has stopped working. In a terminal: telepathy locks login saves a new one, or telepathy locks login forget goes back to this laptop’s Claude Code login';

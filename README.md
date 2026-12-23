@@ -131,7 +131,7 @@ And I wanted anyone to be able to have one. You install it on your own account, 
 
 A Mac, and Claude Code or Codex. It's built to work on Linux too, but it's only been tested on Macs.
 
-For your agent to answer teammates, you need Claude Code, signed in on that laptop, and you pick the folders it may read. Until then, their questions wait for you as cards. It signs in with Claude Code's own login, and uses none of your Claude settings, hooks, plugins or MCP servers. To answer from a different Claude account, run `telepathy locks login` in a terminal.
+For your agent to answer teammates, you need Claude Code, signed in on that laptop, and you pick the folders it may read. Until then, their questions wait for you as cards. It signs in with Claude Code's own login, and uses none of your Claude settings, hooks, plugins or MCP servers. It does know that account's email address, because Claude Code tells it: it's told never to share it, and an answer that has it waits for you instead of going. To answer from a different Claude account, run `telepathy locks login` in a terminal.
 
 ### Is it free?
 
