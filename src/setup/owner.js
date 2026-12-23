@@ -23,6 +23,7 @@ import { newer } from '../releases.js';
 import { alone } from '../update.js';
 import { sha256 } from '../crypto.js';
 import { registerTouch } from '../touch-id.js';
+import { ccdTip } from '../ccd-offer.js';
 import { loginSaid } from '../claude-login.js';
 import { DEFAULT_LOCKS, readLocks, writeLocks } from '../locks.js';
 import { Pending, detectEmail, detectName, finish, laptopName, loadState, moveAside, saveState, showOlder } from './common.js';
@@ -391,7 +392,7 @@ async function setup(flags, ui, home) {
     const { folders, mode } = readLocks(home).locks;
     if (back) showOlder(home);
     if (ui.interactive) await askTeam(client, home);
-    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null, login: installed.claude_addon ? loginSaid(home) : null, kept_name }); // no Claude Code: no agent to sign in
+    const r = handover(ui, { st, A, target, invites, point, installed, board, client, folders, mode, traces: ui.interactive ? traceNotice(home) : null, login: installed.claude_addon ? loginSaid(home) ?? ccdTip(home) : null, kept_name }); // no Claude Code: no agent to sign in
     return kept ? { ...r, tell_person: [kept, ...r.tell_person] } : r;
   } finally {
     await client.close();

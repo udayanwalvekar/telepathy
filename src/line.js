@@ -78,9 +78,10 @@ import { anyWork } from '../convex/digest.js';
 import { TRACE_NOTICE, Tracer, heardTeam, keepTurn, markTold, traceState } from './trace.js';
 import { CARD_FROM_HOUR, dayCard, dayTimes, readDay } from './trace-day.js';
 import { SPEAK_UP_NOTICE } from '../plugin/hooks/speak-up.js';
+import { CCD_CARD, GOING_MS, REMIND_MS, ccdStep, copyLine, lineFor, offerCard, readOffer, remindLater, saveOffer } from './ccd-offer.js';
 import { AT_ONCE, Lookout, allow, markToldSpeakUp, toldSpeakUp } from './speak-up.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto', 'heads_up', 'settled', 'said', 'talk'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto', 'heads_up', 'settled', 'said', 'talk', 'ccd'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
@@ -166,6 +167,7 @@ export function receiptFor(n, how) {
   if (n.board_line === 'trace') return null; // said by this laptop, not by the board: it knows no such message
   if (n.board_line === 'trace-day') return null; // the same
   if (n.board_line === 'speak-up') return null; // the same
+  if (n.board_line === 'ccd') return null; // the same
   if (n.board_line === 'task-ended') return null; // this laptop's own card about a task, not a message
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
@@ -189,8 +191,8 @@ export function isAlive(pid) {
  * adds a chat (a session name, its Claude Code process, and how to talk to it) and returns { onLine, detach }.
  */
 export class LineHub {
-  constructor({ home = homeDir(), backend = openBackend(home), answerer, runner, runnerOptions, tickMs = 10_000, isChatAlive = isAlive, now = Date.now } = {}) {
-    Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive, now });
+  constructor({ home = homeDir(), backend = openBackend(home), answerer, runner, runnerOptions, tickMs = 10_000, isChatAlive = isAlive, now = Date.now, copy = copyLine } = {}) {
+    Object.assign(this, { home, backend, answerer, runner, runnerOptions, tickMs, isChatAlive, now, copy });
     this.chats = new Set();
     this.inflight = 0; // chats' commands still running (a reply or an answer on its way out)
     this.sending = new Set(); // the notes whose reply is on its way
@@ -241,6 +243,7 @@ export class LineHub {
       if (out.record) putAnswer(this.inbox, answerCard(out.record, m));
       else if (!out.handled) this.addCard(m, out.note);
       else if (out.by === 'talk-over') this.over.add(m.talk.id);
+      if (out.record?.ran_out) void this.offerCcd('ran-out');
       this.dropStopped();
       this.showAll();
     };
@@ -345,6 +348,7 @@ export class LineHub {
       if (this.lineEvent.state === 'live') void this.talker?.pump();
       void this.flushReceipts();
       void this.tellDay();
+      void this.lookCcd();
       if (this.lineEvent.state === 'live') void this.tellLogin();
     }, this.tickMs);
     this.tick.unref?.();
@@ -592,6 +596,100 @@ export class LineHub {
     } finally {
       this.tellingLogin = false;
     }
+  }
+
+  // ---------- ccd, for someone it would help (src/ccd-offer.js) ----------
+
+  ccdStep() {
+    return ccdStep(this.home, this.answerer?.env);
+  }
+  /** Its card while it's up, or null. */
+  ccdCard() {
+    return this.inbox.isDone(CCD_CARD) ? null : this.inbox.note(CCD_CARD);
+  }
+  /** Up, or changed where it is: it keeps its place among the other cards. */
+  putCcd(card) {
+    this.inbox.again({ id: CCD_CARD, from: '', from_name: 'Board', kind: 'ccd', board_line: 'ccd', ...card, reply_to: null, sent_at: this.ccdCard()?.sent_at ?? this.now(), verified: false });
+    this.showAll();
+  }
+  closeCcd(how) {
+    if (this.inbox.close(CCD_CARD, how)) this.showAll();
+  }
+
+  /** Their one Claude account ran out, or a week is over since they said later: the card, unless it's up already, they
+   * never want it, or ccd isn't for them. */
+  async offerCcd(why) {
+    const quiet = () => {
+      const o = readOffer(this.home);
+      return this.closed || o.state === 'never' || (o.state === 'later' && o.until > this.now()) || !!this.ccdCard();
+    };
+    if (this.offering || quiet()) return;
+    this.offering = true;
+    try {
+      const step = await this.ccdStep();
+      if (step === 'unknown' || quiet()) return; // a reminder waits until ccd can be asked; or they said something meanwhile
+      if (lineFor(step)) this.putCcd(offerCard('offer', step, { why }));
+      saveOffer(this.home, { state: 'told' });
+    } catch {
+    } finally {
+      this.offering = false;
+    }
+  }
+
+  /** Every few seconds: a reminder that's due, what they said in a terminal, and what changed on the laptop since the card
+   * was put up. */
+  async lookCcd() {
+    if (this.lookingCcd) return;
+    this.lookingCcd = true;
+    try {
+      const o = readOffer(this.home);
+      if (o.state === 'later' && o.until <= this.now()) return void (await this.offerCcd('reminder'));
+      const card = this.ccdCard();
+      if (!card) return;
+      if (o.state === 'later' || o.state === 'never') return this.closeCcd(o.state);
+      const { at, step, why, since } = card.ccd ?? {};
+      if (at === 'ready') return;
+      if (at === 'going' && this.now() - since > GOING_MS) {
+        remindLater(this.home, this.now()); // they pressed Set it up, and nothing came of it
+        return this.closeCcd('later');
+      }
+      if (at === 'offer' && this.now() - card.sent_at > REMIND_MS) return this.closeCcd('old'); // long ago: told again when it happens again
+      const next = await this.ccdStep();
+      if (next === step || next === 'unknown') return;
+      if (this.closed || this.ccdCard()?.ccd?.at !== at || ['later', 'never'].includes(readOffer(this.home).state)) return; // they pressed something meanwhile
+      if (next === null) return this.closeCcd('not-needed');
+      this.putCcd(next === 'none' ? offerCard('ready') : offerCard(at, next, { why, since }));
+    } catch {
+    } finally {
+      this.lookingCcd = false;
+    }
+  }
+
+  /** What they pressed on it. 'done' is for the card that says ccd is there; on the others, an add-on from before their
+   * buttons has nothing else, and it means later. */
+  async onCcd(press) {
+    if (!['start', 'later', 'never', 'done'].includes(press)) return { ok: false, code: 'usage', error: 'Nothing changed: say start, later, never or done' };
+    const over = () => !this.ccdCard() || readOffer(this.home).state === 'never'; // dealt with in another chat, or in a terminal
+    if (over()) {
+      this.closeCcd('never');
+      return { ok: true };
+    }
+    if (press === 'start') {
+      let step = await this.ccdStep();
+      if (over()) return { ok: true };
+      if (step === 'unknown') step = this.ccdCard().ccd?.step;
+      if (step === null) {
+        this.closeCcd('not-needed');
+        return { ok: false, error: 'Your agent doesn’t need ccd any more: it signs in another way now.' };
+      }
+      if (step === 'none') this.putCcd(offerCard('ready'));
+      else this.putCcd(offerCard('going', step, { why: this.ccdCard().ccd?.why, since: this.now(), copied: await this.copy(lineFor(step)) }));
+      return { ok: true };
+    }
+    if (press === 'never') saveOffer(this.home, { state: 'never' });
+    else if (press === 'later' || this.ccdCard().ccd?.at !== 'ready') remindLater(this.home, this.now());
+    this.closeCcd(press);
+    return { ok: true };
   }
 
   /** The person dealt with a card in Claude: kept, then told to the board (see receiptFor). */
@@ -859,11 +957,13 @@ export class LineHub {
       },
       done: x => {
         const ok = inbox.done(x.id, x.how);
+        if (ok && x.id === CCD_CARD && inbox.note(x.id)?.ccd?.at !== 'ready') remindLater(this.home, this.now()); // an add-on from before its buttons has only Done
         if (ok && seenBy[x.how]) this.tellSeen(inbox.note(x.id), seenBy[x.how]);
         if (ok) this.countTask(inbox.note(x.id), x.how);
         return { ok };
       },
       later: x => ({ ok: inbox.later(x.id) }),
+      ccd: x => this.onCcd(x.do),
       release: () => (inbox.release(), { ok: true }),
       'code-red': async x => {
         const { codeRed } = this.backend;

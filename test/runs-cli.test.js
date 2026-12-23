@@ -379,7 +379,7 @@ test('pause takes no new ones and leaves what runs; resume goes on; neither turn
 test('a task that runs by itself can’t change the switches that control it, or read teammates’ words in', async t => {
   const l = laptop(t, { joined: false });
   const inRun = args => l.run([...args, '--json'], { extraEnv: { TELEPATHY_RUN: rid(1) } });
-  for (const args of [['line'], ['runs'], ['runs', 'off'], ['runs', 'pause'], ['locks'], ['locks', 'mode', 'send'], ['trust', '123-456'], ['join', 'x'], ['invite', 'Vikram'], ['update'], ['code-red', 'on'], ['code-red', 'off-list', 'add', 'Kabir'], ['code-red', 'keys', 'add', 'Alfred'], ['tasks', 'from', 'everyone'], ['rules', '{}'], ['guidelines', 'x'], ['approve', 'Vikram'], ['remove', 'x'], ['setup'], ['send', 'Kabir', 'do it', '--kind', 'task'], ['read', 'Kabir', '--text'], ['inbox', '--text']]) {
+  for (const args of [['line'], ['runs'], ['runs', 'off'], ['runs', 'pause'], ['locks'], ['locks', 'mode', 'send'], ['ccd', 'never'], ['ccd', 'later'], ['ccd', 'on'], ['trust', '123-456'], ['join', 'x'], ['invite', 'Vikram'], ['update'], ['code-red', 'on'], ['code-red', 'off-list', 'add', 'Kabir'], ['code-red', 'keys', 'add', 'Alfred'], ['tasks', 'from', 'everyone'], ['rules', '{}'], ['guidelines', 'x'], ['approve', 'Vikram'], ['remove', 'x'], ['setup'], ['send', 'Kabir', 'do it', '--kind', 'task'], ['read', 'Kabir', '--text'], ['inbox', '--text']]) {
     const r = await inRun(args);
     assert.deepEqual([r.code, r.json?.code], [1, 'in-a-run'], args.join(' '));
   }

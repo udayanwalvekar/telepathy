@@ -382,6 +382,7 @@ export function arrivedWords(came, folded = false) {
   if (n.kind === 'draft') return `An answer for ${who} waits for your yes. ${open}`;
   if (n.kind === 'answered') return `Your agent answered ${who} for you. ${open}`;
   if (n.kind === 'settled') return `${n.settled ? 'Settled' : 'Not settled'} with ${who}. ${open}`;
+  if (n.board_line === 'ccd') return n.ccd?.at === 'ready' ? 'ccd is set up. Your agent uses it now.' : `A way for your agent to keep answering. ${open}`;
   if (n.board_line) return `News from the board. ${open}`;
   if (!n.verified) return `A note whose proof didn’t check out. ${open}`;
   if (n.kind === 'question') return `${who} asks you something. ${open}`;

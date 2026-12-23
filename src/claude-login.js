@@ -33,7 +33,7 @@ export const personEnv = env => Object.fromEntries(Object.entries(env ?? {}).fil
 export const ccdHere = (l, env = process.env, how) => (mayUseCcd(l, env) ? findCcd(env, how) : null);
 /** The same without putting anything on hold while ccd answers, for the helper. */
 export const ccdSoon = async (l, env = process.env) => (mayUseCcd(l, env) ? lookForCcd(env) : null);
-function mayUseCcd(l, env) {
+export function mayUseCcd(l, env) {
   const chosen = l?.claude ?? (env.TELEPATHY_CLAUDE ? claudeCommand({}, env) : null);
   return !chosen || isCcd(chosen);
 }

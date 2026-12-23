@@ -198,8 +198,10 @@ async function handle($: $, raw: string) {
     const list: CardNote[] = Array.isArray(ev.notes) ? ev.notes : []
     // With tidy a card isn't on screen until the ✦ is opened: each new one is said, once. The first list is what waited
     // when the chat opened, and the ✦ counts those.
-    const came = heard ? list.filter(n => !heard!.has(n.id)) : []
-    heard = new Set([...(heard ?? []), ...list.map(n => n.id)])
+    // The card about ccd is one card with news of its own: a reminder, and that ccd is there now.
+    const news = (n: CardNote) => (n.ccd ? `${n.id} ${n.ccd.at} ${n.sent_at}` : n.id)
+    const came = heard ? list.filter(n => !heard!.has(news(n)) && n.ccd?.at !== 'going') : []
+    heard = new Set([...(heard ?? []), ...list.map(news)])
     panelDrawn = false
     await update($, notes, () => list)
     const said = withTidy ? arrivedWords(came, folded) : null
@@ -449,6 +451,14 @@ async function later($: $, n: CardNote) {
   await update($, replying, id => (id === n.id ? null : id))
   await closeIfOpen($, n.id)
   $.ui.toast('Put off for an hour, in every chat.')
+}
+
+/** A button on the card about ccd: the laptop's helper keeps what they said, and every chat's card follows. */
+async function pressCcd($: $, what: string) {
+  const out = await helper($, { op: 'ccd', do: what })
+  if (!out.ok) return $.ui.toast(out.error ?? 'That didn’t work. Try again in a moment.')
+  if (what === 'later') $.ui.toast('It comes back in a week.')
+  if (what === 'never') $.ui.toast('You won’t be asked about ccd again.')
 }
 
 async function finish($: $, n: CardNote, how: string) {
@@ -1068,7 +1078,30 @@ async function drawCards($: $, els: Els, at: { in: 'band' | 'panel'; columns: nu
     return frame(n.id, line1('●', <Text wrap="wrap">{clean(n.text).text.replace(/\s+/g, ' ').trim()}</Text>), doneButton(n))
   }
 
+  // ccd, for someone whose one Claude account ran out. Set it up shows the line to paste: nothing is installed from here.
+  const ccdCard = (n: CardNote) => {
+    const press = (key: string, label: string, what: string, primary = false) => (
+      <Button key={`ccd-${key}`} {...(primary ? { variant: 'primary' as const } : { plain: true })} label={label} onPress={() => pressCcd($, what)} />
+    )
+    const at = n.ccd!
+    const under = [
+      ...(at.line ? [<Text color="claude" wrap="wrap">{clean(at.line).text}</Text>] : []),
+      ...(at.then ?? []).map(t => <Text dimColor wrap="wrap">{clean(t).text}</Text>),
+    ]
+    const buttons =
+      at.at === 'offer' ? [press('start', 'Set it up', 'start', true), press('later', 'Remind me in a week', 'later'), press('never', 'Don’t ask again', 'never')]
+      : at.at === 'going' ? [press('later', 'Remind me in a week', 'later'), press('never', 'Don’t ask again', 'never')]
+      : [press('done', 'Done', 'done')]
+    return frame(
+      n.id,
+      line1('✦', <Text bold wrap="wrap">{clean(at.head).text}</Text>),
+      <Box {...actions}>{buttons}</Box>,
+      under.length ? <Box flexDirection="column">{under.map(t => line1(' ', t))}</Box> : null,
+    )
+  }
+
   const card = (n: CardNote) => {
+    if (n.board_line === 'ccd' && n.ccd) return ccdCard(n)
     if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
     if (n.kind === 'settled') return settledCard(n)
     if (n.board_line === 'trace' || n.board_line === 'trace-day' || n.board_line === 'speak-up') return traceCard(n)
