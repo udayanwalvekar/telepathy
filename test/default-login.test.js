@@ -5,7 +5,7 @@
 // throwaway HOME with hooks, MCP servers and the Telepathy add-on installed, against a stand-in model.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -574,12 +574,15 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     assert.equal(fs.readFileSync(path.join(p.home, '.claude', 'settings.json'), 'utf8'), settingsBefore, 'its settings untouched');
 
     // The same folder without the answerer's switches loads all of it: what was skipped was really there.
-    const loose = spawnSync('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
-      env: { ...p.env, ...standin.env },
-      cwd: tmp('tp-login-loose-'),
-      input: 'hello',
-      encoding: 'utf8',
-      timeout: 120_000,
+    // Not spawnSync: the stand-in model answers from this same process, so it would wait for its time to run out.
+    const loose = await new Promise(resolve => {
+      const child = execFile('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--model', 'haiku', '--no-session-persistence', '--setting-sources', 'user'], {
+        env: { ...p.env, ...standin.env },
+        cwd: tmp('tp-login-loose-'),
+        timeout: 120_000,
+        maxBuffer: 20_000_000,
+      }, (e, stdout, stderr) => resolve({ stdout, stderr }));
+      child.stdin.end('hello');
     });
     const events = loose.stdout.split('\n').filter(Boolean).map(x => { try { return JSON.parse(x); } catch { return {}; } });
     const init = events.find(e => e.type === 'system' && e.subtype === 'init');
