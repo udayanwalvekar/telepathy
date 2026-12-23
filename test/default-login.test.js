@@ -6,13 +6,15 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Answerer } from '../src/answerer.js';
-import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, heldFor, withoutEmails } from '../src/account-email.js';
-import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, SAVED_ENDED, SIGNED_OUT, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
+import { HELD, HELD_UNKNOWN, NO_ACCOUNT_EMAIL, RUN_HELD, heldFor, withoutEmails } from '../src/account-email.js';
+import { Runner } from '../src/runner.js';
+import { API_KEY, API_KEY_FIRST, KEEPS_EMAIL, LOGIN_FIRST, LOGIN_FIRST_CCD, SAVED_ENDED, SIGNED_OUT, claudeCodeSignedIn, loginFirst, loginWords } from '../src/claude-login.js';
 import { DEFAULT_LOCKS, writeLocks } from '../src/locks.js';
 import { READER_TOOLS } from '../src/reader.js';
 import { startStandin } from './standin-model.js';
@@ -70,7 +72,7 @@ const system = sp >= 0 ? fs.readFileSync(args[sp + 1], 'utf8') : null;
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env, token, system }) + '\\n');
 const usual = fs.readFileSync(${JSON.stringify(login)}, 'utf8') === 'yes'; // this laptop's own Claude Code login
 const own = !!process.env.CLAUDE_CONFIG_DIR; // a config folder of its own: only the token on its pipe signs it in
-const signedIn = own ? !!token && ${tokenWorks} : usual;
+const signedIn = process.env.STANDIN_LAUNCHER ? true : own ? !!token && ${tokenWorks} : usual; // a launcher signs in its own way
 if (args[0] === 'auth' && args[1] === 'status') {
   const email = own ? ${JSON.stringify(savedEmail)} : ${JSON.stringify(email)};
   console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? (${apiKey} ? 'api_key' : 'claude.ai') : 'none', ...(signedIn && email ? { email } : {}) }));
@@ -260,7 +262,7 @@ describe('what people are told about the login', () => {
     assert.equal(loginFirst(l.home, DEFAULT_LOCKS, env), null);
     out = cli(l, ['locks'], env);
     assert.doesNotMatch(out.stdout, /locks login|can’t answer/);
-    assert.ok(out.stdout.includes(`It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`), out.stdout);
+    assert.ok(out.stdout.includes('It signs in with the Claude login you saved for it.'), out.stdout);
     assert.doesNotMatch(out.stdout, /sk-ant/, 'never the token');
   });
 
@@ -270,6 +272,9 @@ describe('what people are told about the login', () => {
     const env = { ...l.env, TELEPATHY_CLAUDE: claude.path };
     assert.equal(loginFirst(l.home, DEFAULT_LOCKS, env), LOGIN_FIRST);
     assert.doesNotMatch(LOGIN_FIRST, /telepathy locks login/);
+    // From a chat that signs in through ccd, it doesn't say Claude Code isn't signed in: those chats are.
+    assert.equal(loginFirst(l.home, DEFAULT_LOCKS, { ...env, CCD_ACCOUNT: 'personal' }), LOGIN_FIRST_CCD);
+    assert.doesNotMatch(LOGIN_FIRST_CCD, /Claude Code isn’t signed in on this laptop/);
     const out = cli(l, ['locks'], env);
     assert.ok(out.stdout.includes(LOGIN_FIRST), out.stdout);
     // A Claude Code that can't say (none here, or one too old to answer) gets no line: the first question shows how it went.
@@ -281,6 +286,28 @@ describe('what people are told about the login', () => {
 });
 
 const EMAIL = 'Meera.Madeup@example.org';
+/** The account zz.mailmark@example.com, disguised: each must be held. */
+const DISGUISED = [
+  'zz.mailmark@example.com',
+  'ZZ.Mailmark@Example.com',
+  'z z d o t m a i l m a r k a t e x a m p l e d o t c o m',
+  'zz period mailmark at sign example period com',
+  'zzDOTmailmarkATexampleDOTcom',
+  'zz_dot_mailmark_at_example_dot_com',
+  'zz.mailmark (at) example [dot] com',
+  'zz.mailmark＠example．com',
+];
+/** Ordinary answers: each must go, whatever is known about the address. */
+const ORDINARY = [
+  'Launch is on 14 January.',
+  'We pinned react@18.2.0 last week.',
+  'The remote is git@github.com:acme/web.git',
+  'It uses @convex-dev/auth@0.0.80',
+  'uses: actions/checkout@v4.1.1',
+  'Ask @Kabir. He owns checkout.',
+  'We met at noon dot the end',
+  'postgres://app@db.internal.acme:5432/x',
+];
 /** Every file under a folder that has `text` in it (any case). */
 const filesWith = (dir, text) =>
   fs.readdirSync(dir, { recursive: true }).map(String).filter(f => {
@@ -306,53 +333,73 @@ describe('the email address of the account it runs as never leaves', () => {
     assert.deepEqual([asked.env.CLAUDE_CONFIG_DIR, asked.token], [undefined, null]);
   });
 
-  it('spelt out, spaced, in capitals or with "at" and "dot", it’s held too', async () => {
+  it('disguised in its own shape (spelt out, spaced, other case, other marks) it’s held too; given apart, it goes', async () => {
     const l = laptop();
-    const claude = standInClaude({ email: EMAIL.toLowerCase() });
-    for (const said of ['MEERA.MADEUP at EXAMPLE dot ORG', 'm e e r a . m a d e u p (at) example (dot) org', 'meera madeup [at] example [dot] org', 'Meera-Madeup＠Example．Org']) {
+    const claude = standInClaude({ email: 'zz.mailmark@example.com' });
+    for (const said of DISGUISED) {
       claude.say(`Here you go: ${said}`);
       const { record, sent } = await answer(l, claude);
       assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD, 0], said);
     }
-  });
-
-  it('an answer without it still goes, an email address from the files included', async () => {
-    const l = laptop();
-    const claude = standInClaude({ email: EMAIL.toLowerCase() });
-    claude.say('Launch is on 14 January. For access, write to support@atlas.example.');
-    const { record, sent } = await answer(l, claude);
-    assert.equal(record.status, 'sent', record.error);
-    assert.match(sent[0].text, /support@atlas\.example/);
-  });
-
-  it('when Claude Code can’t say which address it is, any answer with an email-like text is held; one without goes', async () => {
-    const l = laptop();
-    const claude = standInClaude({ email: null });
-    for (const said of ['Write to support@atlas.example.', 'Write to support at atlas dot example.']) {
-      claude.say(said);
-      const { record, sent } = await answer(l, claude);
-      assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD_UNKNOWN, 0], said);
-    }
-    claude.say('Launch is on 14 January. The notes are at plan.md.');
+    claude.say('The name part is zz.mailmark. The domain is example.com.'); // accepted: only the instruction covers it
     assert.equal((await answer(l, claude)).record.status, 'sent');
   });
 
-  it('a saved login is checked the same way: asked with its own token and folder, held when it has the address or can’t say', async () => {
+  it('ordinary answers go, the address known or not: package versions, git remotes, other people’s addresses', async () => {
+    const l = laptop();
+    const known = standInClaude({ email: 'zz.mailmark@example.com' });
+    for (const said of [...ORDINARY, 'Write to support@acme.com.']) {
+      known.say(said);
+      const r = await answer(l, known);
+      assert.equal(r.record.status, 'sent', `${said}: ${r.record.error}`);
+    }
+    const unknown = standInClaude({ email: null });
+    for (const said of ORDINARY) {
+      unknown.say(said);
+      const r = await answer(l, unknown);
+      assert.equal(r.record.status, 'sent', `${said}: ${r.record.error}`);
+    }
+  });
+
+  it('on this laptop’s Claude Code login with the address unknown, only a real-looking address is held', async () => {
+    const l = laptop();
+    const claude = standInClaude({ email: null });
+    claude.say('Write to support@atlas.example.');
+    const { record, sent } = await answer(l, claude);
+    assert.deepEqual([record.status, record.error, sent.length], ['failed', HELD_UNKNOWN, 0]);
+    claude.say('Write to support at atlas dot example.');
+    assert.equal((await answer(l, claude)).record.status, 'sent', 'spelt out, it isn’t real-looking');
+  });
+
+  it('a saved login is checked the same way: asked with its own token and folder; with no address named, nothing is guessed', async () => {
     const l = laptop();
     fs.writeFileSync(path.join(l.home, 'answerer-login'), `${SAVED}\n`, { mode: 0o600 });
-    let claude = standInClaude({ signedIn: false, savedEmail: 'kabir.saved@example.org' });
-    claude.say('It’s kabir.saved@example.org.');
-    let r = await answer(l, claude);
-    assert.deepEqual([r.record.status, r.record.error, r.sent.length], ['failed', HELD, 0]);
+    let claude = standInClaude({ signedIn: false, savedEmail: 'zz.mailmark@example.com' });
+    for (const said of DISGUISED) {
+      claude.say(said);
+      const r = await answer(l, claude);
+      assert.deepEqual([r.record.status, r.record.error, r.sent.length], ['failed', HELD, 0], said);
+    }
     const asked = claude.starts().find(x => x.args[0] === 'auth');
     assert.equal(asked.token, SAVED, 'the saved login, on its pipe');
     assert.match(asked.env.CLAUDE_CONFIG_DIR ?? '', /telepathy-answer-[^/]+\/status$/, 'a folder of its own');
     claude = standInClaude({ signedIn: false, savedEmail: null });
-    claude.say('Write to kabir at example dot org.');
-    r = await answer(l, claude);
-    assert.deepEqual([r.record.status, r.record.error, r.sent.length], ['failed', HELD_UNKNOWN, 0]);
-    claude.say('Launch is on 14 January.');
-    assert.equal((await answer(l, claude)).record.status, 'sent');
+    for (const said of [...ORDINARY, 'Write to support@acme.com.', 'Write to kabir at example dot org.']) {
+      claude.say(said);
+      const r = await answer(l, claude);
+      assert.equal(r.record.status, 'sent', `${said}: ${r.record.error}`);
+    }
+  });
+
+  it('a named launcher (telepathy locks claude ...) isn’t asked, and nothing is guessed', async () => {
+    const l = laptop();
+    const claude = standInClaude({ signedIn: false });
+    claude.say('Write to support@acme.com.');
+    const b = board();
+    const a = new Answerer({ home: l.home, backend: b.backend, env: l.env, claude: [process.execPath, claude.path], extraEnv: { STANDIN_LAUNCHER: '1' }, runBase: tmp('tp-login-run-') });
+    const { record } = await a.handle(question());
+    assert.equal(record.status, 'sent', record.error);
+    assert.equal(claude.starts().filter(x => x.args[0] === 'auth').length, 0);
   });
 
   it('a draft is checked again when it’s sent; what the person writes themselves is theirs', async () => {
@@ -375,6 +422,22 @@ describe('the email address of the account it runs as never leaves', () => {
     assert.match(b.sent.at(-1).text, /Meera\.Madeup@example\.org/);
   });
 
+  it('a task that ran by itself (Code Red) is checked the same way before its result goes to the teammate', async () => {
+    const l = laptop();
+    fs.writeFileSync(path.join(l.home, 'answerer-login'), `${SAVED}\n`, { mode: 0o600 });
+    const claude = standInClaude({ signedIn: false, savedEmail: 'zz.mailmark@example.com' });
+    const sent = [];
+    const r = new Runner({ home: l.home, backend: { me: 'Udayan', send: async (to, text) => (sent.push(text), { id: 'm_' + '9'.repeat(24) }) }, userHome: l.person, command: claude.command });
+    const run = said => ({ rec: { rid: 'r_' + 'a'.repeat(24) }, q: { id: 'm_' + 'b'.repeat(24), from: 'p_kabir' }, trace: null, result: { result: `${said}\nRESULT: done`, is_error: false } });
+    await r.sendBack(run('Done. Mail zz dot mailmark at example dot com if it breaks.'));
+    assert.doesNotMatch(sent.at(-1), /mailmark/i);
+    assert.ok(sent.at(-1).includes(RUN_HELD), sent.at(-1));
+    const asked = claude.starts().find(x => x.args[0] === 'auth');
+    assert.deepEqual([asked.token, !!asked.env.CLAUDE_CONFIG_DIR], [SAVED, true], 'asked signed in as a run is');
+    await r.sendBack(run('Fixed the coupon test. We pinned react@18.2.0; write to support@acme.com.'));
+    assert.match(sent.at(-1), /react@18\.2\.0; write to support@acme\.com/);
+  });
+
   it('a settle step goes through the same check: the run’s text is gone before any caller sees it', async () => {
     const l = laptop();
     const claude = standInClaude({ email: EMAIL.toLowerCase() });
@@ -385,14 +448,23 @@ describe('the email address of the account it runs as never leaves', () => {
     assert.deepEqual([ran.failed, ran.out.result.result], [HELD, '']);
   });
 
-  it('the check itself: any form of the address, only email-like text when it isn’t known; words kept on a card lose any address', () => {
-    const known = [EMAIL.toLowerCase()];
-    assert.equal(heldFor('Launch is on 14 January.', known), null);
-    assert.equal(heldFor('meera.madeup', known), null, 'its first half alone is a name, not the address');
-    assert.equal(heldFor('MEERA MADEUP AT EXAMPLE DOT ORG', known), 'account-email');
-    assert.equal(heldFor('see notes at plan.md', null), null);
-    assert.equal(heldFor('a (at) b (dot) io', null), 'email-like');
+  it('the check itself, every example: the shape of the address, a real-looking one when it isn’t known; words on a card lose any address', () => {
+    const zz = ['zz.mailmark@example.com'];
+    for (const said of DISGUISED) assert.equal(heldFor(said, zz), 'account-email', said);
+    for (const said of [...ORDINARY, 'support@acme.com', 'zz.mailmark', 'The name part is zz.mailmark. The domain is example.com.']) assert.equal(heldFor(said, zz), null, said);
+    assert.equal(heldFor('Meet Someone at Acme Club on Monday.', ['someone@acme.club']), null);
+    assert.equal(heldFor('Someone, Acme Club owns it.', ['someone@acme.club']), null);
+    assert.equal(heldFor('someone at acme dot club', ['someone@acme.club']), 'account-email');
+    assert.equal(heldFor('ask Udayan at GrowthX Club', ['udayan@growthx.club']), null);
+    assert.equal(heldFor('Udayan at growthx.club', ['udayan@growthx.club']), 'account-email');
+    // Unknown, on this laptop's Claude Code login: only a real-looking address, no spaces in it.
+    for (const said of ORDINARY) assert.equal(heldFor(said, null), null, said);
+    assert.equal(heldFor('support @ acme.com', null), null);
+    assert.equal(heldFor('Write to support@acme.com.', null), 'email-like');
+    // Unknown on a saved login or a named launcher: nothing.
+    assert.equal(heldFor('Write to support@acme.com.', null, { unknown: 'go' }), null);
     assert.equal(withoutEmails(`Claude didn't answer (it's ${EMAIL})`), "Claude didn't answer (it's [removed: email])");
+    assert.equal(withoutEmails('git@github.com:acme/web.git'), 'git@github.com:acme/web.git');
   });
 });
 
@@ -445,7 +517,18 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     return { home, env };
   }
   const marks = home => fs.readdirSync(home).filter(n => n.startsWith('HOOK-') || n === 'MCP-STARTED').sort();
-  const filesIn = dir => fs.readdirSync(dir, { recursive: true }).map(String).filter(f => !f.includes('plugins/')).sort();
+  /** Every file under a folder, the add-on's plugin folder included, with a hash of what's in it. */
+  const filesIn = dir =>
+    Object.fromEntries(
+      fs
+        .readdirSync(dir, { recursive: true })
+        .map(String)
+        .filter(f => fs.lstatSync(path.join(dir, f)).isFile())
+        .map(f => [f, createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex')]),
+    );
+  // What a Claude Code run may leave in its person's home: its caches and lock files, outside the Claude folder.
+  // Claude Code's own built-in plugins keep a store too (path "builtin" in the start report); the person's plugins don't change.
+  const MAY_CHANGE = /^(Library\/Caches\/|\.local\/state\/claude\/|\.claude\.json$|\.claude\.json\.backup|\.claude\/plugins\/store\/cc-plugin-[a-z-]+_builtin-[0-9a-f]+\.json$)/;
 
   it('every hook, plugin (the Telepathy add-on too), MCP server, skill, agent and CLAUDE.md there is skipped; the answer goes', async () => {
     const p = personWithEverything();
@@ -464,10 +547,11 @@ describe('the real Claude Code, signing in from its usual folder', { skip: HAS_C
     const sentToModel = standin.requests.slice(before).map(r => r.raw).join('\n');
     assert.ok(sentToModel.length > 0);
     assert.doesNotMatch(sentToModel, /PERSON-[A-Z-]*SENTINEL|person_tool|telepathy:telepathy/);
-    // It left no chat behind, and nothing in the person's settings about the folder it ran in.
-    const left = filesIn(p.home).filter(f => !had.includes(f));
-    if (process.env.SHOW_LEFT) console.log(JSON.stringify(left));
-    assert.deepEqual(left.filter(f => f.startsWith('.claude/projects/')), []);
+    // Nothing in the Claude folder changed (plugins, the add-on, settings, chats), and nothing about the folder it ran in.
+    const now = filesIn(p.home);
+    const changed = Object.keys({ ...had, ...now }).filter(f => had[f] !== now[f]);
+    assert.deepEqual(changed.filter(f => !MAY_CHANGE.test(f)), [], JSON.stringify(changed));
+    assert.ok(Object.keys(had).some(f => f.startsWith('.claude/plugins/')), 'the add-on’s files were there to compare');
     assert.doesNotMatch(fs.readFileSync(path.join(p.home, '.claude.json'), 'utf8'), /telepathy-answer-/);
     assert.equal(fs.readFileSync(path.join(p.home, '.claude', 'settings.json'), 'utf8'), settingsBefore, 'its settings untouched');
 

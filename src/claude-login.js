@@ -74,6 +74,10 @@ export const API_KEY = 'Claude Code on this laptop signs in with an API key, and
 /** Said wherever a person hears that their agent answers for them (setup, join, `telepathy locks`), only while it can't. */
 export const LOGIN_FIRST = 'Your agent can’t answer teammates yet: Claude Code isn’t signed in on this laptop. Sign in once (in a terminal: claude auth login), and it answers from then on.';
 export const API_KEY_FIRST = `Your agent can’t answer teammates yet: ${API_KEY}`;
+/** LOGIN_FIRST for a person whose chats sign in through ccd: those chats are signed in, Claude Code's own login isn't. */
+export const LOGIN_FIRST_CCD = 'Your agent can’t answer teammates yet: it signs in with Claude Code’s own login on this laptop, not the one your chats get from ccd, and that isn’t signed in. Sign it in once (in a terminal: claude auth login), or save a login for answers: telepathy locks login';
+/** Whether the chat this runs in signs in through ccd (its settings are in the environment). Only for words. */
+const viaCcd = env => Object.keys(env ?? {}).some(k => k.startsWith('CCD_'));
 
 /** LOGIN_FIRST (or API_KEY_FIRST), or null when the answerer has a login: one saved, a command that signs in its own
  * way, Claude Code signed in, or Claude Code that can't say. */
@@ -81,7 +85,7 @@ export function loginFirst(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   if (answererLogin(home, command).kind !== 'claude-code') return null;
   const s = claudeCodeLogin(command, env);
-  return s === 'signed-out' ? LOGIN_FIRST : s === 'api-key' ? API_KEY_FIRST : null;
+  return s === 'signed-out' ? (viaCcd(env) ? LOGIN_FIRST_CCD : LOGIN_FIRST) : s === 'api-key' ? API_KEY_FIRST : null;
 }
 
 /** Claude Code tells the answerer the account's email address (src/account-email.js). */
@@ -91,10 +95,10 @@ export const KEEPS_EMAIL = 'It knows that account’s email address: it’s told
 export function loginWords(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
   const { kind } = answererLogin(home, command);
-  if (kind === 'saved') return `It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`;
+  if (kind === 'saved') return 'It signs in with the Claude login you saved for it.';
   if (kind === 'command') return `It signs in the way ${path.basename(command[0])} does.`;
   const s = claudeCodeLogin(command, env);
-  return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': LOGIN_FIRST, 'api-key': API_KEY_FIRST }[s] ?? null;
+  return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': viaCcd(env) ? LOGIN_FIRST_CCD : LOGIN_FIRST, 'api-key': API_KEY_FIRST }[s] ?? null;
 }
 
 /** The answer's error when the saved login stopped working: save a new one, or go back to Claude Code's own. */
