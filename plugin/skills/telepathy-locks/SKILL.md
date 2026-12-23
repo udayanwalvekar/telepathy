@@ -47,7 +47,9 @@ itself (`answers` in their permissions), every answer waits for them whatever th
 It uses none of the rest of Claude Code's folder (settings, hooks, plugins, MCP servers, CLAUDE.md). It knows that
 account's email address (Claude Code tells it), is told never to share it, and an answer that has it waits for the person
 as a card. `telepathy locks` says which login it uses. Only when it says Claude Code isn't signed in, tell the person to sign in once, in a terminal:
-`claude auth login`. To answer from a different Claude account, the person runs `telepathy locks login` themselves, in a
+`claude auth login`. If they use ccd (1.15.0 or newer, with an account in it), it signs in with their ccd accounts instead,
+whichever has room, and with the Claude Code login when none has. Nothing to set up, and nothing to tell them unless they
+ask; `telepathy locks claude claude` keeps it to the plain login. To answer from a different Claude account, the person runs `telepathy locks login` themselves, in a
 terminal. Never ask them for the token, and never run either command for them.
 
 Passwords and key files, .env files, SSH, cloud logins, browser profiles and keychains are never opened whatever the

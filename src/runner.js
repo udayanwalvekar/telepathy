@@ -23,7 +23,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
-import { accountStopped, ccdEnv, findCcd } from './ccd.js';
+import { accountStopped, ccdEnv } from './ccd.js';
+import { ccdHere, ccdSoon } from './claude-login.js';
 import { readLocks, savedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
 import { hiddenError } from './client.js';
@@ -150,7 +151,7 @@ export class Runner {
     onChange = () => {},
     userHome = os.homedir(),
     command = ['claude'],
-    ccd = () => findCcd({ ...process.env, HOME: userHome, PATH: readConfig(home).path ?? process.env.PATH }), // ccd's full path, or null
+    ccd = soon => (soon ? ccdSoon : ccdHere)(readLocks(home).locks, { ...process.env, HOME: userHome, PATH: readConfig(home).path ?? process.env.PATH }, { ms: 3000 }), // ccd's full path, or null; `soon`: as a promise
     model,
     extraEnv = {}, // tests only: a stand-in model's address
     allowApiKey = false, // tests only: the stand-in's made-up key
@@ -234,6 +235,7 @@ export class Runner {
     this.heardBy = Date.now() + SWITCH_MS;
     // Only a run that was left makes the helper busy with settling it.
     const left = runRecords(this.home).filter(r => LIVE.includes(r.state));
+    if (readConfig(this.home).on) void Promise.resolve(this.ccd(true)).catch(() => {}); // so the first task doesn't wait for ccd to say its version
     if (left.length)
       this.recovering = this.recover(left).finally(() => {
         this.recovering = null;
@@ -412,7 +414,7 @@ export class Runner {
       // It waits either way: their own no, or the team's, is the reason said when there is one.
       if (!asked.auto) return this.allowed() ?? asked.why ?? 'ask-first';
       const token = savedLogin(this.home);
-      const ccd = token || this.allowApiKey ? null : this.ccd();
+      const ccd = token || this.allowApiKey ? null : await this.ccd(true);
       if (!token && !ccd && !this.allowApiKey) return 'no-login';
 
       const rid = this.rids.get(q.id) ?? 'r_' + randomBytes(12).toString('hex');

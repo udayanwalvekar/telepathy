@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MOST_ACCOUNTS, PASS_OVER_MS, PassedOver, accountIn, accountStopped, ccdAccounts, ccdEnv, findCcd, isCcd, throughCcd } from '../src/ccd.js';
+import { MOST_ACCOUNTS, PASS_OVER_MS, PassedOver, accountIn, accountStopped, ccdAccounts, ccdEnv, findCcd, isCcd, lookForCcd, throughCcd } from '../src/ccd.js';
 
 const made = [];
 const tmp = (p = 'tp-ccd-') => {
@@ -83,14 +83,25 @@ describe('finding ccd', () => {
     assert.equal(findCcd(l.env), null, 'ccd was uninstalled');
   });
 
-  it('one that hangs is given three seconds once, then left alone', () => {
+  it('one that hangs is given its time once, holds nothing up in the helper, and is asked again a minute later', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const l = home({ says: 'exec sleep 30' });
-    const t = Date.now();
+    assert.equal(findCcd(l.env, { ms: 400 }), null);
+    const real = performance.now();
     assert.equal(findCcd(l.env), null);
-    assert.ok(Date.now() - t < 6000);
-    const again = Date.now();
-    assert.equal(findCcd(l.env), null);
-    assert.ok(Date.now() - again < 200);
+    assert.ok(performance.now() - real < 300, 'not asked again at once');
+    // The laptop was only busy: a minute later it answers.
+    fs.writeFileSync(path.join(l.h, 'now'), '');
+    const slow = home({ says: 'h=$(dirname "$0"); [ -f "$h/now" ] || exec sleep 30; echo "ccd 1.15.0"' });
+    let ticks = 0;
+    const tick = setInterval(() => ticks++, 20);
+    assert.equal(await lookForCcd(slow.env, { ms: 600 }), null);
+    clearInterval(tick);
+    assert.ok(ticks > 5, 'everything else went on meanwhile');
+    fs.writeFileSync(path.join(path.dirname(slow.file), 'now'), '');
+    assert.equal(findCcd(slow.env), null);
+    t.mock.timers.tick(61_000);
+    assert.equal(findCcd(slow.env), slow.file);
   });
 
   it('a relative PATH entry or a project’s own folder never supplies it', () => {

@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanName, localTime } from '../plugin/hooks/core.js';
-import { findCcd } from './ccd.js';
+import { ccdHere } from './claude-login.js';
 import { TelepathyError } from './client.js';
 import { lastHeard } from './code-red.js';
 import { readLocks } from './locks.js';
@@ -138,7 +138,7 @@ async function helperRuns(home, what, { rid, ms = 3000 } = {}) {
 const helperAlive = home => holderAlive(readJson(path.join(home, 'daemon.lock')));
 
 /** Whether a task here would have a Claude login: the one saved for it, else the person's ccd accounts (src/ccd.js). */
-const hasLogin = (home, { userHome = os.homedir(), path: PATH } = {}) => !!savedLogin(home) || !!findCcd({ ...process.env, HOME: userHome, PATH: PATH ?? process.env.PATH });
+const hasLogin = (home, { userHome = os.homedir(), path: PATH } = {}) => !!savedLogin(home) || !!ccdHere(readLocks(home).locks, { ...process.env, HOME: userHome, PATH: PATH ?? process.env.PATH });
 
 /** What this laptop's own files say when the helper doesn't. */
 function fromDisk(home, now, userHome) {

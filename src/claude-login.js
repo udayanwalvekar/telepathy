@@ -3,13 +3,16 @@
 //   1. saved        the login `telepathy locks login` saved on this laptop (~/.telepathy/answerer-login). The run gets an
 //                   empty Claude config folder of its own, and the token over a private pipe. Optional: it's how a person
 //                   answers with another Claude account than the one their Claude Code is signed in to.
-//   2. claude-code  otherwise, this laptop's own Claude Code login: the one plain `claude` uses, in its usual config
+//   2. ccd          otherwise, when ccd is on this laptop with an account in it (src/ccd.js): the person's own ccd accounts,
+//                   whichever has room. ccd hands the login straight to Claude Code, in a config folder of the run's own.
+//                   When it can't start one, 3 is used and nothing is said. `telepathy locks claude claude` leaves ccd out.
+//   3. claude-code  otherwise, this laptop's own Claude Code login: the one plain `claude` uses, in its usual config
 //                   folder. Nothing is copied or read by Telepathy: Claude Code itself reads its login, and renews it in
 //                   place, as it does for the person's own chats. The switches the answerer starts with
 //                   (src/answerer.js runArgs) skip everything else in that folder: settings, hooks, plugins (the Telepathy
 //                   add-on too), MCP servers, CLAUDE.md, skills, agents, memory, past chats. A hook that runs all the same
 //                   stops the answer (runClaude's hook check).
-//   3. command      a command the locks name instead of plain claude (`telepathy locks claude ccd`) signs in its own way.
+//   4. command      a command the locks name instead of plain claude (`telepathy locks claude ccd`) signs in its own way.
 //
 // Never from the environment the answerer was started in: a chat's login token, its Claude config folder, an API key, a
 // launcher's settings (CLAUDE*, CCD_*, ANTHROPIC_*) are all left out (personEnv below). A chat that runs on a work account
@@ -17,17 +20,31 @@
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { ccdTooOld, findCcd, isCcd, lookForCcd } from './ccd.js';
 import { claudeCommand, readLocks, savedLogin, usesSavedLogin } from './locks.js';
 
 /** The only variables of the person's environment that Claude Code gets from the answerer (and the sign-in check). */
 export const PASS_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR'];
 export const personEnv = env => Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => PASS_ENV.includes(k)));
 
-/** Which login a run started with `command` signs in with: { kind: 'saved', token } | { kind: 'claude-code' } | { kind: 'command' }. */
-export function answererLogin(home, command) {
+/** ccd's full path when a run here may go through it by itself: it's here, and the person chose no Claude of their own
+ * (`telepathy locks claude ...`, TELEPATHY_CLAUDE). Naming ccd there is choosing it. */
+export const ccdHere = (l, env = process.env, how) => (mayUseCcd(l, env) ? findCcd(env, how) : null);
+/** The same without putting anything on hold while ccd answers, for the helper. */
+export const ccdSoon = async (l, env = process.env) => (mayUseCcd(l, env) ? lookForCcd(env) : null);
+function mayUseCcd(l, env) {
+  const chosen = l?.claude ?? (env.TELEPATHY_CLAUDE ? claudeCommand({}, env) : null);
+  return !chosen || isCcd(chosen);
+}
+
+/** Which login a run started with `command` signs in with: { kind: 'saved', token } | { kind: 'ccd', ccd } |
+ * { kind: 'claude-code' } | { kind: 'command' }. `ccd` finds it, and is asked only when nothing comes before it. */
+export function answererLogin(home, command, ccd = () => null) {
   if (!usesSavedLogin(command)) return { kind: 'command' };
   const token = savedLogin(home);
-  return token ? { kind: 'saved', token } : { kind: 'claude-code' };
+  if (token) return { kind: 'saved', token };
+  const file = ccd();
+  return file ? { kind: 'ccd', ccd: file } : { kind: 'claude-code' };
 }
 
 /**
@@ -79,10 +96,20 @@ export const API_KEY_FIRST = `Your agent can’t answer teammates yet: ${API_KEY
  * way, Claude Code signed in, or Claude Code that can't say. */
 export function loginFirst(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
-  if (answererLogin(home, command).kind !== 'claude-code') return null;
+  if (answererLogin(home, command, () => ccdHere(l, env)).kind !== 'claude-code') return null;
   const s = claudeCodeLogin(command, env);
   return s === 'signed-out' ? LOGIN_FIRST : s === 'api-key' ? API_KEY_FIRST : null;
 }
+
+/** `telepathy locks` when ccd is used by itself: what it does, and how to have it not. */
+export const CCD_WORDS = 'It signs in with your ccd accounts, whichever has room, and with this laptop’s Claude Code login when none has. To use only the Claude Code login: telepathy locks claude claude';
+/** Said once, where a person hears that their agent answers for them (setup and join), when it's ccd that lets it. */
+export const CCD_HELLO = 'You already use ccd, so your agent answers on your ccd accounts, whichever has room. There’s nothing to sign in to.';
+/** The one line about the login in setup and join: what's missing, or CCD_HELLO, or null when there's nothing to say. */
+export const loginSaid = (home, l = readLocks(home).locks, env = process.env) =>
+  loginFirst(home, l, env) ?? (answererLogin(home, claudeCommand(l, env), () => ccdHere(l, env)).kind === 'ccd' ? CCD_HELLO : null);
+/** The answer's error when ccd is the only login there is and none of its accounts could start it. */
+export const CCD_FULL = 'none of your ccd accounts could answer it just now (used up, or not reachable)';
 
 /** Claude Code tells the answerer the account's email address (src/account-email.js). */
 export const KEEPS_EMAIL = 'It knows that account’s email address: it’s told never to share it, and an answer that has it waits for you.';
@@ -90,8 +117,10 @@ export const KEEPS_EMAIL = 'It knows that account’s email address: it’s told
  * Claude Code can't say. */
 export function loginWords(home, l = readLocks(home).locks, env = process.env) {
   const command = claudeCommand(l, env);
-  const { kind } = answererLogin(home, command);
+  const { kind } = answererLogin(home, command, () => ccdHere(l, env));
   if (kind === 'saved') return `It signs in with the Claude login you saved for it. ${KEEPS_EMAIL}`;
+  if (kind === 'ccd') return CCD_WORDS;
+  if (isCcd(command)) return ccdTooOld(command, env) ?? 'It signs in with your ccd accounts, whichever has room.';
   if (kind === 'command') return `It signs in the way ${path.basename(command[0])} does.`;
   const s = claudeCodeLogin(command, env);
   return { 'signed-in': `It signs in with this laptop’s Claude Code login. ${KEEPS_EMAIL} To answer from a different Claude account: telepathy locks login`, 'signed-out': LOGIN_FIRST, 'api-key': API_KEY_FIRST }[s] ?? null;

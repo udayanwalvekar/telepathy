@@ -13,14 +13,15 @@
 //     config folder of its own, where that login doesn't work. It's what comes after ccd, in its own way (claude-login.js).
 //   - anything odd:   not here, too old, no account, no room, no answer, broken: ccd named no account, so it started
 //     nothing, and the next login is used.
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 export const CCD_MIN = [1, 15, 0];
-const ASK_MS = 3000; // how long `ccd version` gets
-const AGAIN_MS = 10 * 60_000; // a ccd that didn't answer that is left alone this long
+const ASK_MS = 10_000; // how long `ccd version` gets: a tenth of a second usually, seconds on a busy laptop
+const AGAIN_MS = 10 * 60_000; // one that can't say it is left alone this long
+const SOON_MS = 60_000; // and one that was too slow, this long
 export const PASS_OVER_MS = 60 * 60_000; // an account that turned out to be used up is passed over this long
 export const MOST_ACCOUNTS = 4; // how many accounts one answer tries
 
@@ -43,47 +44,81 @@ const newEnough = v => {
   return true;
 };
 
-const known = new Map(); // a ccd file as it is on disk -> what it said it is
-/** The version the ccd at `file` says it is, or null. Asked once for each file as it is now, so an update is seen at once. */
-function versionAt(file, env) {
-  let id;
+const known = new Map(); // a ccd file as it is on disk -> what it said it is, so an update is seen at once
+/** The ccd at `file` as it is on disk now: { id, had }, `had` what's known of it, or null when there's no program there. */
+function look(file) {
   try {
     fs.accessSync(file, fs.constants.X_OK);
     const s = fs.statSync(file); // through the link
     if (!s.isFile()) return null;
-    id = `${fs.realpathSync(file)} ${s.ino} ${s.size} ${s.mtimeMs}`;
+    const id = `${fs.realpathSync(file)} ${s.ino} ${s.size} ${s.mtimeMs}`;
+    const had = known.get(id);
+    return { id, had: had && (had.version || Date.now() < had.until) ? had : null };
   } catch {
     return null;
   }
-  const had = known.get(id);
-  if (had && (had.version || Date.now() - had.at < AGAIN_MS)) return had.version;
-  const r = spawnSync(file, ['version'], { env, cwd: os.tmpdir(), encoding: 'utf8', timeout: ASK_MS, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
-  const version = r.status === 0 ? (String(r.stdout).match(/^ccd (\d+\.\d+\.\d+)\s*$/m)?.[1] ?? null) : null;
+}
+/** What `ccd version` printed, remembered. A slow answer is asked for again soon: the Mac was busy, more likely than not. */
+function learn(id, { out, ok, slow }) {
+  const version = ok ? (String(out).match(/^ccd (\d+\.\d+\.\d+)\s*$/m)?.[1] ?? null) : null;
   if (known.size > 50) known.clear();
-  known.set(id, { version, at: Date.now() });
+  known.set(id, { version, until: Date.now() + (slow ? SOON_MS : AGAIN_MS) });
   return version;
+}
+const asking = (env, ms) => ({ env, cwd: os.tmpdir(), encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL' });
+/** The version the ccd at `file` says it is, or null. */
+function versionAt(file, env, ms) {
+  const at = look(file);
+  if (!at || at.had) return at?.had.version ?? null;
+  const r = spawnSync(file, ['version'], { ...asking(env, ms), stdio: ['ignore', 'pipe', 'ignore'] });
+  return learn(at.id, { out: r.stdout, ok: r.status === 0, slow: r.error?.code === 'ETIMEDOUT' });
+}
+/** The same, with nothing else on hold while ccd answers. */
+async function versionSoon(file, env, ms) {
+  const at = look(file);
+  if (!at || at.had) return at?.had.version ?? null;
+  return new Promise(resolve => {
+    const child = execFile(file, ['version'], asking(env, ms), (e, out) => resolve(learn(at.id, { out, ok: !e, slow: !!e?.killed })));
+    child.stdin?.end();
+  });
+}
+
+/** Why a ccd the person named themselves (`telepathy locks claude ccd`) can't be used, or null. An older one would put
+ * their own "claude_args" into a locked run. */
+export function ccdTooOld(command, env = process.env) {
+  if (!isCcd(command)) return null;
+  const files = path.isAbsolute(command[0]) ? [command[0]] : String(env.PATH ?? '').split(path.delimiter).filter(d => path.isAbsolute(d)).map(d => path.join(d, command[0]));
+  const version = files.map(f => versionAt(f, plainEnv(env), ASK_MS)).find(Boolean);
+  return version && !newEnough(version) ? `ccd ${version} is too old for this: run \`ccd update\` once` : null;
 }
 
 const plainEnv = env => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? os.homedir(), LANG: env.LANG ?? 'en_US.UTF-8' });
 
-/** ccd on this laptop, ready to be asked: its full path, or null. Cheap enough to ask before every run. */
-export function findCcd(env = process.env) {
+/** Where ccd can be here, in the order it's looked for; none when it has no account, or never was here. */
+function places(env) {
   const home = env.HOME || os.homedir();
   // A test must never start anything on the accounts of whoever runs it.
-  if (process.env.NODE_TEST_CONTEXT && home === os.userInfo().homedir) return null;
-  if (!ccdAccounts(env)) return null;
-  const places = [
-    ...String(env.PATH ?? '')
-      .split(path.delimiter)
-      .filter(d => path.isAbsolute(d) && !/\/node_modules(\/|$)/.test(d))
-      .map(d => path.join(d, 'ccd')),
-    path.join(home, '.local', 'bin', 'ccd'), // where its installer puts it: a helper started by the Mac has a short PATH
-    path.join(home, '.local', 'share', 'ccd', 'ccd'),
+  if (process.env.NODE_TEST_CONTEXT && home === os.userInfo().homedir) return [];
+  if (!ccdAccounts(env)) return [];
+  return [
+    ...new Set([
+      ...String(env.PATH ?? '')
+        .split(path.delimiter)
+        .filter(d => path.isAbsolute(d) && !/\/node_modules(\/|$)/.test(d))
+        .map(d => path.join(d, 'ccd')),
+      path.join(home, '.local', 'bin', 'ccd'), // where its installer puts it: a helper started by the Mac has a short PATH
+      path.join(home, '.local', 'share', 'ccd', 'ccd'),
+    ]),
   ];
-  for (const file of new Set(places)) {
-    const version = versionAt(file, plainEnv({ ...env, HOME: home }));
-    if (version && newEnough(version)) return file;
-  }
+}
+const good = version => !!version && newEnough(version);
+
+/** ccd on this laptop, ready to be asked: its full path, or null. Cheap enough to ask before every run. `ms`: how long a
+ * ccd not seen before may take to say its version, with everything else on hold. */
+export const findCcd = (env = process.env, { ms = ASK_MS } = {}) => places(env).find(f => good(versionAt(f, plainEnv(env), ms))) ?? null;
+/** The same without putting anything on hold, for the helper. What it learns, findCcd knows. */
+export async function lookForCcd(env = process.env, { ms = ASK_MS } = {}) {
+  for (const f of places(env)) if (good(await versionSoon(f, plainEnv(env), ms))) return f;
   return null;
 }
 
@@ -123,15 +158,17 @@ export class PassedOver {
 /**
  * One locked run through ccd, on as many of the person's accounts as it takes. `start(extraEnv, leftMs)` makes one try and
  * resolves what runClaude does. A run only reads, and its answer goes out later, so trying again repeats nothing.
- * Resolves { out, account }: the last try that says something; or { out: null }: no account of ccd's could, so the next
- * login is up. A run stopped from outside, or one whose locks didn't hold, is never tried again.
+ * Resolves { out, account }: the last try that says something; or { out: null, last }: no account of ccd's could, so the
+ * next login is up. A run stopped from outside, or one whose locks didn't hold, is never tried again.
  */
 export async function throughCcd({ env, start, over, timeoutMs, signal, log = () => {} }) {
   const end = Date.now() + timeoutMs;
+  let last = null;
   for (let n = 0; n < MOST_ACCOUNTS; n++) {
     const left = end - Date.now();
     if (n && left < 20_000) break; // not worth starting: the next login gets a fair try instead
     const out = await start(ccdEnv(env, over.list()), left);
+    last = out;
     const account = accountIn(out.stderr);
     if (signal?.aborted || out.init) {
       if (signal?.aborted || !account || out.wrong.length || !accountStopped(out.result)) return { out, account };
@@ -142,5 +179,5 @@ export async function throughCcd({ env, start, over, timeoutMs, signal, log = ()
     log('ccd-none', { code: out.code, ...(out.killed ? { killed: true } : {}) });
     break;
   }
-  return { out: null, account: null };
+  return { out: null, account: null, last };
 }

@@ -34,7 +34,8 @@ import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
 import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
-import { API_KEY, SAVED_ENDED, SIGNED_OUT, answererLogin, personEnv } from './claude-login.js';
+import { PassedOver, ccdTooOld, isCcd, throughCcd } from './ccd.js';
+import { API_KEY, CCD_FULL, SAVED_ENDED, SIGNED_OUT, answererLogin, ccdSoon, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
@@ -133,12 +134,13 @@ export function checkStart(init, { cwd, allowApiKey = false } = {}) {
 }
 
 const OUT_OF_TIME = 'out of time';
+const CCD_START_MS = 45_000; // ccd looks at each account first; past this, the next login is used
 
 /**
  * Starts Claude Code once and reads its stream. The question goes in on stdin (never on the command line, which any
  * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up.
  */
-export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, noHooks = false, signal, onEvent }) {
+export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, startMs = null, allowApiKey = false, noHooks = false, signal, onEvent }) {
   return new Promise(resolve => {
     const stdio = ['pipe', 'pipe', 'pipe'];
     if (token) stdio.push('pipe'); // fd 3: the login, through a private pipe (what ccd does too)
@@ -199,11 +201,13 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
     });
     child.stderr.on('data', d => (out.stderr = (out.stderr + d).slice(-4000)));
     const timer = setTimeout(() => kill(OUT_OF_TIME), timeoutMs);
+    const slow = startMs && setTimeout(() => out.init || kill(OUT_OF_TIME), startMs); // a launcher that never gets to Claude Code
     const onAbort = () => kill(String(signal.reason ?? 'stopped'));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
     child.on('close', code => {
       clearTimeout(timer);
+      clearTimeout(slow);
       signal?.removeEventListener('abort', onAbort);
       out.code = code;
       if (!out.init && !out.wrong.length) out.wrong.push('Claude Code never reported its start');
@@ -410,6 +414,7 @@ export class Answerer {
     for (const d of [this.dir, this.queueDir, this.slotDir, this.logDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
     this.readsLog = path.join(this.logDir, 'reads.jsonl');
     this.running = new Map(); // qid -> { stop: AbortController, sig }
+    this.over = new PassedOver(); // ccd accounts that turned out to be used up (src/ccd.js)
     this.busy = new Set(); // qids this process is working on
   }
 
@@ -734,7 +739,8 @@ export class Answerer {
   }
 
   /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
-  signedOut(command, login) {
+  signedOut(command, login, full = false) {
+    if (full) return `${CCD_FULL}, and Claude Code isn’t signed in on this laptop`;
     if (login.kind === 'command') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
     if (login.kind === 'saved') return SAVED_ENDED;
     return SIGNED_OUT;
@@ -766,44 +772,74 @@ export class Answerer {
     fs.chmodSync(runDir, 0o700);
     const run = path.basename(runDir);
     const command = this.command(locks);
-    const login = answererLogin(this.home, command);
+    let login = answererLogin(this.home, command);
     let out;
     let emails = null;
+    let full = false; // every ccd account was tried or passed over
     try {
+      const ccd = login.kind === 'claude-code' && !this.claude ? await ccdSoon(locks, this.env) : null; // a saved login comes first
+      if (ccd) login = { kind: 'ccd', ccd };
+      const old = login.kind === 'command' ? ccdTooOld(command, this.env) : null;
+      if (old) return { run, out: { wrong: [], result: null, events: [], stderr: '', code: null, killed: null }, reads: [], emails, failed: old };
       const work = path.join(runDir, 'work'); // its own empty working folder
       fs.mkdirSync(work, { mode: 0o700 });
-      // The saved login, else this laptop's Claude Code login (its usual folder: no folder of the run's own), else the command's own.
-      const configDir = login.kind === 'claude-code' ? null : path.join(runDir, 'claude');
-      if (configDir) fs.mkdirSync(configDir, { mode: 0o700 });
       const readerConfig = path.join(runDir, 'reader.json');
       writePrivate(readerConfig, { folders, never_read: locks.never_read, log: this.readsLog, run, max_calls: 60 });
       const mcpConfig = path.join(runDir, 'mcp.json');
       writePrivate(mcpConfig, { mcpServers: { [SERVER]: { command: process.execPath, args: ['--no-warnings', READER, readerConfig] } } });
       const systemPromptFile = path.join(runDir, 'system.txt');
       writePrivate(systemPromptFile, `${system}\n\n${NO_ACCOUNT_EMAIL}`); // Claude Code tells it that address (src/account-email.js)
-      this.log('started', { ...what, run, command: command.join(' '), login: login.kind, model: locks.model });
       const extra = { ...this.extraEnv, ...(trace?.traceparent ? { TRACEPARENT: trace.traceparent } : {}) };
-      // The account's email, as Claude Code reports it signed in the same way (its own folder for a saved login), while it runs.
-      const statusDir = path.join(runDir, 'status');
-      if (login.kind === 'saved') fs.mkdirSync(statusDir, { mode: 0o700 });
-      const emailsAt =
-        login.kind === 'command'
-          ? Promise.resolve(null)
-          : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), cwd: work, token: login.token ?? null });
-      out = await runClaude({
-        command,
-        args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
-        env: runEnv(this.env, { configDir, extra }),
-        cwd: work,
-        prompt,
-        token: login.token ?? null,
-        timeoutMs: this.timeoutMs,
-        allowApiKey: this.allowApiKey,
-        noHooks: login.kind === 'claude-code',
-        signal,
-        onEvent: ev => trace?.follow(ev),
-      });
-      emails = signal?.aborted ? null : await emailsAt; // stopped, nothing goes: no need to wait for it
+      const end = Date.now() + this.timeoutMs;
+      let tries = 0;
+      /** One start of Claude Code, with the locks' words. `more`: what a launcher is told (src/ccd.js). */
+      const start = (words, { more = {}, timeoutMs = this.timeoutMs, startMs } = {}) => {
+        // The saved login, else this laptop's Claude Code login (its usual folder: no folder of the run's own), else the
+        // command's own. Through ccd, one for each account it tries.
+        const configDir = login.kind === 'claude-code' ? null : path.join(runDir, tries++ ? `claude-${tries}` : 'claude');
+        if (configDir) fs.mkdirSync(configDir, { mode: 0o700 });
+        this.log('started', { ...what, run, command: words.join(' '), login: login.kind, model: locks.model });
+        return runClaude({
+          command: words,
+          args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
+          env: runEnv(this.env, { configDir, extra: { ...extra, ...more } }),
+          cwd: work,
+          prompt,
+          token: login.token ?? null,
+          timeoutMs,
+          startMs,
+          allowApiKey: this.allowApiKey,
+          noHooks: login.kind === 'claude-code',
+          signal,
+          onEvent: ev => trace?.follow(ev),
+        });
+      };
+      if (login.kind === 'ccd' || isCcd(command)) {
+        const words = login.ccd ? [login.ccd] : command;
+        const r = await throughCcd({
+          env: this.env,
+          over: this.over,
+          timeoutMs: this.timeoutMs,
+          signal,
+          start: (more, left) => start(words, { more, timeoutMs: left, startMs: Math.min(left, CCD_START_MS) }),
+          log: (event, data) => this.log(event, { ...what, run, ...data }),
+        });
+        out = r.out;
+        full = !out;
+        if (!out && login.kind === 'ccd') login = { kind: 'claude-code' };
+        else out ??= r.last; // the person named ccd: no other login is theirs to use
+      }
+      if (!out) {
+        // The account's email, as Claude Code reports it signed in the same way (its own folder for a saved login), while it runs.
+        const statusDir = path.join(runDir, 'status');
+        if (login.kind === 'saved') fs.mkdirSync(statusDir, { mode: 0o700 });
+        const emailsAt =
+          login.kind === 'command'
+            ? Promise.resolve(null)
+            : accountEmails({ command, env: runEnv(this.env, { configDir: login.kind === 'saved' ? statusDir : null, extra }), cwd: work, token: login.token ?? null });
+        out = await start(command, { timeoutMs: Math.max(end - Date.now(), Math.min(this.timeoutMs, 30_000)) });
+        emails = signal?.aborted ? null : await emailsAt; // stopped, nothing goes: no need to wait for it
+      }
     } finally {
       fs.rmSync(runDir, { recursive: true, force: true });
     }
@@ -814,7 +850,7 @@ export class Answerer {
       out.result = { ...out.result, result: '' };
       this.log('held', { ...what, run, why: out.held });
     }
-    const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(noAnswer(out, () => this.signedOut(command, login), login.kind === 'claude-code')) : null;
+    const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(full && login.kind === 'command' && !out.killed ? CCD_FULL : noAnswer(out, () => this.signedOut(command, login, full), login.kind === 'claude-code')) : null;
     return { run, out, reads: this.reads(run), emails, failed };
   }
 
