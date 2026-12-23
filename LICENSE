@@ -10,7 +10,7 @@ it. It stays called Telepathy, and the credit to Udayan Walvekar stays on it. Th
 the terms.
 
 The terms are the Additional Terms in Part 1 and the Sustainable Use License in Part 2, which is unchanged. You must
-meet both. Part 1 allows something that Part 2 doesn't only where it says "even if Part 2 would not".
+meet both. Part 1 loosens a limit in Part 2 only where it says "even if Part 2 would not".
 
 The licensor is Udayan Walvekar, who owns the copyright, and the software is Telepathy.
 
@@ -23,9 +23,10 @@ These Additional Terms are conditions of the licences in Part 2. Breaking one of
 In this Part:
 
 - A **modified copy** is any work that contains or adapts any part of the software, however much was changed or added.
+  A repository or collection that only holds a copy beside other things isn't one.
 - A product or service is **based on** the software if any part of the software is in it or runs as part of it, or if
-  its customers need the software to use it. Using the software while you make something doesn't make that thing based
-  on it.
+  its customers need the software to use it. Running the software while you make something doesn't by itself make that
+  thing based on it.
 
 ### 1. No selling
 
@@ -42,7 +43,7 @@ sell isn't based on the software and nobody pays for access to it.
 
 Even if Part 2 would not, you may let people you work with, such as contractors and clients, join a board you run for
 your own work, and give them the copy they need to do that. Nobody may pay for that access, and you may not offer the
-board as a service.
+board as a service. Work you do for a client isn't based on the software just because they join your board.
 
 ### 3. The name
 
