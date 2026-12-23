@@ -271,6 +271,6 @@ describe('an answer on a laptop with ccd', () => {
     assert.equal(loginSaid(old.home, undefined, chat), LOGIN_FIRST_OLD_CCD);
     assert.equal(loginSaid(old.home, { ...DEFAULT_LOCKS, claude: ['claude'] }, chat), LOGIN_FIRST_CCD);
     const plain = laptop({ ccd: 'none' });
-    assert.equal(loginSaid(plain.home, undefined, plain.env), null, 'ccd is never mentioned to someone who doesn’t have it');
+    assert.equal(loginSaid(plain.home, undefined, plain.env, 'linux'), null, 'ccd is never mentioned where it can’t run');
   });
 });

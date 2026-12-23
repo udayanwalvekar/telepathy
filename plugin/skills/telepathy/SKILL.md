@@ -66,6 +66,8 @@ Every command takes `--json`.
 | stop what's running on my laptop | `telepathy runs stop --json`, at once |
 | let Kabir switch Code Red off / not any more (the owner) | `telepathy code-red off-list add Kabir --json` / `telepathy code-red off-list remove Kabir --json` |
 | who can switch Code Red off? | `telepathy code-red --json` (`can_switch_off`) |
+| what's ccd? set it up for my agent | `telepathy ccd --json`: say its `words`. They paste the line in a terminal themselves; never run it for them |
+| remind me about ccd later / stop telling me about it | `telepathy ccd later --json` / `telepathy ccd never --json` (`on` undoes it) |
 | stop giving heads-ups by yourself / start again | `telepathy speak-up off --json` / `on` |
 | no more heads-ups from Kabir('s agent) | `telepathy speak-up mute Kabir --json` (`unmute` to undo; `everyone` for all) |
 | let our agents speak up in this project / stop that (only the owner) | `telepathy speak-up projects add --json`, run inside the project (`remove` to undo): see "The list of projects". |

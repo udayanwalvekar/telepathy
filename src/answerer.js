@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
 import { NO_ACCOUNT_EMAIL, accountEmails, heldFor, heldWords, withoutEmails } from './account-email.js';
-import { PassedOver, isCcd, namedCcdSoon, throughCcd } from './ccd.js';
+import { PassedOver, isCcd, namedCcdSoon, ranOut, throughCcd } from './ccd.js';
 import { LOGIN_DEAD } from './claude-words.js';
 import { API_KEY, CCD_FULL, SAVED_ENDED, SIGNED_OUT, answererLogin, ccdSoon, personEnv } from './claude-login.js';
 import { claudeCommand, mayAsk, readLocks } from './locks.js';
@@ -860,7 +860,7 @@ export class Answerer {
       this.log('held', { ...what, run, why: out.held });
     }
     const failed = out.held ? heldWords(out.held) : bad ? withoutEmails(full && login.kind === 'command' ? CCD_FULL : noAnswer(out, () => this.signedOut(command, login, full), login.kind === 'claude-code')) : null;
-    return { run, out, reads: this.reads(run), emails, unknown, failed };
+    return { run, out, reads: this.reads(run), emails, unknown, failed, ranOut: login.kind === 'claude-code' && ranOut(out.result) };
   }
 
   async run(m, rec, locks, trace, plan, earlier = []) {
@@ -908,7 +908,7 @@ export class Answerer {
           ? HELPER_STOPPED
           : LOCKS_CHANGED
         : ran.failed;
-      Object.assign(rec, { status: 'failed', error: why });
+      Object.assign(rec, { status: 'failed', error: why, ...(ran.ranOut ? { ran_out: true } : {}) });
       this.save(rec);
       this.log('failed', { qid: m.id, run, error: why });
       trace.finish(...traceEnd(out, stop.signal));

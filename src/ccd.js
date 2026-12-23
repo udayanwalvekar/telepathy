@@ -1,7 +1,7 @@
 // ccd (github.com/udayanwalvekar/ccd) keeps several Claude accounts on a computer and starts Claude Code on one with
 // room. A person who has it shouldn't sign in again for Telepathy, and their agent shouldn't go quiet because one of
-// their accounts is used up. So when it's here, the locked runs start through it. When it isn't, nothing changes, and
-// nothing is ever said about it.
+// their accounts is used up. So when it's here, the locked runs start through it. When it isn't, nothing changes (who
+// hears of it then, and when: src/ccd-offer.js).
 //
 //   - whose accounts: this person's, on this laptop. No login goes to the board, to a teammate, or to Telepathy: ccd puts
 //     the login on a private pipe and becomes Claude Code itself.
@@ -120,6 +120,9 @@ const spots = (word, env) =>
         ]),
       ];
 
+/** Whether any program called ccd is on this laptop. None is started. */
+export const anyCcd = (env = process.env) => spots('ccd', env).some(f => look(f));
+
 const plainEnv = env => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? os.homedir(), LANG: env.LANG ?? 'en_US.UTF-8' });
 
 /** Where ccd can be here, in the order it's looked for; none when it has no account, or never was here. */
@@ -159,6 +162,8 @@ export const accountIn = stderr => String(stderr ?? '').match(/^ccd-account=([\w
 /** Claude Code's words when the account itself can't go on: used up, signed out, or switched off by its organisation. */
 const NO_ROOM =
   /(hit|reached) your .{0,40}limit|usage limit reached|out of (extra )?usage|(needs|requires?) (extra )?usage credits|credit balance is too low|organization has disabled/i;
+/** The account has no room left (not: its login doesn't work, or its organization switched Claude Code off). */
+export const ranOut = result => result?.is_error === true && NO_ROOM.test(String(result.result ?? '')) && !/organization has disabled/i.test(String(result.result));
 export const accountStopped = result => result?.is_error === true && [NO_ROOM, LOGIN_DEAD].some(re => re.test(String(result.result ?? '')));
 
 /** The accounts that turned out to be used up although ccd saw room (a limit on one model hides in its figures). */

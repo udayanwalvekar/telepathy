@@ -29,8 +29,10 @@ export type CardNote = {
   run_note?: string
   /** A line the board wrote itself ('joined': someone joined with an invite you made; 'permissions': someone changed what
    * they let the team do), not a message from anyone; or 'trace' and 'trace-day': Telepathy's own words on this laptop
-   * about the traces it keeps, and the owner's day of them. */
+   * about the traces it keeps, and the owner's day of them; or 'ccd': what ccd would do for them (src/ccd-offer.js). */
   board_line?: string
+  /** On the 'ccd' card, where it stands: offered, being set up (what to paste, and what it does), or in use. */
+  ccd?: { at: 'offer' | 'going' | 'ready'; head: string; line?: string; then?: string[] }
   /** An answer that went by itself because the person said yes to that for this teammate: the rule's id. */
   auto?: string
   /** Its sender's agent sent it by itself, as a heads-up. */

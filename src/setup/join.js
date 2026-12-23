@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, TelepathyError, homeDir } from '../client.js';
+import { ccdTip } from '../ccd-offer.js';
 import { loginSaid } from '../claude-login.js';
 import { DEFAULT_LOCKS, checkFolder, readLocks, writeLocks } from '../locks.js';
 import { newer } from '../releases.js';
@@ -410,7 +411,7 @@ async function join(words, flags, ui, home) {
         style: ui.dim,
       });
     else ui.para(READS_NOTHING, { lead: '  ', indent: '  ', style: ui.dim });
-    const login = st.installed?.claude_addon ? loginSaid(home, locks) : null; // without Claude Code there's no agent to sign in
+    const login = st.installed?.claude_addon ? loginSaid(home, locks) ?? ccdTip(home) : null; // without Claude Code there's no agent to sign in
     if (login) ui.para(login, { lead: '  ', indent: '  ' });
     // Nothing is recorded before its person was told, and this is where a new laptop's person is.
     // Run by an agent, nobody has read this yet: the card in Claude Code says it.

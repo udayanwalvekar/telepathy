@@ -15,6 +15,7 @@ import { Client, boardWords, homeDir } from './client.js';
 import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
+import { ccdWords, remindLater, saveOffer } from './ccd-offer.js';
 import { SPEAK_UP_HELP, runSpeakUp } from './speak-up-cli.js';
 import { leaveHeard } from './talks.js';
 import { TALKS_HELP, settleCommand, talksCommand } from './talks-cli.js';
@@ -209,6 +210,8 @@ ${SPEAK_UP_HELP}
 
 Answering for you (your locks live only on this laptop):
   telepathy locks                                        your locks in plain words
+  telepathy ccd                                          whether your agent uses ccd, and how to set it up
+  telepathy ccd later | never                            be reminded about ccd in a week, or never again (telepathy ccd on undoes it)
   telepathy locks folders add <folder>... | folders remove <folder>...
   telepathy locks never-read add <pattern>... | never-read remove <pattern>...
   telepathy locks mode send|approve | ask everyone | ask <name or group:Name>...
@@ -244,10 +247,26 @@ function refuseInRun() {
   if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
   if (cmd === 'settle') no('An agent can’t be sent to settle something from here.');
   // Looking only: the list, everyone's (the owner), what goes by itself. Any answer, in words or as a flag, is a change.
+  if (cmd === 'ccd' && pos.length) no('What you’re told about ccd can’t be changed from here.');
   const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
   if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
   if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && pos.length) no('The team’s rules and words can’t be changed from here.');
   if (['line', 'runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
+}
+
+/** `telepathy ccd`: where it stands, and what they want to hear about it. The laptop's helper reads the same file, so a
+ * card that's up goes within seconds. */
+async function ccdCommand([what, ...rest]) {
+  const home = homeDir();
+  if (rest.length || (what && !['later', 'never', 'on'].includes(what))) fail('Say telepathy ccd, or telepathy ccd later | never | on', 'usage');
+  if (what) fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (what === 'later') remindLater(home);
+  if (what === 'never') saveOffer(home, { state: 'never' });
+  if (what === 'on') saveOffer(home, { state: 'told' });
+  const said = { later: 'You’ll be reminded about ccd in a week.', never: 'You won’t be asked about ccd again.', on: 'You’ll be told about ccd when it would have helped.' }[what];
+  if (said) return out({ ok: true, words: said }, said);
+  const { line, ...is } = await ccdWords(home);
+  return out({ ...is, ...(line ? { line } : {}) }, is.words);
 }
 
 async function main() {
@@ -336,6 +355,7 @@ async function main() {
     return await runsCommand(pos, { home: homeDir(), out, fail, json: JSON_OUT, tools: 'tools' in flags ? (flags.tools ?? '') : undefined });
   }
   if (cmd === 'locks') return locksCommand(args.filter(a => a !== '--json'));
+  if (cmd === 'ccd') return await ccdCommand(pos);
   if (cmd === 'trace' && isTraceSwitch(pos[0])) return traceSwitch(pos[0], { home: homeDir(), out });
   const c = new Client();
   if (cmd === 'join') {
