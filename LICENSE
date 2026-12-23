@@ -9,8 +9,10 @@ In short: Telepathy is free, for people and for companies. You may change it. Yo
 it. It stays called Telepathy, and the credit to Udayan Walvekar stays on it. This paragraph is a summary, not part of
 the terms.
 
-The terms are the Additional Terms in Part 1 together with the Sustainable Use License in Part 2, which is unchanged.
-Where the two differ, Part 1 applies. The licensor is Udayan Walvekar, and the software is Telepathy.
+The terms are the Additional Terms in Part 1 and the Sustainable Use License in Part 2, which is unchanged. You must
+meet both. Part 1 allows something that Part 2 doesn't only where it says "even if Part 2 would not".
+
+The licensor is Udayan Walvekar, who owns the copyright, and the software is Telepathy.
 
 ---
 
@@ -18,50 +20,63 @@ Where the two differ, Part 1 applies. The licensor is Udayan Walvekar, and the s
 
 These Additional Terms are conditions of the licences in Part 2. Breaking one of them is a violation of these terms.
 
+In this Part:
+
+- A **modified copy** is any work that contains or adapts any part of the software, however much was changed or added.
+- A product or service is **based on** the software if any part of the software is in it or runs as part of it, or if
+  its customers need the software to use it. Using the software while you make something doesn't make that thing based
+  on it.
+
 ### 1. No selling
 
 You may not give or offer anyone else any of these for a fee or anything else of value:
 
-- the software, or a modified copy of it
-- a product or service that contains any part of the software or is based on it
+- the software, or a modified copy
+- a product or service that is based on the software
 - access to the software, or to a modified copy, that you host or run for them
 
-You may use the software in your own work, including while you make or sell something else, as long as what you sell
-contains no part of the software and isn't based on it, and you charge nobody for access to the software.
+This section doesn't stop you making or selling something else while you use the software in your own work, if what you
+sell isn't based on the software and nobody pays for access to it.
 
-### 2. The name
+### 2. People you work with
 
-The software, and every modified copy of it, must keep the name Telepathy. You may not rename it, and you may not
-remove, replace or hide the name anywhere the software shows it, including its screens, commands and documentation.
+Even if Part 2 would not, you may let people you work with, such as contractors and clients, join a board you run for
+your own work, and give them the copy they need to do that. Nobody may pay for that access, and you may not offer the
+board as a service.
+
+### 3. The name
+
+The software and every modified copy must keep the name Telepathy. You may not rename it, and you may not remove,
+replace or hide the name anywhere the software shows it, including its screens, commands and documentation.
 
 You may use the name Telepathy for that purpose and to say truthfully what the software is. You may not use it in a way
 that suggests that Udayan Walvekar made, approved or stands behind your changes, your company or your product.
 
-### 3. The credit
+### 4. The credit
 
-Every copy of the software, modified or not, must keep this credit, easy to find and to read, in its documentation and
-anywhere else the software shows it:
+Every copy of the software and every modified copy must keep this credit, easy to find and to read, in its README (or
+in a text file at its top level if it has no README) and on any screen where the software shows it:
 
 > Telepathy, made by Udayan Walvekar. https://github.com/udayanwalvekar/telepathy
 
 You may add who made your changes. You may not present the software as your own work.
 
-### 4. How long and where
+### 5. How long and where
 
-The licences in Part 2 apply worldwide and last for the full term of copyright in the software, unless they end under
-"Termination". They don't lapse because a right goes unused for any length of time. No royalty or other payment is due
-for them. This is the period, territory and royalty for the purposes of sections 19 and 30A of the Copyright Act, 1957
-(India), wherever those sections apply.
+The licences and permissions in these terms are granted in writing by Udayan Walvekar. They apply worldwide and last
+for the full term of copyright in the software, unless they end under "Termination". They don't lapse because a right
+goes unused for any length of time. No royalty or other payment is due for them. This is the period, territory and
+royalty for the purposes of sections 19 and 30A of the Copyright Act, 1957 (India), wherever those sections apply.
 
-### 5. Earlier versions
+### 6. Earlier versions
 
 You may use an earlier version of the software under these terms instead of the ones it came with.
 
-### 6. Other people's work
+### 7. Third-party packages
 
-Work by others that comes with the software, or that it installs, stays under its own licence.
+Third-party packages that the licensor ships with the software, or that it installs, stay under their own licences.
 
-### 7. Anything else
+### 8. Anything else
 
 For anything these terms don't allow, you need written permission from Udayan Walvekar first. If one of these terms
 can't be enforced, the rest still apply.

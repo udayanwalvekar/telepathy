@@ -322,7 +322,7 @@ Ask your Claude to invite your other laptop, and paste the whole line it gives y
 
 Free to use, for people and for companies. Not for selling, and neither is anything built on it.
 
-You can change it. The name stays Telepathy, the credit below stays on it, and your copy says that you changed it. If you give a copy to someone else, it has to be free and for a non-commercial purpose.
+You can change it. The name stays Telepathy, the credit below stays on it, and your copy says that you changed it. If you give a copy to someone else, it has to be free and for a non-commercial purpose. Freelancers and clients can join your team's board, as long as nobody pays for it.
 
 The full terms are in [LICENSE](LICENSE). It's the Sustainable Use License, the one n8n uses, with my own terms on top about selling, the name and the credit.
 
