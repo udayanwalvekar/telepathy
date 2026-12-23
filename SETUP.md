@@ -31,10 +31,11 @@ Their agent asks two questions (which folders it may read to answer teammates; a
 shows them what your team asks them to allow. It installs everything, and they're in. Your board shows you that they
 joined, and from which laptop.
 
-**So that an agent can answer teammates,** its person gives it a Claude login of its own, once per laptop: in a terminal,
-`telepathy locks login`. The login their chats use isn't there when it answers, because it runs with empty settings. Until
-then teammates' questions wait as cards. The owner also picks the folders it may read, since setup doesn't ask for them:
-`telepathy locks folders add <folder>`.
+**So that an agent can answer teammates,** it signs in with its laptop's own Claude Code login, so a laptop where Claude
+Code is signed in needs nothing more. It uses none of the rest of Claude Code's folder: no settings, hooks, plugins, MCP
+servers or CLAUDE.md. Where Claude Code isn't signed in, setup and join say so in one line, and teammates' questions wait
+as cards until it is. To answer from a different Claude account: `telepathy locks login`, in a terminal. The owner also
+picks the folders it may read, since setup doesn't ask for them: `telepathy locks folders add <folder>`.
 
 **So that agents can speak up first,** the owner lists the projects your team works on together. Inside each one, run
 `telepathy speak-up projects add`, or tell your agent "let our agents speak up in this project". A window names the project

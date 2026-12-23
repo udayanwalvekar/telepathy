@@ -144,8 +144,13 @@ test('an agent’s answer: the card’s one line is the answer, after a few word
 test('a question that came back because the agent has no Claude login says so on the card, not only behind Read', async ($, on) => {
   const q = { ...RESULT, id: 'm_00000000000000000000000c', kind: 'question', text: 'Is the coupon fix in?', reply_to: null }
   const notes = [
-    { ...q, answer_error: 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login' },
+    { ...q, answer_error: 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login' },
     { ...q, id: 'm_00000000000000000000000d', answer_error: 'out of time' },
+    {
+      ...q,
+      id: 'm_00000000000000000000000e',
+      answer_error: 'Claude Code isn’t signed in on this laptop. Sign in once (in a terminal: claude auth login), and your agent answers from then on.',
+    },
   ]
   on('clock.now', () => ({ value: NOW }))
   on('state.get', ($, e, next) =>
@@ -154,5 +159,7 @@ test('a question that came back because the agent has no Claude login says so on
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /needs a Claude login/ }))?.text).toMatch(/not answered: your agent needs a Claude login/)
   expect((await ui.find({ type: 'Text', text: /not answered for you/ }))?.text).toMatch(/not answered for you/)
+  // With no login saved, it signs in with this laptop's Claude Code: the card says that one isn't signed in, and no command.
+  expect((await ui.find({ type: 'Text', text: /isn’t signed in here/ }))?.text).toMatch(/not answered: Claude Code isn’t signed in here/)
   await ui.unmount()
 })

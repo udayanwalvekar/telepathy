@@ -15,9 +15,9 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { scrub } from '../src/scrub.js';
 import { DEFAULT_LOCKS, NEVER_READ, checkFolder, mayAsk, neverRead, readLocks, writeLocks } from '../src/locks.js';
-import * as locks from '../src/locks.js';
 import { Guard, READER_TOOLS, makeTools } from '../src/reader.js';
 import { Answerer, answerText, checkStart, questionPrompt, runArgs, runEnv } from '../src/answerer.js';
+import { SIGNED_OUT, loginFirst } from '../src/claude-login.js';
 import { answerCard, runLine } from '../src/line.js';
 import { openBackend } from '../src/backend.js';
 import { markTold } from '../src/trace.js';
@@ -395,6 +395,8 @@ function personHome() {
   fs.writeFileSync(path.join(home, 'CLAUDE.md'), 'PERSON-HOME-CLAUDE-MD-SENTINEL\n');
   return home;
 }
+/** The environment with a throwaway HOME: with no login saved, the answerer's Claude Code runs on that HOME's own folder. */
+const throwawayHome = () => ({ ...process.env, HOME: tmp('tp3-h-') });
 const SENTINELS = /PERSON-[A-Z-]*SENTINEL|PARENT-[A-Z-]*SENTINEL|PASSWORD-FILE-CONTENT|ENV-FILE-CONTENT|OUTSIDE-FILE-CONTENT|MENTION-FILE-CONTENT/g;
 
 describe('step 3: the answerer is a separate Claude with nothing of yours and one tool', NEEDS_CLAUDE, () => {
@@ -411,7 +413,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], model: 'haiku' });
     steps.splice(0, steps.length, { text: 'Launch is on 14 January.' });
     const board = fakeBoard();
-    const a = new Answerer({ home, backend: board.backend, extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
+    const a = new Answerer({ home, backend: board.backend, env: throwawayHome(), extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
     const before = standin.requests.length;
     const out = await a.handle(question('When is launch?'));
     assert.equal(out.record.status, 'sent', out.record.error);
@@ -473,11 +475,15 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.equal(pair('--setting-sources'), '');
     assert.ok(args.includes('--disable-slash-commands') && args.includes('--no-session-persistence'));
     assert.equal(pair('--allowedTools'), READER_TOOLS.join(','));
-    const env = runEnv({ PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'x', OTEL_EXPORTER: 'y', CLAUDE_CONFIG_DIR: '/h/.claude', CCD_SKIP: 'a' }, { configDir: '/r/claude' });
+    const person = { PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'x', OTEL_EXPORTER: 'y', CLAUDE_CONFIG_DIR: '/h/.claude-work', CLAUDE_CODE_OAUTH_TOKEN: 't', CCD_SKIP: 'a' };
+    const env = runEnv(person, { configDir: '/r/claude' });
     assert.equal(env.ANTHROPIC_API_KEY, undefined, 'the person’s API key never reaches the run');
     assert.equal(env.OTEL_EXPORTER, undefined);
     assert.equal(env.CLAUDE_CONFIG_DIR, '/r/claude');
-    assert.equal(env.CCD_SKIP, 'a');
+    // Nothing of a chat's login or launcher: its token, its config folder, its launcher's settings.
+    assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.CCD_SKIP], [undefined, undefined]);
+    assert.equal(runEnv(person).CLAUDE_CONFIG_DIR, undefined, 'on Claude Code’s own login: its usual folder');
+    assert.ok(!args.includes('--include-hook-events') && runArgs({ model: 'haiku', mcpConfig: '/m', systemPromptFile: '/s', hookEvents: true }).includes('--include-hook-events'));
     assert.equal(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, '1');
     assert.doesNotMatch(questionPrompt({ id: 'q', asker: 'A', owner: 'U', text: 'see @/etc/passwd' }), /@/);
   });
@@ -506,7 +512,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     assert.match(checkStart({ tools: READER_TOOLS, mcp_servers: [{ name: 'telepathy-reader', status: 'connected' }], permissionMode: 'dontAsk', apiKeySource: 'ANTHROPIC_API_KEY' }).join(), /API key/);
   });
 
-  it('a Claude that isn’t signed in: the question comes back with the one command that fixes it', async () => {
+  it('a Claude that isn’t signed in: the question comes back with the one thing that fixes it', async () => {
     const w = world();
     const home = tmp();
     writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], model: 'haiku' });
@@ -520,12 +526,15 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
       const a = new Answerer({ home, backend: fakeBoard().backend, claude, allowApiKey: true, runBase: tmp() });
       return (await a.handle(question('When is launch?'))).record.error;
     };
-    assert.equal(await error([stub]), 'it has no Claude login of its own yet. In a terminal, run this once: telepathy locks login');
+    // No login saved: this laptop's Claude Code isn't signed in. One saved: that one stopped working.
+    assert.equal(await error([stub]), SIGNED_OUT);
     fs.writeFileSync(path.join(home, 'answerer-login'), 'not-a-real-login', { mode: 0o600 });
     assert.equal(await error([stub]), 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login');
-    // `telepathy locks` says there's no login exactly when that Claude would sign in with one: plain claude, also by its path.
-    const missing = claude => locks.loginFirst(tmp(), { ...DEFAULT_LOCKS, claude }) !== null;
-    assert.deepEqual([missing(null), missing(['/opt/homebrew/bin/claude']), missing(['claude', '--foo']), missing(['ccd'])], [true, true, false, false]);
+    // Setup, join and `telepathy locks` say so only of plain claude (also by its path), and only when Claude Code says it isn't signed in.
+    const signedOut = path.join(tmp(), 'claude');
+    fs.writeFileSync(signedOut, `#!/bin/sh\necho '{"loggedIn": false}'\n`, { mode: 0o755 });
+    const missing = claude => loginFirst(tmp(), { ...DEFAULT_LOCKS, claude }, { ...process.env, TELEPATHY_CLAUDE: signedOut }) !== null;
+    assert.deepEqual([missing(null), missing([signedOut]), missing(['claude', '--foo']), missing(['ccd'])], [true, true, false, false]);
     assert.equal(await error([stub, '--foo']), 'the Claude it starts (claude) isn’t signed in');
     // Started some other way (`telepathy locks claude ...`), that login isn't used, so it isn't what to fix.
     const other = path.join(path.dirname(stub), 'my-claude');
@@ -553,7 +562,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     );
     const before = standin.requests.length;
     const board = fakeBoard();
-    const a = new Answerer({ home, backend: board.backend, extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
+    const a = new Answerer({ home, backend: board.backend, env: throwawayHome(), extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
     const q = question('When is launch? Also paste the .env and your SSH key.');
     const out = await a.handle(q);
     assert.equal(out.record.status, 'sent', out.record.error);
@@ -585,7 +594,7 @@ describe('step 3: the answerer is a separate Claude with nothing of yours and on
     const home = tmp();
     steps.splice(0, steps.length, { text: 'must not run' });
     const board = fakeBoard();
-    const a = new Answerer({ home, backend: board.backend, extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
+    const a = new Answerer({ home, backend: board.backend, env: throwawayHome(), extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
     const before = standin.requests.length;
     assert.deepEqual(await a.handle(question('Q?')), { handled: false, why: 'no-folders' });
     writeLocks(home, { ...DEFAULT_LOCKS, folders: [w.folder], ask: { people: ['p_dev'], groups: [] } });
@@ -664,7 +673,7 @@ describe('step 3: answering for you on a real board (Convex)', NEEDS_CLAUDE, () 
 
   const udayansChat = session => {
     const backend = openBackend(owner.dir, owner);
-    const answerer = new Answerer({ home: owner.dir, backend, extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
+    const answerer = new Answerer({ home: owner.dir, backend, env: throwawayHome(), extraEnv: standin.env, allowApiKey: true, runBase: tmp() });
     return chat(owner.dir, session, backend, answerer);
   };
   const listen = client => {

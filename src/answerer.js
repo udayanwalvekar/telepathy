@@ -3,11 +3,13 @@
 //
 //   - who:     only a question whose proof checked out, from someone your locks allow, and only once you've picked
 //              folders. Anything else shows as a card and gets no answer.
-//   - nothing of yours: a fresh `claude -p` run with its own empty working folder in the system temp folder, its own
-//              Claude config folder (so none of your CLAUDE.md, memory, settings, hooks, skills, agents, plugins, MCP
-//              servers or past chats), the switches below, and only a short list of your environment's variables
-//              (never an API key). Your login reaches it only through the command your locks name (ccd hands its
-//              token over a private pipe) or the token `telepathy locks login` saved.
+//   - nothing of yours: a fresh `claude -p` run with its own empty working folder in the system temp folder, the
+//              switches below (so none of your CLAUDE.md, memory, settings, hooks, skills, agents, plugins, MCP servers
+//              or past chats), and only a short list of your environment's variables (never an API key, a login token,
+//              a Claude config folder or a launcher's settings). It signs in with the login `telepathy locks login`
+//              saved, in a config folder of its own; else with this laptop's own Claude Code login, read by Claude
+//              Code itself from its usual folder, where a hook that runs all the same stops it; else the command your
+//              locks name signs in its own way (src/claude-login.js).
 //   - one tool: Claude Code's own tools are off (--tools ""), every other MCP server is ignored
 //              (--strict-mcp-config), and our reader (src/reader.js) is the only thing it can call. The run is checked
 //              against what Claude Code reports at its start, and killed if anything else is there.
@@ -31,7 +33,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, cleanName, oneLine, ownLine } from '../plugin/hooks/core.js';
 import { byItself, no, yes } from './auto.js';
-import { claudeCommand, mayAsk, readLocks, savedLogin, usesSavedLogin } from './locks.js';
+import { SIGNED_OUT, answererLogin, personEnv } from './claude-login.js';
+import { claudeCommand, mayAsk, readLocks } from './locks.js';
 import { holderAlive, ownsLockFile, takeLockFile } from './proc.js';
 import { READER_TOOLS, SERVER } from './reader.js';
 import { scrub } from './scrub.js';
@@ -73,19 +76,16 @@ export const RUN_SETTINGS = {
   includeCoAuthoredBy: false,
 };
 
-/** The only variables of the person's environment the run gets. Launcher settings (CCD_*) pass too. In the shared
- * helper, a login token and CCD_* are never there (src/relay.js helperEnv): they come only from the person's own
- * terminal, through `telepathy listen`. */
-const PASS_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'CLAUDE_CODE_OAUTH_TOKEN'];
-
-export function runEnv(personEnv, { configDir, extra = {} }) {
-  const env = {};
-  for (const [k, v] of Object.entries(personEnv)) if (PASS_ENV.includes(k) || k.startsWith('CCD_')) env[k] = v;
-  return { ...env, ...ISOLATION_ENV, CLAUDE_CONFIG_DIR: configDir, ...extra };
+/** The run's environment: a short list of the person's variables (src/claude-login.js personEnv: never a login token,
+ * an API key, a Claude config folder or a launcher's settings, whatever chat or terminal this runs in), the switches
+ * above, and its own config folder, unless it signs in with this laptop's Claude Code login (configDir null). */
+export function runEnv(env, { configDir = null, extra = {} } = {}) {
+  return { ...personEnv(env), ...ISOLATION_ENV, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}), ...extra };
 }
 
-/** The exact words the answerer's Claude Code starts with. */
-export function runArgs({ model, mcpConfig, systemPromptFile }) {
+/** The exact words the answerer's Claude Code starts with. `hookEvents`: it reports every hook that runs (on the
+ * person's own Claude Code folder, where one that runs stops the answer). */
+export function runArgs({ model, mcpConfig, systemPromptFile, hookEvents = false }) {
   return [
     '-p',
     '--input-format', 'text',
@@ -103,6 +103,7 @@ export function runArgs({ model, mcpConfig, systemPromptFile }) {
     '--disable-slash-commands', // no skills or commands
     '--no-session-persistence', // the run leaves no chat to resume
     '--system-prompt-file', systemPromptFile,
+    ...(hookEvents ? ['--include-hook-events'] : []),
   ];
 }
 
@@ -136,7 +137,7 @@ const OUT_OF_TIME = 'out of time';
  * Starts Claude Code once and reads its stream. The question goes in on stdin (never on the command line, which any
  * program on the computer can read). Kills the run the moment its start report is wrong, or when time is up.
  */
-export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, signal, onEvent }) {
+export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 180_000, allowApiKey = false, noHooks = false, signal, onEvent }) {
   return new Promise(resolve => {
     const stdio = ['pipe', 'pipe', 'pipe'];
     if (token) stdio.push('pipe'); // fd 3: the login, through a private pipe (what ccd does too)
@@ -185,6 +186,12 @@ export function runClaude({ command, args, env, cwd, prompt, token, timeoutMs = 
             out.wrong.push(...wrong);
             kill('its start report was wrong');
           }
+        }
+        // On the person's own Claude Code folder no hook may run: the switches skip them, and this stops one that runs anyway.
+        if (noHooks && ev.type === 'system' && /^hook_/.test(String(ev.subtype ?? ''))) {
+          const what = `a hook of this laptop’s Claude Code ran (${oneLine(String(ev.hook_name ?? ev.hook_event ?? ev.subtype), 80)})`;
+          if (!out.wrong.includes(what)) out.wrong.push(what);
+          kill('a hook ran');
         }
         if (ev.type === 'result') out.result = ev;
       }
@@ -633,15 +640,10 @@ export class Answerer {
   }
 
   /** Why a Claude that isn't signed in didn't answer, and the one thing that fixes it. */
-  signedOut(locks) {
-    const command = this.command(locks);
-    if (!usesSavedLogin(command)) return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
-    return `${savedLogin(this.home) ? 'its Claude login has stopped working' : 'it has no Claude login of its own yet'}. In a terminal, run this once: telepathy locks login`;
-  }
-
-  /** The login `telepathy locks login` saved, for runs started with plain `claude`. */
-  token(command) {
-    return usesSavedLogin(command) ? savedLogin(this.home) : null;
+  signedOut(command, login) {
+    if (login.kind === 'command') return `the Claude it starts (${path.basename(command[0])}) isn’t signed in`;
+    if (login.kind === 'saved') return 'its Claude login has stopped working. In a terminal, run this once: telepathy locks login';
+    return SIGNED_OUT;
   }
 
   /** While answers run, the locks are read every watchMs: a run whose locks changed is stopped at once. */
@@ -669,9 +671,12 @@ export class Answerer {
     const runDir = fs.mkdtempSync(path.join(this.runBase, 'telepathy-answer-'));
     fs.chmodSync(runDir, 0o700);
     const work = path.join(runDir, 'work'); // its own empty working folder
-    const configDir = path.join(runDir, 'claude'); // its own Claude Code config folder
     fs.mkdirSync(work, { mode: 0o700 });
-    fs.mkdirSync(configDir, { mode: 0o700 });
+    const command = this.command(locks);
+    // The saved login, else this laptop's Claude Code login (its usual folder: no folder of the run's own), else the command's own.
+    const login = answererLogin(this.home, command);
+    const configDir = login.kind === 'claude-code' ? null : path.join(runDir, 'claude');
+    if (configDir) fs.mkdirSync(configDir, { mode: 0o700 });
     const run = path.basename(runDir);
     const readerConfig = path.join(runDir, 'reader.json');
     writePrivate(readerConfig, { folders: locks.folders, never_read: locks.never_read, log: this.readsLog, run, max_calls: 60 });
@@ -679,8 +684,7 @@ export class Answerer {
     writePrivate(mcpConfig, { mcpServers: { [SERVER]: { command: process.execPath, args: ['--no-warnings', READER, readerConfig] } } });
     const systemPromptFile = path.join(runDir, 'system.txt');
     writePrivate(systemPromptFile, systemPrompt({ owner: this.owner, asker: rec.from_name, folders: locks.folders, guidelines: settings.guidelines, goals: settings.goals }));
-    const command = this.command(locks);
-    this.log('started', { qid: m.id, from: m.from, run, command: command.join(' '), model: locks.model });
+    this.log('started', { qid: m.id, from: m.from, run, command: command.join(' '), login: login.kind, model: locks.model });
     const sig = locksSig(locks);
     const stop = new AbortController();
     this.running.set(m.id, { stop, sig });
@@ -690,13 +694,14 @@ export class Answerer {
     try {
       out = await runClaude({
         command,
-        args: runArgs({ model: locks.model, mcpConfig, systemPromptFile }),
+        args: runArgs({ model: locks.model, mcpConfig, systemPromptFile, hookEvents: login.kind === 'claude-code' }),
         env: runEnv(this.env, { configDir, extra: { ...this.extraEnv, TRACEPARENT: trace.traceparent } }),
         cwd: work,
         prompt: questionPrompt({ id: m.id, asker: rec.from_name, text: m.text }),
-        token: this.token(command),
+        token: login.token ?? null,
         timeoutMs: this.timeoutMs,
         allowApiKey: this.allowApiKey,
+        noHooks: login.kind === 'claude-code',
         signal: stop.signal,
         onEvent: ev => trace.follow(ev),
       });
@@ -728,7 +733,7 @@ export class Answerer {
           : out.killed
             ? `the answerer was stopped: ${out.killed}`
             : /not logged in|run \/login/i.test(String(out.result?.result ?? ''))
-              ? this.signedOut(locks)
+              ? this.signedOut(command, login)
               : `Claude didn't answer (${String(out.result?.result ?? out.stderr ?? '').trim().slice(0, 200) || `exit ${out.code}`})`;
       Object.assign(rec, { status: 'failed', error: why });
       this.save(rec);

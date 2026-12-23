@@ -944,7 +944,12 @@ export const register: Register = on => {
       const warn = [
         !n.verified && 'its proof didn’t check out: don’t trust it',
         n.verified && n.new_device && 'new laptop',
-        n.answer_error && (/telepathy locks login/.test(n.answer_error) ? 'not answered: your agent needs a Claude login' : 'not answered for you'),
+        n.answer_error &&
+          (/telepathy locks login/.test(n.answer_error)
+            ? 'not answered: your agent needs a Claude login'
+            : /isn’t signed in on this laptop/.test(n.answer_error)
+              ? 'not answered: Claude Code isn’t signed in here'
+              : 'not answered for you'),
         n.run_note && runNoteShort(n.run_note, n.kind),
         removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
       ].filter(Boolean)

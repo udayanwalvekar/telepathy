@@ -24,7 +24,7 @@ Run the command (use `telepathy` if it is on the PATH, otherwise `~/.telepathy/b
 | what goes by itself for one teammate? | `telepathy permissions auto --json` |
 | answer Kabir automatically from now on | `telepathy permissions auto on Kabir --kind answer --json` (`--kind task` to run their tasks automatically while Code Red is on) |
 | stop answering Kabir automatically | `telepathy permissions auto off Kabir --kind answer --json` (`--kind task` for their tasks; no `--kind` stops both) |
-| why doesn't my agent answer? | `telepathy locks`: it says when there are no folders yet, or no Claude login |
+| why doesn't my agent answer? | `telepathy locks`: it says when there are no folders yet, or when Claude Code isn't signed in on this laptop |
 | what did it read or refuse | `telepathy answers log` |
 | stop keeping traces of its work | `telepathy trace off` (`on` again; a trace is each step, how long it took and how it ended, never any words) |
 | what did it answer | `telepathy answers --json` (who asked and what became of it; their words only with `--text`, as in the telepathy skill) |
@@ -43,8 +43,11 @@ A rule, or answers set to go by themselves, never beats what the person allows: 
 itself (`answers` in their permissions), every answer waits for them whatever the locks say. What they allow is
 `telepathy permissions --json`, in the telepathy skill.
 
-**It needs a Claude login of its own**, once per laptop: until then every question waits as a card. The person does it
-themselves, in a terminal: `telepathy locks login`. Never ask them for the token, and never run that command for them.
+**It signs in with this laptop's own Claude Code login**, so there's nothing to set up when Claude Code is signed in here.
+It uses none of the rest of Claude Code's folder (settings, hooks, plugins, MCP servers, CLAUDE.md). `telepathy locks`
+says which login it uses. Only when it says Claude Code isn't signed in, tell the person to sign in once, in a terminal:
+`claude auth login`. To answer from a different Claude account, the person runs `telepathy locks login` themselves, in a
+terminal. Never ask them for the token, and never run either command for them.
 
 Passwords and key files, .env files, SSH, cloud logins, browser profiles and keychains are never opened whatever the
 locks say. Nothing is answered until at least one folder is picked. A change to the locks stops any answer that's being

@@ -699,7 +699,8 @@ describe('with the real Claude Code', NEEDS_CLAUDE, () => {
 
   it('two drafts sent as they are, a yes, and the third goes by itself; one that opens another folder waits', async () => {
     const l = laptop();
-    const a = new Answerer({ home: l.home, backend: l.backend, extraEnv: standin.env, allowApiKey: true, runBase: tmp('run') });
+    // A throwaway HOME: with no login saved, its Claude Code runs on that HOME's own folder.
+    const a = new Answerer({ home: l.home, backend: l.backend, env: { ...process.env, HOME: tmp('home') }, extraEnv: standin.env, allowApiKey: true, runBase: tmp('run') });
     const ask = async (...folders) => {
       steps.splice(0, steps.length, ...folders.map(f => ({ tool: 'mcp__telepathy-reader__read', input: { path: path.join(f, 'status.md') } })), { text: 'On Monday.' });
       const { record } = await a.handle(l.question());
