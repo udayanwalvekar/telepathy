@@ -89,6 +89,9 @@ const isOver = l => until(() => l.cards().find(n => n.kind === 'settled'), 'the 
 async function quiet() {
   for (const x of open.splice(0)) await x();
   for (const c of [udayan, kabir]) for (const t of await c.talks()) if (t.state === 'open') await c.stopTalk(t.id);
+  // What still waits for them came from the test before: the next helper would put it up as its own card.
+  for (const c of [udayan, kabir])
+    for (let m; (m = (await c.call('query', anyApi.messages.pending)).messages).length; ) for (const x of m) await c.call('mutation', anyApi.messages.ack, { id: x.id });
   for (const c of [udayan, kabir]) for (const d of ['inbox', 'talks', 'answers', 'queue']) fs.rmSync(path.join(c.dir, d), { recursive: true, force: true });
   await udayan.setSettings({ rules: { messaging: [{ from: '*', to: '*' }], limits: { talks_per_day: 1000 } } });
 }
@@ -413,8 +416,8 @@ describe('nothing said in it gets lost', () => {
     await quiet();
     laptop(udayan, (x, n) => ['ASK\nOne?', 'ASK\nTwo?', 'STUCK\nLeave it.'][n - 1]);
     const them = laptop(kabir, (x, n) => ({ ...said(`Answer ${n}.`), reads: [{ ok: true, tool: 'read', used: `kabir/${n}.md` }, { ok: false, tool: 'read', path: `/secret-${n}`, why: 'outside' }] }));
-    await settle(udayan, kabir);
-    const card = await until(() => them.cards().find(n => n.kind === 'note'), 'how it ended');
+    const { id } = await settle(udayan, kabir);
+    const card = await until(() => them.cards().find(n => n.kind === 'note' && n.talk === id), 'how it ended');
     assert.equal(them.cards().length, 1);
     assert.deepEqual(card.said.filter(m => m.mine).map(m => m.text), ['Answer 1.', 'Answer 2.']);
     assert.deepEqual(card.files, ['kabir/1.md', 'kabir/2.md']);
