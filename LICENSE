@@ -25,8 +25,8 @@ In this Part:
 - A **modified copy** is any work that contains or adapts any part of the software, however much was changed or added.
   A repository or collection that only holds a copy beside other things isn't one.
 - A product or service is **based on** the software if any part of the software is in it or runs as part of it, or if
-  its customers need the software to use it. Running the software while you make something doesn't by itself make that
-  thing based on it.
+  its customers need the software to use it, as with an add-on for Telepathy. Running the software while you make
+  something doesn't by itself make that thing based on it.
 
 ### 1. No selling
 
@@ -53,6 +53,9 @@ replace or hide the name anywhere the software shows it, including its screens, 
 You may use the name Telepathy for that purpose and to say truthfully what the software is. You may not use it in a way
 that suggests that Udayan Walvekar made, approved or stands behind your changes, your company or your product.
 
+A work of your own that takes only a small part of the software, and doesn't do what Telepathy does, needn't be called
+Telepathy. It must still keep the credit in section 4, with a note of which part came from Telepathy.
+
 ### 4. The credit
 
 Every copy of the software and every modified copy must keep this credit, easy to find and to read, in its README (or
@@ -60,7 +63,8 @@ in a text file at its top level if it has no README) and on any screen where the
 
 > Telepathy, made by Udayan Walvekar. https://github.com/udayanwalvekar/telepathy
 
-You may add who made your changes. You may not present the software as your own work.
+On a modified copy, say next to the credit that the copy was changed, and by whom. You may not present the software as
+your own work.
 
 ### 5. How long and where
 
