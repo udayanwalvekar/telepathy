@@ -333,3 +333,8 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
     padding: 12px 16px max(24px, env(safe-area-inset-bottom));
   }
 }
+/* The narrowest phones: Code Red's button, red when it's on, keeps clear of UW. */
+@media (max-width: 380px) {
+  .top .textbtn { padding: 0 8px; }
+  .top .red { margin-left: 8px; }
+}

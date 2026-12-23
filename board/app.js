@@ -104,7 +104,7 @@ const dropKey = did =>
 // "UW" is the maker's credit in short. LICENSE asks every copy to keep it, linked, wherever it shows.
 const CREDIT = 'Telepathy, made by Udayan Walvekar';
 const credit = () =>
-  h('a.uw', { id: 'uw', href: 'https://github.com/udayanwalvekar/telepathy', target: '_blank', rel: 'noopener noreferrer', title: CREDIT, 'aria-label': CREDIT }, 'UW');
+  h('a.uw', { id: 'uw', href: 'https://github.com/udayanwalvekar/telepathy', target: '_blank', rel: 'noopener noreferrer', title: CREDIT, 'aria-label': `UW: ${CREDIT}` }, 'UW');
 const brand = () => h('div.brand', {}, h('span.mark', { 'aria-hidden': 'true' }), h('span.name', {}, 'Telepathy', credit()));
 function gate(...content) {
   document.title = 'Telepathy';
