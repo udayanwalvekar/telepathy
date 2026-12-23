@@ -181,7 +181,11 @@ export default defineSchema({
     taskResult: v.optional(v.string()), // the message that ended it
     // A heads-up its sender's agent gave by itself: nobody asked for it, and its card says so (speakUp.ts).
     headsUp: v.optional(v.literal(true)),
+    // Part of a talk (convex/talks.ts): two agents settling something. The board's own mark, not in the sender's proof.
+    talk: v.optional(v.string()),
+    talkEnds: v.optional(v.union(v.literal('settled'), v.literal('not-settled'))), // the note that says how it ended
   })
+    .index('by_talk', ['talk'])
     .index('by_mid', ['mid'])
     .index('by_thread_seq', ['thread', 'seq'])
     .index('by_to_open', ['to', 'open'])
@@ -196,6 +200,28 @@ export default defineSchema({
     .index('by_from_kind', ['from', 'kind', 'sentAt'])
     .index('by_to_kind', ['to', 'kind', 'sentAt'])
     .index('by_kind', ['kind', 'sentAt']),
+
+  // A person's agent settling something with a teammate's (convex/talks.ts): who, how many questions so far, and whether
+  // it's over. What the person told their agent isn't here.
+  talks: defineTable({
+    tid: v.string(),
+    from: v.string(),
+    counted: v.string(), // whose day it counts in: the person's, also when an agent of theirs started it
+    to: v.string(),
+    did: v.string(), // the one laptop that asks in it
+    state: v.union(v.literal('open'), v.literal('settled'), v.literal('not-settled'), v.literal('stopped')),
+    turns: v.number(),
+    max: v.number(),
+    at: v.number(),
+    lastAt: v.number(),
+    endedAt: v.optional(v.number()),
+    endedBy: v.optional(v.string()),
+  })
+    .index('by_tid', ['tid'])
+    .index('by_from', ['from', 'at'])
+    .index('by_counted', ['counted', 'at'])
+    .index('by_to', ['to', 'at'])
+    .index('by_lastAt', ['lastAt']),
 
   // Which messages are in a trace, once for each of the two people: anyone who has a trace's id can send in it, so each
   // person's own are found without reading past everyone else's. A small table of its own: an index costs another copy of

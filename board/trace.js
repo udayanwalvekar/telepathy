@@ -100,7 +100,7 @@ function workWords(r, state, say) {
   const whose = say.whose(r.by);
   // A card is made when the message reaches the laptop, whether or not its person is there to see it.
   if (r.work === 'card') return { title: `Left for ${say.whom(r.by)}`, detail: [`on ${on}`] };
-  const doing = r.work === 'answer' ? ['Answered', 'Answering', 'Didn’t answer'] : r.work === 'run' ? ['Did the task', 'Doing the task', 'Didn’t finish the task'] : ['Worked on it', 'Working on it', 'Didn’t finish'];
+  const doing = r.work === 'answer' ? ['Answered', 'Answering', 'Didn’t answer'] : r.work === 'run' ? ['Did the task', 'Doing the task', 'Didn’t finish the task'] : r.work === 'settle' ? ['Read the answer', 'Reading the answer', 'Didn’t get through the answer'] : ['Worked on it', 'Working on it', 'Didn’t finish'];
   if (state === 'going') return { title: `${doing[1]} on ${on}`, detail: ['Still going'] };
   if (state === 'taken') return { title: `Took the question on ${on}`, detail: [`Nothing more heard yet. It may be waiting for ${whose} OK.`] };
   if (state === 'silent') return { title: `Started on ${on}`, detail: ['Nothing heard since'], since: true };

@@ -12,6 +12,7 @@ import { allows, mayTask, seesReceipts, whyOff } from './consent';
 import { DEFAULT_RULES, refusal, type Rules } from './rules';
 import { looksSecret } from './secrets';
 import { takeHeadsUp } from './speakUp';
+import { answered, inTalk, talkOf, talkOver } from './talks';
 import { checkChat, endByReply, newTask, tasksFromRefusal } from './tasks';
 
 const kind = v.union(v.literal('note'), v.literal('question'), v.literal('task'), v.literal('result'));
@@ -65,6 +66,8 @@ export const send = mutation({
     // A heads-up this person's agent gives by itself: it has limits of its own (speakUp.ts).
     // It says which of the team's listed projects it's about.
     headsUp: v.optional(v.object({ project: v.string() })),
+    // Part of a talk this laptop started: a question in it, or the note that says how it ended (talks.ts).
+    talk: v.optional(v.object({ id: v.string(), ends: v.optional(v.union(v.literal('settled'), v.literal('not-settled'))) })),
   },
   handler: async (ctx, a) => {
     const { device, person: me } = await requireLaptop(ctx, a.pass);
@@ -126,6 +129,10 @@ export const send = mutation({
     checkChat(a.chat);
     checkChat(a.takeOver);
     if (endsTask) await endByReply(ctx, parent!, { device, chat: a.chat, ends: a.ends, mid: a.mid, takeOver: a.takeOver });
+    if (a.talk) await inTalk(ctx, a.talk, { from: me.pid, did: device.did, to: to.pid, kind: a.kind });
+    // An answer to a question in a talk is in that talk, also from a laptop that knows nothing of talks.
+    const talk = a.talk?.id ?? (parent?.kind === 'question' && parent.to === me.pid && (a.kind === 'result' || a.kind === 'note') ? parent.talk : undefined);
+    if (talk && !a.talk) await answered(ctx, talk);
     // A reply stays in its parent's trace, whatever it was signed with. Any other message starts the one it names, or
     // one worked out from its id.
     const trace = parent ? await traceOf(parent) : (mine ?? (await traceOf({ mid: a.mid })));
@@ -142,6 +149,7 @@ export const send = mutation({
       trace: mine === trace ? a.trace : trace,
       ...(a.kind === 'task' ? newTask(Date.now()) : {}),
       ...(a.headsUp ? { headsUp: true as const } : {}),
+      ...(talk ? { talk, ...(a.talk?.ends ? { talkEnds: a.talk.ends } : {}) } : {}),
     };
     await deliver(ctx, row, parent?.open && parent.to === me.pid ? parent : null);
     await toTrace(ctx, trace, row);
@@ -236,7 +244,7 @@ export const pending = query({
       .withIndex('by_to_rseq', q => q.eq('to', c.person.pid).gt('rseq', c.device.cursor ?? 0))
       .take(50);
     // A task carries `tasks: true`: this board keeps task records, so a laptop can say what a reply does to it.
-    return { status: 'ok' as const, messages: rows.map(m => (m.kind === 'task' ? { ...view(m), tasks: true } : view(m))) };
+    return { status: 'ok' as const, messages: await Promise.all(rows.map(async m => ({ ...view(m), ...(m.kind === 'task' ? { tasks: true } : {}), ...(await talkOf(ctx, m)) }))) };
   },
 });
 
@@ -260,13 +268,22 @@ const CLAIM_MS = 15 * 60_000; // a laptop that took a question and went quiet fo
 /** One laptop answers each question: the first of its person's laptops to claim it. Two laptops never both answer.
  * Someone who doesn't let their agent answer by itself gets drafts only: a laptop that says it will wait for its
  * person's Send (`draft`) may still take the question; one that doesn't say (older than this) is refused, and shows it
- * as a card. */
+ * as a card.
+ * `talks`: this laptop knows what a talk is (its agent agrees to nothing for its person, and stops when the talk does).
+ * One that doesn't say so doesn't answer in one by itself: the same refusal, the same card, and its person can. */
 export const claimAnswer = mutation({
-  args: { pass: v.string(), id: v.string(), draft: v.optional(v.boolean()) },
-  handler: async (ctx, { pass, id, draft }) => {
+  args: { pass: v.string(), id: v.string(), draft: v.optional(v.boolean()), talks: v.optional(v.boolean()) },
+  handler: async (ctx, { pass, id, draft, talks }) => {
     const { person: me, device } = await requireLaptop(ctx, pass);
     const m = await ctx.db.query('messages').withIndex('by_mid', q => q.eq('mid', id)).unique();
     if (!m || m.to !== me.pid || m.kind !== 'question') return { ok: false, why: 'not-found' as const };
+    // Its talk was stopped, or is over: no agent answers it any more. (A person still can.) One that waited a day is a
+    // question its person never saw: refused in words, which older laptops too turn into a card.
+    const ended = await talkOver(ctx, m.talk);
+    if (ended === 'expired') throw refuse('not-agreed', 'Their agent waited a day for this and has stopped asking, so it’s yours to answer');
+    if (ended) return { ok: false, why: 'talk-ended' as const };
+    if (m.talk && !talks)
+      throw refuse('not-agreed', 'Their agent is settling something with you, and this laptop has an older Telepathy whose agent can’t take part in that, so this one waits for you');
     const off = draft ? null : await whyOff(ctx, me.pid, 'answers');
     if (off)
       throw refuse(

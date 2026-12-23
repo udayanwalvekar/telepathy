@@ -625,14 +625,14 @@ export class Client {
    * blocked or failed); a board without tasks keeps neither, and the words still go. `trace`: the trace it belongs to
    * (32 hex; a reply passes its parent's); without one it starts its own. The message's id is made from the trace, so
    * its proof covers it (crypto.js traceMid). `headsUp`: { project }: this person's agent sends it by itself, within its limits
-   * (src/speak-up.js giveHeadsUp).
+   * (src/speak-up.js giveHeadsUp). `talk`: { id, ends? }, the talk of this laptop's it's part of (src/talks.js).
    */
-  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null, headsUp = null } = {}) {
+  async send(to, text, { kind = 'note', replyTo = null, chat = null, session = null, ends = null, takeOver = null, trace = null, headsUp = null, talk = null } = {}) {
     const person = String(to).startsWith('p_') ? { id: to } : await this.findPerson(to);
     const traceparent = newTraceparent(trace);
     const m = { id: traceMid(traceparent), from: this.identity.pid, from_device: this.identity.did, to: person.id, kind, text, reply_to: replyTo, sent_at: Date.now() };
     const sig = signText(this.identity.privateKey, messageText(m));
-    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig, ...(headsUp ? { headsUp } : {}) };
+    const args = { mid: m.id, to: m.to, kind, text, ...(replyTo ? { replyTo } : {}), sentAt: m.sent_at, sig, ...(headsUp ? { headsUp } : {}), ...(talk ? { talk } : {}) };
     const task = replyTo ? { ...(session ? { chat: String(session) } : {}), ...(ends ? { ends } : {}), ...(takeOver ? { takeOver: String(takeOver) } : {}) } : {};
     let out;
     try {
@@ -765,20 +765,52 @@ export class Client {
   /** Claims the answering of a question for this laptop: true for exactly one of a person's laptops. `draft` says the
    * answer will wait for its person's Send, which the board needs to hear from someone who doesn't let their agent
    * answer by itself (it refuses otherwise). */
-  async claimAnswer(id, { draft = false } = {}) {
+  async claimAnswer(id, { draft = false, talks = false } = {}) {
+    const more = talks ? { talks: true } : {}; // only for a question in a talk, so only to a board that has them
     // Without `draft` a claim says the answer may go by itself, so it's left out only for a board that's known not to ask
     // people: never on a guess.
     const say = draft && (await this.boardCan('permissions')) !== false;
     let r;
     try {
-      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(say ? { draft: true } : {}) });
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(say ? { draft: true } : {}), ...more });
     } catch (e) {
       const since = draft && !say && e?.code === 'not-agreed'; // the board was updated since it was last asked what it can do
       if (!since && !(say && olderBoard(e, 'draft'))) throw e;
       if (since) this._boardVersion = null;
-      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}) });
+      r = await this.call('mutation', api.messages.claimAnswer, { id, ...(since ? { draft: true } : {}), ...more });
     }
     return !!r?.ok;
+  }
+
+  // ---------- Settling something with a teammate's agent (src/talks.js, convex/talks.ts) ----------
+
+  /** Opens a talk: { ok, max }. A board from before talks says so in words. */
+  async startTalk(tid, to) {
+    try {
+      return await this.call('mutation', api.talks.start, { tid, to });
+    } catch (e) {
+      throw await this.noTalks(e);
+    }
+  }
+  /** One talk and its messages, oldest first: { talk, messages }. Each message's proof is still to be checked. */
+  talk(id) {
+    return this.call('query', api.talks.one, { id, fresh: Math.random() });
+  }
+  stopTalk(id) {
+    return this.call('mutation', api.talks.stop, { id });
+  }
+  async talks() {
+    try {
+      return (await this.call('query', api.talks.list, { fresh: Math.random() })).talks;
+    } catch (e) {
+      throw await this.noTalks(e);
+    }
+  }
+  /** The error, or that the board doesn't have talks yet when that's what it is. */
+  async noTalks(e) {
+    if (e?.code && e.code !== 'error') return e;
+    if (!/Could not find/i.test(String(e?.message ?? '')) && (await this.boardCan('talks', { fresh: true })) !== false) return e;
+    return new TelepathyError('old-board', 'Your team’s board doesn’t have this yet: its owner updates it with telepathy setup. Until then, ask with telepathy ask');
   }
 
   // ---------- What I let the team do (convex/consent.ts) ----------
@@ -1117,6 +1149,11 @@ export class Client {
   }
   /** Hears the team's switch now and whenever it changes: onState(on). A board that couldn't say (older ones have none):
    * onState(null), which changes nothing this laptop heard before. */
+  followTalks(onStopped) {
+    // A board from before talks doesn't have this: nothing comes, nothing breaks.
+    return this.convex.onUpdate(api.talks.stopped, { pass: this.pass }, r => r?.status === 'ok' && onStopped(r.ids), () => {});
+  }
+
   followTraces(onState) {
     let open = true;
     const say = on => open && onState(on);
