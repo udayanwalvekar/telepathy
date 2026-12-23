@@ -10,12 +10,18 @@
 // Two cards ask the person themselves something: what they let the team do with them, and "do this automatically next
 // time?" (permissions.js). Only their own press answers one; nothing of either goes to Claude.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren, RenderElement } from 'claude-code'
 
 import type { AutoAsk, CardNote, Choosing, LineInfo, Lock, PermissionsAsk } from '../types'
 import {
+  CLOCK_OFF,
+  CUT_OFF,
   LOCK0,
+  NO_HELPER,
+  TOOLS_OFF,
+  TOOLS_OFF_LINE,
   ago,
+  arrivedWords,
   clean,
   cleanName,
   cardLine,
@@ -23,6 +29,7 @@ import {
   frameNote,
   fromWord,
   handedOver,
+  hasWords,
   kindWord,
   WORDS_IN_SUBAGENT,
   lockAsk,
@@ -126,6 +133,8 @@ const noticesShown = new Set<string>() // the cards about traces and heads-ups t
 // The notes put off with Later, as the helper last said: the quiet line by the prompt says when the first is back.
 let putOff: { from_name?: string; until: number }[] = []
 let laterShown = ''
+// Every note this chat has heard of, so one that comes is said once; undefined until the helper's first list.
+let heard: Set<string> | undefined
 // This chat has been locked at least once (also kept in the chat's state, for after a reload): if the lock check ever
 // fails here, calls are refused; in a chat that never was, a failed check lets the call through.
 let lockedOnce = false
@@ -187,7 +196,14 @@ async function handle($: $, raw: string) {
   }
   if (ev.type === 'view') {
     const list: CardNote[] = Array.isArray(ev.notes) ? ev.notes : []
+    // With tidy a card isn't on screen until the ✦ is opened: each new one is said, once. The first list is what waited
+    // when the chat opened, and the ✦ counts those.
+    const came = heard ? list.filter(n => !heard!.has(n.id)) : []
+    heard = new Set([...(heard ?? []), ...list.map(n => n.id)])
+    panelDrawn = false
     await update($, notes, () => list)
+    const said = withTidy ? arrivedWords(came, folded) : null
+    if (said) void sayArrived($, said)
     // A reply box or an open note that another chat took, or that was dealt with, goes too.
     const ids = new Set(list.map(n => n.id))
     await update($, replying, id => (id && ids.has(id) ? id : null))
@@ -334,7 +350,14 @@ async function take($: $, n: CardNote, how: string) {
   return out.ok
 }
 
-function readNote($: $, n: CardNote) {
+function readNote($: $, n: CardNote, inPlace = false) {
+  // In tidy's panel the note opens on its own card, and closes there.
+  if (inPlace)
+    return void (async () => {
+      if ((await read($, reading)) === n.id) return void (await update($, reading, () => null))
+      await update($, reading, () => n.id)
+      if (!n.mine && !(await take($, n, 'read'))) await update($, reading, () => null)
+    })()
   // Opened before anything waits, so the press counts as asked and the panel shows at any width.
   void $.ui.open({ id: PANE, title: `Note from ${cleanName(n.from_name)}`, closeOnEscape: true })
   void (async () => {
@@ -544,7 +567,9 @@ const stopAuto = ($: $, n: CardNote, rule: string) =>
   })
 
 async function closeIfOpen($: $, id: string) {
-  if ((await read($, reading)) === id) await $.ui.close({ id: PANE })
+  if ((await read($, reading)) !== id) return
+  await $.ui.close({ id: PANE })
+  await update($, reading, () => null)
 }
 
 // ---- Code Red -------------------------------------------------------------------------------------------------
@@ -625,6 +650,673 @@ async function codeRedCommand($: $, what: 'status' | 'on' | 'off') {
       await heardCodeRed($, held)
     }
   }
+}
+
+// ---- Drawing ----------------------------------------------------------------------------------------------------
+
+type Els = ReturnType<EngineInterface['ui']['resolve']>
+
+const isLocked = (held: Lock) => held.on || held.entering.length > 0
+
+/** What the person has to know whatever else is on screen: tools are off, or notes can't arrive. */
+function troubles(status: LineInfo, locked: boolean): { glyph: string; words: string }[] {
+  const line =
+    status.state === 'cut-off' ? CUT_OFF : status.state === 'no-helper' ? NO_HELPER : status.state === 'offline' && status.why === 'clock' ? CLOCK_OFF : ''
+  return [...(locked ? [{ glyph: '⏸', words: TOOLS_OFF }] : []), ...(line ? [{ glyph: '⚠', words: line }] : [])]
+}
+
+/**
+ * Whether tidy (github.com/udayanwalvekar/tidy) is in this chat with a ✦ and a side panel to show the cards in. Asked of
+ * tidy itself, live, from inside a drawing: Claude Code answers an empty box when tidy isn't there, is an older one, or
+ * has no room (its `tidy.seat`).
+ */
+async function tidyHasRoom($: $): Promise<boolean> {
+  try {
+    return hasWords(await $.ui.render({ plugin: 'tidy', component: 'seat', props: {} }))
+  } catch {
+    return false
+  }
+}
+
+// With tidy nothing of Telepathy's stands above the prompt (folding that would take tidy's ✦ away with it), so what the
+// person has to know is a line under it, which nothing folds; and a note that comes is said once, as its card isn't there
+// to be seen until they open the ✦.
+let withTidy = false
+let folded = false // what is above the prompt is folded away, tidy's ✦ with it
+let panelDrawn = false // the cards were drawn in the panel since the list last changed: it's open
+async function sayArrived($: $, words: string) {
+  await $.clock.sleep(500)
+  if (!panelDrawn) $.ui.toast(words, { timeoutMs: 8000 })
+}
+let troubleSaid = ''
+function sayTrouble($: $, words: string) {
+  if (words === troubleSaid) return
+  troubleSaid = words
+  $.ui.status(words || undefined)
+}
+
+/** The whole of a note and what's known about it: in the panel Read opens, or in place on its card in tidy's (`inCard`:
+ * who it's from and its buttons are around it already, and its words come first). */
+function noteBody({ Box, Text }: Els, n: CardNote, stopped: readonly string[], inCard = false): RenderElement {
+  const title = (tone: string, text: string) => (inCard ? null : <Text color={tone} bold>{text}</Text>)
+  const foot = (text: string) => (inCard ? null : <Text dimColor>{text}</Text>)
+  const { text, removed } = clean(n.text)
+  const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+  const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
+  const refusedLines = (n: CardNote) =>
+    (n.refused?.length ?? 0) > 0 && (
+      <Box flexDirection="column">
+        <Text color="warning">Refused by your locks while answering:</Text>
+        {n.refused!.map(r => (
+          <Text color="warning" wrap="truncate-end">{`  ${r.path}  (${r.why === 'never-read' ? `never-read: ${r.pattern ?? ''}` : r.why === 'outside' ? 'outside your folders' : r.why === 'dot-dot' ? 'uses ..' : r.why})`}</Text>
+        ))}
+      </Box>
+    )
+  // What was said in a talk, oldest first: the two agents settling something.
+  const talkLines = (n: CardNote) => {
+    const theirs = n.kind === 'settled' ? `${cleanName(n.from_name)}’s side` : `${cleanName(n.from_name)}’s agent`
+    return (n.said ?? []).map(m => (
+      <Box flexDirection="column">
+        <Text bold>{m.mine ? 'Your agent' : theirs}</Text>
+        {lines(m.text)}
+      </Box>
+    ))
+  }
+  if (n.kind === 'settled') {
+    const name = cleanName(n.from_name)
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          {title(n.settled ? 'success' : 'warning', n.settled ? `✦  Settled with ${name}` : `●  Not settled with ${name}`)}
+          <Text dimColor>{`Your agent worked on it for you. Ended ${sent}.`}</Text>
+        </Box>
+        <Box flexDirection="column">{lines(n.text)}</Box>
+        <Box flexDirection="column">
+          <Text bold>You asked it to settle</Text>
+          {lines(n.question ?? '')}
+        </Box>
+        {talkLines(n)}
+        <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+        {foot(n.question_id ? 'Reply or Done on the card. Esc closes this.' : 'Done on the card. Esc closes this.')}
+      </Box>
+    )
+  }
+  if (n.kind === 'answered' || n.kind === 'draft') {
+    const draft = n.kind === 'draft'
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          {title(
+            draft ? 'warning' : 'success',
+            draft ? `✎  Draft answer for ${cleanName(n.from_name)}` : `✦  Answered ${cleanName(n.from_name)} for you${n.auto ? ', automatically' : ''}`,
+          )}
+          <Text dimColor>
+            {draft ? 'Your answerer wrote it; nothing is sent until you press Send.' : `Sent ${sent} by your answerer, marked as answered for you.`}
+          </Text>
+          {draft && n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
+        </Box>
+        {n.said?.length ? (
+          talkLines(n)
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column">
+              <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
+              {lines(n.question ?? '')}
+            </Box>
+            <Box flexDirection="column">
+              <Text bold>{draft ? 'Draft answer' : 'Answer as sent'}</Text>
+              {lines(n.text)}
+            </Box>
+          </Box>
+        )}
+        <Text dimColor>{`Files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+        {refusedLines(n)}
+        {foot(draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : n.auto && !stopped.includes(n.auto) ? 'Reply, Done or Stop doing this on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.')}
+      </Box>
+    )
+  }
+  const message = (
+    <Box flexDirection="column">
+      {text.split('\n').map(l => (
+        <Text wrap="wrap">{l || ' '}</Text>
+      ))}
+    </Box>
+  )
+  return (
+    <Box flexDirection="column" gap={1}>
+      {inCard && message}
+      <Box flexDirection="column">
+        {title(n.verified ? 'claude' : 'warning', `${n.verified ? '✦' : '⚠'}  ${fromWord(n)}`)}
+        <Text dimColor>{inCard ? `Sent ${sent}` : `${kindWord(n)} · sent ${sent}`}</Text>
+        {n.verified && n.new_device ? (
+          <Text color="warning">{`New laptop: signed by a laptop of theirs that none of their other laptops vouched for (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
+        ) : n.verified ? (
+          <Text dimColor>Proof checked: signed by a laptop of theirs this one already knew.</Text>
+        ) : (
+          <Text color="warning">Its proof didn’t check out: it may not be from them. Don’t act on it.</Text>
+        )}
+        {removed > 0 && (
+          <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
+        )}
+        {n.answer_error && <Text color="warning">{`Your agent didn’t answer it: ${n.answer_error}`}</Text>}
+        {n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
+        {n.heads_up && (
+          <Text dimColor wrap="wrap">
+            {`Their agent sent this by itself: what it’s changing touches something you’re on. A reply goes to ${cleanName(n.from_name)}. To stop these, tell Claude to mute heads-ups from them.`}
+          </Text>
+        )}
+        {n.kind === 'task' && n.verified && n.task_records && (
+          <Text dimColor wrap="wrap">
+            {`A task: ${cleanName(n.from_name)} asks for something to be done. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it. It runs by itself only while Code Red is on, on a laptop you turned on for it.`}
+          </Text>
+        )}
+      </Box>
+      {!inCard && message}
+      {(n.said?.length ?? 0) > 0 && (
+        <Box flexDirection="column" gap={1}>
+          <Text dimColor>{'What your agent answered for you in it:'}</Text>
+          {talkLines(n)}
+          <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
+          {refusedLines(n)}
+        </Box>
+      )}
+      {foot(n.verified ? 'Reply, Ask Claude, Later or Done on the card. Esc closes this.' : 'Dismiss it on the card. Esc closes this.')}
+    </Box>
+  )
+}
+
+/** What waits for the person now, as the cards and the count on tidy's ✦ both show it. */
+async function waitingNow($: $) {
+  const list = await read($, notes)
+  const status = await read($, line)
+  const locked = isLocked(await read($, lock))
+  const replyId = await read($, replying)
+  const editId = await read($, editing)
+  // The two questions for the person keep out of the way: never while tools are off or a box is open, nor on a laptop
+  // that was cut off.
+  const canAsk = !locked && !replyId && !editId && status.state !== 'cut-off'
+  const ask = canAsk ? await read($, permissions) : null
+  const auto = canAsk ? (await read($, autoAsking))[0] : undefined
+  return { list, status, locked, replyId, editId, ask, auto }
+}
+
+/**
+ * The cards: teammates' notes, answers sent for you, drafts, and what Telepathy asks the person. Drawn above the prompt
+ * ('band'), or in the side panel of tidy's ✦ ('panel'), with the same words and buttons. Null when there's nothing.
+ */
+async function drawCards($: $, els: Els, at: { in: 'band' | 'panel'; columns: number; isFocused?: boolean }): Promise<RenderElement | null> {
+  const panel = at.in === 'panel'
+  const { list, status, locked, replyId, editId, ask, auto } = await waitingNow($)
+  const pick = await read($, choosing)
+  const stopped = await read($, autoOff)
+  const trouble = panel ? [] : troubles(status, locked) // with tidy it's a line under the prompt (sayTrouble)
+  if (!list.length && !ask && !auto && !trouble.length) return null
+
+  const { Box, Button, Input, Text } = els
+  const now = await $.clock.now()
+  // How much of a note its card says: a line of it above the prompt, a few in the panel.
+  const room = panel ? at.columns * 3 : Math.max(20, at.columns - 60) + 40
+  const open = panel ? await read($, reading) : null // the note read in place, in the panel
+
+  // ---- The two layouts. Above the prompt a card is one wide line with its buttons at the end, its words under it, and
+  // a bar down the left. The panel is narrow: the words come whole lines at a time, and the buttons last.
+  const edge = panel ? '' : '▌ '
+  const actions = panel
+    ? ({ flexDirection: 'row', columnGap: 2, flexWrap: 'wrap' } as const)
+    : ({ flexDirection: 'row', gap: 2, flexShrink: 0 } as const)
+  const frame = (key: string, header: RenderChildren, buttons: RenderChildren, second?: RenderChildren) =>
+    panel ? (
+      <Box key={key} flexDirection="column">
+        {header}
+        {second}
+        {key === replyId || key === editId ? null : buttons}
+      </Box>
+    ) : (
+      <Box key={key} flexDirection="column">
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          {header}
+          {buttons}
+        </Box>
+        {second}
+      </Box>
+    )
+  // Who, what and when never shrink (a narrow window, a panel open beside it); the warnings give way first.
+  const head = (tone: string, glyph: string, title: string, rest: string, warn = '') =>
+    panel ? (
+      <Box flexDirection="column">
+        <Text wrap="wrap">
+          <Text color={tone}>{`${glyph} `}</Text>
+          <Text bold>{title}</Text>
+          <Text dimColor>{rest}</Text>
+        </Text>
+        {warn ? <Text color="warning" wrap="wrap">{warn}</Text> : null}
+      </Box>
+    ) : (
+      <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+        <Box flexDirection="row" flexShrink={0}>
+          <Text color={tone}>{`${edge}${glyph} `}</Text>
+          <Text bold>{title}</Text>
+          <Text dimColor>{rest}</Text>
+        </Box>
+        {warn ? (
+          <Box flexShrink={1}>
+            <Text color="warning" wrap="truncate-end">
+              {` · ${warn}`}
+            </Text>
+          </Box>
+        ) : null}
+      </Box>
+    )
+  // Telepathy's own sentences: a dot or a star, then the words.
+  const line1 = (glyph: string, words: RenderChildren) => (
+    <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+      <Box flexShrink={0}>
+        <Text color="claude">{`${edge}${glyph} `}</Text>
+      </Box>
+      <Box flexShrink={1}>{words}</Box>
+    </Box>
+  )
+  // A note's words under its first line: the start of them, or in the panel, after Read, all of it.
+  const words = (n: CardNote, tone: string, text: string, asked = '') =>
+    panel ? (
+      open === n.id ? (
+        noteBody(els, n, stopped, true)
+      ) : (
+        <Box flexDirection="column">
+          {asked ? <Text dimColor wrap="wrap">{`“${asked}”`}</Text> : null}
+          <Text wrap="wrap">{text}</Text>
+        </Box>
+      )
+    ) : (
+      <Box flexDirection="row">
+        <Text color={tone}>▌ </Text>
+        <Text dimColor wrap="truncate-end">
+          {asked ? `  Q: ${asked}  →  ${text}` : `  ${text}`}
+        </Text>
+      </Box>
+    )
+  // A box to type in. In the panel what it answers stays above it, and Cancel stands where the buttons were.
+  const typeBox = (tone: string, said: RenderChildren, input: RenderChildren, cancel: RenderChildren) =>
+    panel ? (
+      <Box flexDirection="column">
+        {said}
+        {input}
+        <Box flexDirection="row">{cancel}</Box>
+      </Box>
+    ) : (
+      <Box flexDirection="row" gap={2}>
+        <Text color={tone}>▌</Text>
+        <Box flexGrow={1} flexShrink={1}>
+          {input}
+        </Box>
+        {cancel}
+      </Box>
+    )
+  const typeHere = at.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'
+  const replyBox = (n: CardNote, tone: string, said: RenderChildren) => {
+    const name = cleanName(n.from_name)
+    return typeBox(
+      tone,
+      said,
+      <Input
+        key={`reply-box-${n.id}`}
+        // A reply to a task is its result: sending it ends the task (convex/tasks.ts), so the box says so first.
+        label={n.kind === 'task' && n.task_records ? `Reply to ${name} (ends the task)` : `Reply to ${name}`}
+        placeholder={typeHere}
+        submitLabel="send"
+        autoFocus
+        onSubmit={text => sendReply($, n, text)}
+      />,
+      <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />,
+    )
+  }
+  const readButton = (n: CardNote, main = true) =>
+    open !== n.id && main ? (
+      <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n, panel)} />
+    ) : (
+      <Button key={`read-${n.id}`} plain label={open === n.id ? 'Show less' : 'Read'} onPress={() => readNote($, n, panel)} />
+    )
+
+  // ---- The cards ----------------------------------------------------------------------------------------------
+
+  // An answer your answerer wrote: sent for you, or a draft that waits for you.
+  const answerCard = (n: CardNote) => {
+    const name = cleanName(n.from_name)
+    const draft = n.kind === 'draft'
+    const refused = n.refused?.length ?? 0
+    const tone = draft ? 'warning' : 'success'
+    const header = head(
+      tone,
+      draft ? '✎' : '✦',
+      draft ? `Draft answer for ${name}` : `Answered ${name} for you${n.auto ? ', automatically' : ''}`,
+      draft ? ' · waits for you' : ` · ${ago(n.sent_at, now)}`,
+      refused > 0 ? `${refused} read${refused === 1 ? '' : 's'} refused by your locks` : '',
+    )
+    const buttons = draft ? (
+      <Box {...actions}>
+        <Button key={`send-${n.id}`} variant="primary" label="Send" onPress={() => sendDraft($, n)} />
+        <Button key={`edit-${n.id}`} plain label="Edit" onPress={() => startEdit($, n)} />
+        <Button key={`drop-${n.id}`} plain label="Don’t send" onPress={() => dropDraft($, n)} />
+        {readButton(n, false)}
+      </Box>
+    ) : (
+      <Box {...actions}>
+        {readButton(n)}
+        <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
+        <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+        {n.auto && !stopped.includes(n.auto) && (
+          <Button key={`auto-off-${n.id}`} plain label="Stop doing this" onPress={() => stopAuto($, n, n.auto!)} />
+        )}
+      </Box>
+    )
+    const said = words(n, tone, firstLine(n.text, panel ? room : room - 40), firstLine(n.question ?? '', panel ? at.columns * 2 : 60))
+    const second =
+      editId === n.id
+        ? typeBox(
+            tone,
+            said,
+            <Input
+              key={`edit-box-${n.id}`}
+              label={`Answer to ${name}`}
+              value={n.text}
+              rows={3}
+              submitLabel="send"
+              autoFocus
+              onSubmit={text => sendDraft($, n, text)}
+            />,
+            <Button key={`cancel-edit-${n.id}`} plain label="Cancel" onPress={() => update($, editing, () => null)} />,
+          )
+        : replyId === n.id
+          ? replyBox(n, tone, said)
+          : said
+    return frame(n.id, header, buttons, second)
+  }
+
+  // How something your agent was settling with a teammate's ended.
+  const settledCard = (n: CardNote) => {
+    const name = cleanName(n.from_name)
+    const tone = n.settled ? 'success' : 'warning'
+    const said = words(n, tone, firstLine(n.text, room))
+    return frame(
+      n.id,
+      head(tone, n.settled ? '✦' : '●', n.settled ? `Settled with ${name}` : `Not settled with ${name}`, ` · ${ago(n.sent_at, now)}`),
+      <Box {...actions}>
+        {readButton(n)}
+        {n.question_id && <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />}
+        <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+      </Box>,
+      replyId === n.id ? replyBox(n, tone, said) : said,
+    )
+  }
+
+  const doneButton = (n: CardNote) => (
+    <Box {...actions}>
+      <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
+    </Box>
+  )
+
+  // Telepathy's own words, whole: about traces, that they're kept (src/trace.js) or the owner's day (src/trace-day.js), or
+  // about heads-ups (speak-up.js). Neither traces nor heads-ups start until their card was on screen, and this is where
+  // that's known, so the helper is told (again at the next drawing, if it couldn't be).
+  const traceCard = (n: CardNote) => {
+    if (n.board_line !== 'trace-day' && !noticesShown.has(n.id)) {
+      noticesShown.add(n.id)
+      void helper($, { op: 'shown', id: n.id }).then(r => {
+        if (!r.ok) noticesShown.delete(n.id)
+      })
+    }
+    return frame(n.id, line1('●', <Text wrap="wrap">{clean(n.text).text.replace(/\s+/g, ' ').trim()}</Text>), doneButton(n))
+  }
+
+  const card = (n: CardNote) => {
+    if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
+    if (n.kind === 'settled') return settledCard(n)
+    if (n.board_line === 'trace' || n.board_line === 'trace-day' || n.board_line === 'speak-up') return traceCard(n)
+    if (n.board_line) {
+      // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
+      // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing
+      // to reply to. Its whole sentence, cut only by the window.
+      const how = n.board_line === 'permissions' ? askWhatTheyAllow(n.from_name) : ''
+      if (panel)
+        return frame(
+          n.id,
+          line1(
+            '●',
+            <Text wrap="wrap">
+              <Text dimColor>{'Board · '}</Text>
+              {oneLine(n.text, room)}
+              <Text dimColor>{` · ${ago(n.sent_at, now)}${how ? ` · ${how}` : ''}`}</Text>
+            </Text>,
+          ),
+          doneButton(n),
+        )
+      return frame(
+        n.id,
+        <Box flexDirection="row" flexShrink={1} flexGrow={1}>
+          <Text color="claude">{'▌ ● '}</Text>
+          <Text dimColor>{'Board · '}</Text>
+          <Box flexShrink={1}>
+            <Text wrap="truncate-end">{oneLine(n.text, room)}</Text>
+          </Box>
+          <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
+          {how ? (
+            <Box flexShrink={2}>
+              <Text dimColor wrap="truncate-end">{` · ${how}`}</Text>
+            </Box>
+          ) : null}
+        </Box>,
+        doneButton(n),
+      )
+    }
+    const { removed } = clean(n.text)
+    const tone = n.verified ? 'claude' : 'warning'
+    const warn = [
+      !n.verified && 'its proof didn’t check out: don’t trust it',
+      n.verified && n.new_device && 'new laptop',
+      n.answer_error &&
+        (/telepathy locks login/.test(n.answer_error)
+          ? 'not answered: your agent needs a Claude login'
+          : /isn’t signed in on this laptop/.test(n.answer_error)
+            ? 'not answered: Claude Code isn’t signed in here'
+            : 'not answered for you'),
+      n.run_note && runNoteShort(n.run_note, n.kind),
+      n.refused?.length && `${n.refused.length} read${n.refused.length === 1 ? '' : 's'} refused by your locks`,
+      removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
+    ].filter(Boolean)
+    const buttons = !n.verified ? (
+      <Box {...actions}>
+        {readButton(n)}
+        <Button key={`dismiss-${n.id}`} plain label="Dismiss" onPress={() => finish($, n, 'dismissed')} />
+      </Box>
+    ) : (
+      <Box {...actions}>
+        {readButton(n)}
+        <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
+        <Button key={`ask-${n.id}`} plain label="Ask Claude" onPress={() => askClaude($, n)} />
+        <Button key={`later-${n.id}`} plain label="Later" onPress={() => later($, n)} />
+        {n.mine && <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />}
+      </Box>
+    )
+    const said = words(n, tone, cardLine(n, room))
+    return frame(
+      n.id,
+      head(tone, n.verified ? '✦' : '⚠', fromWord(n), ` · ${kindWord(n)} · ${ago(n.sent_at, now)}`, warn.join(' · ')),
+      buttons,
+      replyId === n.id ? replyBox(n, tone, said) : said,
+    )
+  }
+
+  // "For future questions from Kabir, answer automatically?" One at a time.
+  const autoCard = (a: AutoAsk) =>
+    frame(
+      `auto-${a.id}`,
+      line1('✦', <Text bold wrap="wrap">{a.words}</Text>),
+      <Box {...actions}>
+        <Button key={`auto-yes-${a.id}`} variant="primary" label="Yes, automatically" onPress={() => answerAuto($, a, true)} />
+        <Button key={`auto-no-${a.id}`} plain label="No, keep asking" onPress={() => answerAuto($, a, false)} />
+      </Box>,
+      a.folders.length > 0 ? line1(' ', <Text dimColor wrap="wrap">{`Only from ${a.folders.join(', ')}`}</Text>) : null,
+    )
+
+  // What the person lets the team do. While teammates' notes wait it's one line under them, until they open it.
+  const permissionsCard = (p: PermissionsAsk) => {
+    const short = list.length > 0 && !pick.open
+    const listed = p.needed !== 'summary' || pick.list
+    const later = <Button key="perm-later" plain label="Later" onPress={() => permissionsLater($)} />
+    const buttons = short ? (
+      <Box {...actions}>
+        <Button key="perm-open" variant="primary" label="Open" onPress={() => showList($, p, {})} />
+        {later}
+      </Box>
+    ) : p.needed === 'domain' ? (
+      <Box {...actions}>
+        <Button key="perm-save" variant="primary" label="Save" onPress={() => saveDomain($, workEmail)} />
+        <Button key="perm-none" plain label="We don’t share one" onPress={() => saveDomain($, null)} />
+        {later}
+      </Box>
+    ) : listed ? (
+      <Box {...actions}>
+        <Button key="perm-save" variant="primary" label="Save" onPress={() => answerPermissions($, p)} />
+        {later}
+      </Box>
+    ) : (
+      <Box {...actions}>
+        <Button key="perm-ok" variant="primary" label="OK" onPress={() => answerPermissions($, p)} />
+        <Button key="perm-change" plain label="Change" onPress={() => showList($, p, { list: true })} />
+        {later}
+      </Box>
+    )
+    const sheet = (...rows: RenderChildren[]) =>
+      frame(
+        'permissions',
+        line1('✦', <Text bold wrap={panel ? 'wrap' : 'truncate-end'}>{permissionsTitle(p, { listed, short })}</Text>),
+        buttons,
+        rows.length ? <Box flexDirection="column">{rows}</Box> : null,
+      )
+    if (short) return sheet()
+    const bar = (rows: number) =>
+      panel ? null : (
+        <Box flexDirection="column" width={4} flexShrink={0}>
+          {Array.from({ length: rows }, () => (
+            <Text color="claude">▌</Text>
+          ))}
+        </Box>
+      )
+    if (p.needed === 'domain')
+      return sheet(
+        <Box flexDirection="row">
+          {bar(1)}
+          <Box flexShrink={1}>
+            <Text dimColor wrap="wrap">{DOMAIN_WHY}</Text>
+          </Box>
+        </Box>,
+        <Box flexDirection="row">
+          {bar(1)}
+          <Box flexGrow={1} flexShrink={1}>
+            <Input
+              key="perm-email"
+              label="Work email"
+              placeholder={typeHere}
+              submitLabel="save"
+              autoFocus
+              onInput={text => {
+                workEmail = text
+              }}
+              onSubmit={text => void saveDomain($, text)}
+            />
+          </Box>
+        </Box>,
+      )
+    const invited = p.needed === 'summary' && p.email && (
+      <Box flexDirection="row">
+        {bar(1)}
+        <Box flexDirection={panel ? 'column' : 'row'} columnGap={2} flexShrink={1}>
+          <Box flexShrink={1}>
+            <Text wrap="truncate-end">{pick.notMine ? `You said ${p.email} isn’t your email` : `You were invited as ${p.email}`}</Text>
+          </Box>
+          {pick.notMine ? (
+            <Button key="perm-mine" plain label="It is mine" onPress={() => update($, choosing, c => ({ ...c, notMine: false }))} />
+          ) : (
+            <Button key="perm-not-mine" plain label="Not my email" onPress={() => showList($, p, { list: true, notMine: true })} />
+          )}
+        </Box>
+      </Box>
+    )
+    if (!listed)
+      return sheet(
+        invited,
+        p.items.map(i => (
+          <Box flexDirection="row">
+            {bar(1)}
+            <Box flexShrink={1}>
+              <Text wrap={panel ? 'wrap' : 'truncate-end'}>
+                <Text color="success">✓</Text>
+                {` ${i.label}`}
+              </Text>
+            </Box>
+          </Box>
+        )),
+        p.items.some(i => i.id === 'owner-reads') && (
+          <Box flexDirection="row">
+            {bar(1)}
+            <Box flexShrink={1}>
+              <Text dimColor wrap="wrap">{accountLine(p)}</Text>
+            </Box>
+          </Box>
+        ),
+      )
+    // The list, and what the line in focus means: beside it, or under it where the window is narrow. Neither moves a
+    // line when it changes, so the next click lands where it was aimed.
+    const hint = listHint(p)
+    const fit = listLayout(p.items.map(i => i.label), [hint, ...p.items.map(i => i.detail)], at.columns)
+    const detail = (p.items.length > 1 && at.isFocused !== false && p.items.find(i => i.id === pick.row)?.detail) || hint
+    const rows = (
+      <Box flexDirection="column" width={fit.left} flexShrink={0}>
+        {p.items.map(i => {
+          const ticked = isTicked(i, pick)
+          return (
+            <Button key={`perm-row-${i.id}`} plain onPress={() => toggle($, i)}>
+              <Text color={ticked ? 'success' : undefined} dimColor={!ticked}>
+                {ticked ? '[✓]' : '[ ]'}
+              </Text>
+              <Text dimColor={!ticked}>{` ${i.label}`}</Text>
+            </Button>
+          )
+        })}
+      </Box>
+    )
+    const meaning = (
+      <Box width={fit.right} flexShrink={1} minHeight={fit.beside ? undefined : fit.rows}>
+        <Text dimColor wrap="wrap">{detail}</Text>
+      </Box>
+    )
+    return sheet(
+      invited,
+      <Box flexDirection="row">
+        {bar(fit.beside ? fit.rows : p.items.length + fit.rows)}
+        <Box flexDirection={fit.beside ? 'row' : 'column'}>
+          {rows}
+          {meaning}
+        </Box>
+      </Box>,
+    )
+  }
+
+  return (
+    <Box flexDirection="column" gap={panel ? 1 : 0}>
+      {trouble.map(t => (
+        <Text color="warning" wrap="truncate-end">
+          {`▌ ${t.glyph} ${t.words}`}
+        </Text>
+      ))}
+      {list.slice(0, SHOWN).map(card)}
+      {list.length > SHOWN && (
+        <Text dimColor>{`${panel ? '' : '  '}+ ${list.length - SHOWN} more note${list.length - SHOWN === 1 ? '' : 's'}`}</Text>
+      )}
+      {auto && autoCard(auto)}
+      {ask && permissionsCard(ask)}
+    </Box>
+  )
 }
 
 export const register: Register = on => {
@@ -745,7 +1437,7 @@ export const register: Register = on => {
 
   // When a card goes, the ring stays at its place in the row, so a second Enter meant for what was just there can land on
   // a question. A yes from the person counts only when no other card was pressed a moment before.
-  on('ui.press', { component: 'AbovePrompt' }, async ($, e, next) => {
+  on('ui.press', { component: ['AbovePrompt', 'Pane'] }, async ($, e, next) => {
     const at = await $.clock.now()
     const card = cardOf(e.element)
     if (pressed && pressed.card !== card && at - pressed.at < 1500 && saysYes(e.element)) {
@@ -758,7 +1450,7 @@ export const register: Register = on => {
 
   // Which line of the permissions list is in focus: what it means shows beside it. Once the person is in the card, a
   // teammate's note coming in doesn't fold it.
-  on('ui.focus', { component: 'AbovePrompt' }, async ($, e, next) => {
+  on('ui.focus', { component: ['AbovePrompt', 'Pane'] }, async ($, e, next) => {
     const moved = await next(e)
     if (moved.deny || !(await read($, permissions))) return moved
     const at = e.element ?? ''
@@ -770,658 +1462,38 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+    const hosted = await tidyHasRoom($)
+    // Another screen on the same chat (a phone, the desktop app) has no ✦ and draws the cards itself: what's said in
+    // the terminal goes by the terminal's drawing alone.
+    if (e.surface === 'terminal') {
+      withTidy = hosted
+      folded = e.props.isCollapsed
+      const trouble = troubles(await read($, line), isLocked(await read($, lock)))
+      sayTrouble($, hosted ? trouble.map(t => (t.words === TOOLS_OFF ? TOOLS_OFF_LINE : t.words.replace(/^Telepathy: /, ''))).join(' ') : '')
+      band = undefined
+    }
+    if (e.props.hasSurvey || hosted) return next(e)
     band = e.requestId
-    const list = await read($, notes)
-    const status = await read($, line)
-    const held = await read($, lock)
-    const replyId = await read($, replying)
-    const editId = await read($, editing)
-    const locked = held.on || held.entering.length > 0
-    // The two questions for the person keep out of the way: never while tools are off or a box is open, nor on a laptop
-    // that was cut off.
-    const canAsk = !locked && !replyId && !editId && status.state !== 'cut-off'
-    const ask = canAsk ? await read($, permissions) : null
-    const pick = await read($, choosing)
-    const auto = canAsk ? (await read($, autoAsking))[0] : undefined
-    const stopped = await read($, autoOff)
-    if (!list.length && !ask && !auto && !locked && status.state !== 'cut-off' && status.state !== 'no-helper' && status.why !== 'clock')
-      return next(e)
+    return (await drawCards($, $.ui.resolve(e), { in: 'band', columns: e.props.bodyColumns, isFocused: e.props.isFocused })) ?? next(e)
+  })
 
-    const { Box, Button, Input, Text } = $.ui.resolve(e)
-    const now = await $.clock.now()
-    const room = Math.max(20, e.props.bodyColumns - 60)
-
-    // An answer your answerer wrote: sent for you, or a draft that waits for you.
-    const answerCard = (n: CardNote) => {
-      const name = cleanName(n.from_name)
-      const draft = n.kind === 'draft'
-      const refused = n.refused?.length ?? 0
-      const header = (
-        <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-          <Box flexDirection="row" flexShrink={0}>
-            <Text color={draft ? 'warning' : 'success'}>{`▌ ${draft ? '✎' : '✦'} `}</Text>
-            <Text bold>{draft ? `Draft answer for ${name}` : `Answered ${name} for you${n.auto ? ', automatically' : ''}`}</Text>
-            <Text dimColor>{draft ? ' · waits for you' : ` · ${ago(n.sent_at, now)}`}</Text>
-          </Box>
-          {refused > 0 && (
-            <Box flexShrink={1}>
-              <Text color="warning" wrap="truncate-end">
-                {` · ${refused} read${refused === 1 ? '' : 's'} refused by your locks`}
-              </Text>
-            </Box>
-          )}
-        </Box>
-      )
-      const buttons = draft ? (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key={`send-${n.id}`} variant="primary" label="Send" onPress={() => sendDraft($, n)} />
-          <Button key={`edit-${n.id}`} plain label="Edit" onPress={() => startEdit($, n)} />
-          <Button key={`drop-${n.id}`} plain label="Don’t send" onPress={() => dropDraft($, n)} />
-          <Button key={`read-${n.id}`} plain label="Read" onPress={() => readNote($, n)} />
-        </Box>
-      ) : (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
-          <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
-          <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
-          {n.auto && !stopped.includes(n.auto) && (
-            <Button key={`auto-off-${n.id}`} plain label="Stop doing this" onPress={() => stopAuto($, n, n.auto!)} />
-          )}
-        </Box>
-      )
-      const tone = draft ? 'warning' : 'success'
-      const second =
-        editId === n.id ? (
-          <Box flexDirection="row" gap={2}>
-            <Text color={tone}>▌</Text>
-            <Box flexGrow={1} flexShrink={1}>
-              <Input
-                key={`edit-box-${n.id}`}
-                label={`Answer to ${name}`}
-                value={n.text}
-                rows={3}
-                submitLabel="send"
-                autoFocus
-                onSubmit={text => sendDraft($, n, text)}
-              />
-            </Box>
-            <Button key={`cancel-edit-${n.id}`} plain label="Cancel" onPress={() => update($, editing, () => null)} />
-          </Box>
-        ) : replyId === n.id ? (
-          <Box flexDirection="row" gap={2}>
-            <Text color={tone}>▌</Text>
-            <Box flexGrow={1} flexShrink={1}>
-              <Input
-                key={`reply-box-${n.id}`}
-                label={`Reply to ${name}`}
-                placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
-                submitLabel="send"
-                autoFocus
-                onSubmit={text => sendReply($, n, text)}
-              />
-            </Box>
-            <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />
-          </Box>
-        ) : (
-          <Box flexDirection="row">
-            <Text color={tone}>▌ </Text>
-            <Text dimColor wrap="truncate-end">
-              {`  Q: ${firstLine(n.question ?? '', 60)}  →  ${firstLine(n.text, room)}`}
-            </Text>
-          </Box>
-        )
-      return (
-        <Box key={n.id} flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between" gap={2}>
-            {header}
-            {buttons}
-          </Box>
-          {second}
-        </Box>
-      )
-    }
-
-    // How something your agent was settling with a teammate's ended.
-    const settledCard = (n: CardNote) => {
-      const name = cleanName(n.from_name)
-      const tone = n.settled ? 'success' : 'warning'
-      return (
-        <Box key={n.id} flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between" gap={2}>
-            <Box flexDirection="row" flexShrink={0}>
-              <Text color={tone}>{`▌ ${n.settled ? '✦' : '●'} `}</Text>
-              <Text bold>{n.settled ? `Settled with ${name}` : `Not settled with ${name}`}</Text>
-              <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
-            </Box>
-            <Box flexDirection="row" gap={2} flexShrink={0}>
-              <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
-              {n.question_id && <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />}
-              <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
-            </Box>
-          </Box>
-          {replyId === n.id ? (
-            <Box flexDirection="row" gap={2}>
-              <Text color={tone}>▌</Text>
-              <Box flexGrow={1} flexShrink={1}>
-                <Input
-                  key={`reply-box-${n.id}`}
-                  label={`Reply to ${name}`}
-                  placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
-                  submitLabel="send"
-                  autoFocus
-                  onSubmit={text => sendReply($, n, text)}
-                />
-              </Box>
-              <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />
-            </Box>
-          ) : (
-            <Box flexDirection="row">
-              <Text color={tone}>▌ </Text>
-              <Text dimColor wrap="truncate-end">
-                {`  ${firstLine(n.text, room + 40)}`}
-              </Text>
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    // Telepathy's own words, whole: about traces, that they're kept (src/trace.js) or the owner's day (src/trace-day.js), or
-    // about heads-ups (speak-up.js). Neither traces nor heads-ups start until their card was on screen, and this is where
-    // that's known, so the helper is told (again at the next drawing, if it couldn't be).
-    const traceCard = (n: CardNote) => {
-      if (n.board_line !== 'trace-day' && !noticesShown.has(n.id)) {
-        noticesShown.add(n.id)
-        void helper($, { op: 'shown', id: n.id }).then(r => {
-          if (!r.ok) noticesShown.delete(n.id)
-        })
-      }
-      return (
-        <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
-          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-            <Box flexShrink={0}>
-              <Text color="claude">{'▌ ● '}</Text>
-            </Box>
-            <Box flexShrink={1}>
-              <Text wrap="wrap">{clean(n.text).text.replace(/\s+/g, ' ').trim()}</Text>
-            </Box>
-          </Box>
-          <Box flexShrink={0}>
-            <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
-          </Box>
-        </Box>
-      )
-    }
-
-    const card = (n: CardNote) => {
-      if (n.kind === 'answered' || n.kind === 'draft') return answerCard(n)
-      if (n.kind === 'settled') return settledCard(n)
-      if (n.board_line === 'trace' || n.board_line === 'trace-day' || n.board_line === 'speak-up') return traceCard(n)
-      if (n.board_line) {
-        // The board's own line ("Riya Sen joined from Riya's MacBook Air"), or this laptop's about a task it sent that
-        // ended with nobody's word ("Your task to Kabir ended: nobody took it within 3 days"): no one's message, nothing
-        // to reply to. Its whole sentence, cut only by the window.
-        return (
-          <Box key={n.id} flexDirection="row" justifyContent="space-between" gap={2}>
-            <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-              <Text color="claude">{'▌ ● '}</Text>
-              <Text dimColor>{'Board · '}</Text>
-              <Box flexShrink={1}>
-                <Text wrap="truncate-end">{oneLine(n.text, room + 40)}</Text>
-              </Box>
-              <Text dimColor>{` · ${ago(n.sent_at, now)}`}</Text>
-              {n.board_line === 'permissions' && (
-                <Box flexShrink={2}>
-                  <Text dimColor wrap="truncate-end">{` · ${askWhatTheyAllow(n.from_name)}`}</Text>
-                </Box>
-              )}
-            </Box>
-            <Box flexDirection="row" gap={2} flexShrink={0}>
-              <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />
-            </Box>
-          </Box>
-        )
-      }
-      const name = cleanName(n.from_name)
-      const { removed } = clean(n.text)
-      const tone = n.verified ? 'claude' : 'warning'
-      // Who, what and when never shrink (a narrow window, a panel open beside it); the warnings give way first.
-      const warn = [
-        !n.verified && 'its proof didn’t check out: don’t trust it',
-        n.verified && n.new_device && 'new laptop',
-        n.answer_error &&
-          (/telepathy locks login/.test(n.answer_error)
-            ? 'not answered: your agent needs a Claude login'
-            : /isn’t signed in on this laptop/.test(n.answer_error)
-              ? 'not answered: Claude Code isn’t signed in here'
-              : 'not answered for you'),
-        n.run_note && runNoteShort(n.run_note, n.kind),
-        n.refused?.length && `${n.refused.length} read${n.refused.length === 1 ? '' : 's'} refused by your locks`,
-        removed > 0 && `${removed} hidden character${removed === 1 ? '' : 's'} taken out`,
-      ].filter(Boolean)
-      const header = (
-        <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-          <Box flexDirection="row" flexShrink={0}>
-            <Text color={tone}>{`▌ ${n.verified ? '✦' : '⚠'} `}</Text>
-            <Text bold>{fromWord(n)}</Text>
-            <Text dimColor>{` · ${kindWord(n)} · ${ago(n.sent_at, now)}`}</Text>
-          </Box>
-          {warn.length > 0 && (
-            <Box flexShrink={1}>
-              <Text color="warning" wrap="truncate-end">
-                {` · ${warn.join(' · ')}`}
-              </Text>
-            </Box>
-          )}
-        </Box>
-      )
-      const buttons = !n.verified ? (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
-          <Button key={`dismiss-${n.id}`} plain label="Dismiss" onPress={() => finish($, n, 'dismissed')} />
-        </Box>
-      ) : (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key={`read-${n.id}`} variant="primary" label="Read" onPress={() => readNote($, n)} />
-          <Button key={`reply-${n.id}`} plain label="Reply" onPress={() => startReply($, n)} />
-          <Button key={`ask-${n.id}`} plain label="Ask Claude" onPress={() => askClaude($, n)} />
-          <Button key={`later-${n.id}`} plain label="Later" onPress={() => later($, n)} />
-          {n.mine && <Button key={`done-${n.id}`} plain label="Done" onPress={() => finish($, n, 'read')} />}
-        </Box>
-      )
-      const second =
-        replyId === n.id ? (
-          <Box flexDirection="row" gap={2}>
-            <Text color={tone}>▌</Text>
-            <Box flexGrow={1} flexShrink={1}>
-              <Input
-                key={`reply-box-${n.id}`}
-                // A reply to a task is its result: sending it ends the task (convex/tasks.ts), so the box says so first.
-                label={n.kind === 'task' && n.task_records ? `Reply to ${name} (ends the task)` : `Reply to ${name}`}
-                placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
-                submitLabel="send"
-                autoFocus
-                onSubmit={text => sendReply($, n, text)}
-              />
-            </Box>
-            <Button key={`cancel-${n.id}`} plain label="Cancel" onPress={() => update($, replying, () => null)} />
-          </Box>
-        ) : (
-          <Box flexDirection="row">
-            <Text color={tone}>▌ </Text>
-            <Text dimColor wrap="truncate-end">
-              {`  ${cardLine(n, room + 40)}`}
-            </Text>
-          </Box>
-        )
-      return (
-        <Box key={n.id} flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between" gap={2}>
-            {header}
-            {buttons}
-          </Box>
-          {second}
-        </Box>
-      )
-    }
-
-    // "For future questions from Kabir, answer automatically?" One at a time.
-    const autoCard = (a: AutoAsk) => (
-      <Box key={`auto-${a.id}`} flexDirection="column">
-        <Box flexDirection="row" justifyContent="space-between" gap={2}>
-          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-            <Box flexShrink={0}>
-              <Text color="claude">{'▌ ✦ '}</Text>
-            </Box>
-            <Box flexShrink={1}>
-              <Text bold wrap="wrap">{a.words}</Text>
-            </Box>
-          </Box>
-          <Box flexDirection="row" gap={2} flexShrink={0}>
-            <Button key={`auto-yes-${a.id}`} variant="primary" label="Yes, automatically" onPress={() => answerAuto($, a, true)} />
-            <Button key={`auto-no-${a.id}`} plain label="No, keep asking" onPress={() => answerAuto($, a, false)} />
-          </Box>
-        </Box>
-        {a.folders.length > 0 && (
-          <Box flexDirection="row">
-            <Box flexShrink={0}>
-              <Text color="claude">{'▌   '}</Text>
-            </Box>
-            <Box flexShrink={1}>
-              <Text dimColor wrap="wrap">{`Only from ${a.folders.join(', ')}`}</Text>
-            </Box>
-          </Box>
-        )}
-      </Box>
-    )
-
-    // What the person lets the team do. While teammates' notes wait it's one line under them, until they open it.
-    const permissionsCard = (p: PermissionsAsk) => {
-      const short = list.length > 0 && !pick.open
-      const listed = p.needed !== 'summary' || pick.list
-      const later = <Button key="perm-later" plain label="Later" onPress={() => permissionsLater($)} />
-      const buttons = short ? (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key="perm-open" variant="primary" label="Open" onPress={() => showList($, p, {})} />
-          {later}
-        </Box>
-      ) : p.needed === 'domain' ? (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key="perm-save" variant="primary" label="Save" onPress={() => saveDomain($, workEmail)} />
-          <Button key="perm-none" plain label="We don’t share one" onPress={() => saveDomain($, null)} />
-          {later}
-        </Box>
-      ) : listed ? (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key="perm-save" variant="primary" label="Save" onPress={() => answerPermissions($, p)} />
-          {later}
-        </Box>
-      ) : (
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Button key="perm-ok" variant="primary" label="OK" onPress={() => answerPermissions($, p)} />
-          <Button key="perm-change" plain label="Change" onPress={() => showList($, p, { list: true })} />
-          {later}
-        </Box>
-      )
-      const header = (
-        <Box flexDirection="row" justifyContent="space-between" gap={2}>
-          <Box flexDirection="row" flexShrink={1} flexGrow={1}>
-            <Box flexShrink={0}>
-              <Text color="claude">{'▌ ✦ '}</Text>
-            </Box>
-            <Box flexShrink={1}>
-              <Text bold wrap="truncate-end">{permissionsTitle(p, { listed, short })}</Text>
-            </Box>
-          </Box>
-          {buttons}
-        </Box>
-      )
-      if (short) return header
-      const bar = (rows: number) => (
-        <Box flexDirection="column" width={4} flexShrink={0}>
-          {Array.from({ length: rows }, () => (
-            <Text color="claude">▌</Text>
-          ))}
-        </Box>
-      )
-      if (p.needed === 'domain')
-        return (
-          <Box flexDirection="column">
-            {header}
-            <Box flexDirection="row">
-              {bar(1)}
-              <Box flexShrink={1}>
-                <Text dimColor wrap="wrap">{DOMAIN_WHY}</Text>
-              </Box>
-            </Box>
-            <Box flexDirection="row">
-              {bar(1)}
-              <Box flexGrow={1} flexShrink={1}>
-                <Input
-                  key="perm-email"
-                  label="Work email"
-                  placeholder={e.props.isFocused === false ? 'press ctrl+x tab, then type' : 'type, then Enter'}
-                  submitLabel="save"
-                  autoFocus
-                  onInput={text => {
-                    workEmail = text
-                  }}
-                  onSubmit={text => void saveDomain($, text)}
-                />
-              </Box>
-            </Box>
-          </Box>
-        )
-      const invited = p.needed === 'summary' && p.email && (
-        <Box flexDirection="row">
-          {bar(1)}
-          <Box flexDirection="row" gap={2} flexShrink={1}>
-            <Box flexShrink={1}>
-              <Text wrap="truncate-end">{pick.notMine ? `You said ${p.email} isn’t your email` : `You were invited as ${p.email}`}</Text>
-            </Box>
-            {pick.notMine ? (
-              <Button key="perm-mine" plain label="It is mine" onPress={() => update($, choosing, c => ({ ...c, notMine: false }))} />
-            ) : (
-              <Button key="perm-not-mine" plain label="Not my email" onPress={() => showList($, p, { list: true, notMine: true })} />
-            )}
-          </Box>
-        </Box>
-      )
-      if (!listed)
-        return (
-          <Box flexDirection="column">
-            {header}
-            {invited}
-            {p.items.map(i => (
-              <Box flexDirection="row">
-                {bar(1)}
-                <Box flexShrink={1}>
-                  <Text wrap="truncate-end">
-                    <Text color="success">✓</Text>
-                    {` ${i.label}`}
-                  </Text>
-                </Box>
-              </Box>
-            ))}
-            {p.items.some(i => i.id === 'owner-reads') && (
-              <Box flexDirection="row">
-                {bar(1)}
-                <Box flexShrink={1}>
-                  <Text dimColor wrap="wrap">{accountLine(p)}</Text>
-                </Box>
-              </Box>
-            )}
-          </Box>
-        )
-      // The list, and what the line in focus means: beside it, or under it where the window is narrow. Neither moves a
-      // line when it changes, so the next click lands where it was aimed.
-      const hint = listHint(p)
-      const at = listLayout(p.items.map(i => i.label), [hint, ...p.items.map(i => i.detail)], e.props.bodyColumns)
-      const detail = (p.items.length > 1 && e.props.isFocused !== false && p.items.find(i => i.id === pick.row)?.detail) || hint
-      const rows = (
-        <Box flexDirection="column" width={at.left} flexShrink={0}>
-          {p.items.map(i => {
-            const ticked = isTicked(i, pick)
-            return (
-              <Button key={`perm-row-${i.id}`} plain onPress={() => toggle($, i)}>
-                <Text color={ticked ? 'success' : undefined} dimColor={!ticked}>
-                  {ticked ? '[✓]' : '[ ]'}
-                </Text>
-                <Text dimColor={!ticked}>{` ${i.label}`}</Text>
-              </Button>
-            )
-          })}
-        </Box>
-      )
-      const meaning = (
-        <Box width={at.right} flexShrink={1} minHeight={at.beside ? undefined : at.rows}>
-          <Text dimColor wrap="wrap">{detail}</Text>
-        </Box>
-      )
-      return (
-        <Box flexDirection="column">
-          {header}
-          {invited}
-          <Box flexDirection="row">
-            {bar(at.beside ? at.rows : p.items.length + at.rows)}
-            {at.beside ? (
-              <Box flexDirection="row">
-                {rows}
-                {meaning}
-              </Box>
-            ) : (
-              <Box flexDirection="column">
-                {rows}
-                {meaning}
-              </Box>
-            )}
-          </Box>
-        </Box>
-      )
-    }
-
-    return (
-      <Box flexDirection="column">
-        {locked && (
-          <Text color="warning" wrap="truncate-end">
-            {'▌ ⏸ Tools are off: a teammate’s words are in this chat. Type your own message to turn them back on.'}
-          </Text>
-        )}
-        {status.state === 'cut-off' && (
-          <Text color="warning" wrap="truncate-end">
-            {'▌ ⚠ Telepathy: this laptop was cut off from the team. Notes no longer arrive here.'}
-          </Text>
-        )}
-        {status.state === 'no-helper' && (
-          <Text color="warning" wrap="truncate-end">
-            {'▌ ⚠ Telepathy: its helper couldn’t start, so notes can’t arrive in this chat (see ~/.telepathy/helper.log). It tries again in a chat you open next.'}
-          </Text>
-        )}
-        {status.state === 'offline' && status.why === 'clock' && (
-          <Text color="warning" wrap="truncate-end">
-            {'▌ ⚠ Telepathy: this laptop’s clock is off by more than a minute, so notes can’t arrive. Fix the clock, then reopen the chat.'}
-          </Text>
-        )}
-        {list.slice(0, SHOWN).map(card)}
-        {list.length > SHOWN && (
-          <Text dimColor>{`  + ${list.length - SHOWN} more note${list.length - SHOWN === 1 ? '' : 's'}`}</Text>
-        )}
-        {auto && autoCard(auto)}
-        {ask && permissionsCard(ask)}
-      </Box>
-    )
+  // tidy's ✦ and its panel ask for these (its hooks/register.tsx): how many things wait, and the cards themselves.
+  on('ui.render', { plugin: 'telepathy', component: 'badge' }, async ($, e, next) => {
+    const { list, ask, auto } = await waitingNow($)
+    const waits = list.length + (ask ? 1 : 0) + (auto ? 1 : 0)
+    const { Text } = $.ui.resolve(e)
+    return waits ? <Text>{String(waits)}</Text> : next(e)
+  })
+  on('ui.render', { plugin: 'telepathy', component: 'messages' }, async ($, e, next) => {
+    panelDrawn = true
+    return (await drawCards($, $.ui.resolve(e), { in: 'panel', columns: e.props.columns, isFocused: e.props.isFocused })) ?? next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
     const id = await read($, reading)
     const n = (await read($, notes)).find(x => x.id === id)
-    if (!n) return <Text dimColor>This note was dealt with, here or in another chat.</Text>
-    const { text, removed } = clean(n.text)
-    const sent = new Date(n.sent_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
-    const lines = (t: string) => clean(t).text.split('\n').map(l => <Text wrap="wrap">{l || ' '}</Text>)
-    const refusedLines = (n: CardNote) =>
-      (n.refused?.length ?? 0) > 0 && (
-        <Box flexDirection="column">
-          <Text color="warning">Refused by your locks while answering:</Text>
-          {n.refused!.map(r => (
-            <Text color="warning" wrap="truncate-end">{`  ${r.path}  (${r.why === 'never-read' ? `never-read: ${r.pattern ?? ''}` : r.why === 'outside' ? 'outside your folders' : r.why === 'dot-dot' ? 'uses ..' : r.why})`}</Text>
-          ))}
-        </Box>
-      )
-    // What was said in a talk, oldest first: the two agents settling something.
-    const talkLines = (n: CardNote) => {
-      const theirs = n.kind === 'settled' ? `${cleanName(n.from_name)}’s side` : `${cleanName(n.from_name)}’s agent`
-      return (n.said ?? []).map(m => (
-        <Box flexDirection="column">
-          <Text bold>{m.mine ? 'Your agent' : theirs}</Text>
-          {lines(m.text)}
-        </Box>
-      ))
-    }
-    if (n.kind === 'settled') {
-      const name = cleanName(n.from_name)
-      return (
-        <Box flexDirection="column" gap={1}>
-          <Box flexDirection="column">
-            <Text color={n.settled ? 'success' : 'warning'} bold>
-              {n.settled ? `✦  Settled with ${name}` : `●  Not settled with ${name}`}
-            </Text>
-            <Text dimColor>{`Your agent worked on it for you. Ended ${sent}.`}</Text>
-          </Box>
-          <Box flexDirection="column">{lines(n.text)}</Box>
-          <Box flexDirection="column">
-            <Text bold>You asked it to settle</Text>
-            {lines(n.question ?? '')}
-          </Box>
-          {talkLines(n)}
-          <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
-          <Text dimColor>{n.question_id ? 'Reply or Done on the card. Esc closes this.' : 'Done on the card. Esc closes this.'}</Text>
-        </Box>
-      )
-    }
-    if (n.kind === 'answered' || n.kind === 'draft') {
-      const draft = n.kind === 'draft'
-      const stopped = await read($, autoOff)
-      return (
-        <Box flexDirection="column" gap={1}>
-          <Box flexDirection="column">
-            <Text color={draft ? 'warning' : 'success'} bold>
-              {draft ? `✎  Draft answer for ${cleanName(n.from_name)}` : `✦  Answered ${cleanName(n.from_name)} for you${n.auto ? ', automatically' : ''}`}
-            </Text>
-            <Text dimColor>
-              {draft ? 'Your answerer wrote it; nothing is sent until you press Send.' : `Sent ${sent} by your answerer, marked as answered for you.`}
-            </Text>
-            {draft && n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
-          </Box>
-          {n.said?.length ? (
-            talkLines(n)
-          ) : (
-            <Box flexDirection="column" gap={1}>
-              <Box flexDirection="column">
-                <Text bold>{`${cleanName(n.from_name)} asked`}</Text>
-                {lines(n.question ?? '')}
-              </Box>
-              <Box flexDirection="column">
-                <Text bold>{draft ? 'Draft answer' : 'Answer as sent'}</Text>
-                {lines(n.text)}
-              </Box>
-            </Box>
-          )}
-          <Text dimColor>{`Files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
-          {refusedLines(n)}
-          <Text dimColor>{draft ? 'Send, Edit or Don’t send on the card. Esc closes this.' : n.auto && !stopped.includes(n.auto) ? 'Reply, Done or Stop doing this on the card. Esc closes this.' : 'Reply or Done on the card. Esc closes this.'}</Text>
-        </Box>
-      )
-    }
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="column">
-          <Text color={n.verified ? 'claude' : 'warning'} bold>
-            {`${n.verified ? '✦' : '⚠'}  ${fromWord(n)}`}
-          </Text>
-          <Text dimColor>{`${kindWord(n)} · sent ${sent}`}</Text>
-          {n.verified && n.new_device ? (
-            <Text color="warning">{`New laptop: signed by a laptop of theirs that none of their other laptops vouched for (code ${n.device_code ?? '?'}). Your answerer won’t answer from it until you check that code with them and trust it.`}</Text>
-          ) : n.verified ? (
-            <Text dimColor>Proof checked: signed by a laptop of theirs this one already knew.</Text>
-          ) : (
-            <Text color="warning">Its proof didn’t check out: it may not be from them. Don’t act on it.</Text>
-          )}
-          {removed > 0 && (
-            <Text color="warning">{`${removed} hidden character${removed === 1 ? '' : 's'} taken out before showing it.`}</Text>
-          )}
-          {n.answer_error && <Text color="warning">{`Your agent didn’t answer it: ${n.answer_error}`}</Text>}
-          {n.run_note && <Text color="warning">{clean(n.run_note).text}</Text>}
-          {n.heads_up && (
-            <Text dimColor wrap="wrap">
-              {`Their agent sent this by itself: what it’s changing touches something you’re on. A reply goes to ${cleanName(n.from_name)}. To stop these, tell Claude to mute heads-ups from them.`}
-            </Text>
-          )}
-          {n.kind === 'task' && n.verified && n.task_records && (
-            <Text dimColor wrap="wrap">
-              {`A task: ${cleanName(n.from_name)} asks for something to be done. Ask Claude hands it to Claude in this chat, and only this chat has it then; a reply is its result and ends it. It runs by itself only while Code Red is on, on a laptop you turned on for it.`}
-            </Text>
-          )}
-        </Box>
-        <Box flexDirection="column">
-          {text.split('\n').map(l => (
-            <Text wrap="wrap">{l || ' '}</Text>
-          ))}
-        </Box>
-        {(n.said?.length ?? 0) > 0 && (
-          <Box flexDirection="column" gap={1}>
-            <Text dimColor>{'What your agent answered for you in it:'}</Text>
-            {talkLines(n)}
-            <Text dimColor>{`Your files used: ${n.files?.length ? n.files.join(', ') : 'none'}`}</Text>
-            {refusedLines(n)}
-          </Box>
-        )}
-        <Text dimColor>
-          {n.verified ? 'Reply, Ask Claude, Later or Done on the card. Esc closes this.' : 'Dismiss it on the card. Esc closes this.'}
-        </Text>
-      </Box>
-    )
+    const els = $.ui.resolve(e)
+    if (!n) return <els.Text dimColor>This note was dealt with, here or in another chat.</els.Text>
+    return noteBody(els, n, await read($, autoOff))
   })
 }
