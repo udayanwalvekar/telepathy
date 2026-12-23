@@ -251,7 +251,7 @@ describe('the guard of a run', () => {
     await Promise.all(
       [
         ['a renewal that takes 29 s, longer than any other limit here', 29_000, {}, 'after'],
-        ['a short one', 2500, { renew_ms: 4000 }, 'after'],
+        ['a short one', 2500, {}, 'after'],
         ['one that never ends', 0, { renew_ms: 4000 }, 'while renewing'],
       ].map(async ([what, ms, spec, says]) => {
         const p = place();
@@ -292,6 +292,46 @@ describe('the guard of a run', () => {
       }),
     );
     t.diagnostic(went.join('; '));
+  });
+
+  it('a lock left over, or one that a chat of the person’s own has, isn’t waited for; and sweep() waits for a renewal as the guard does', async () => {
+    const chat = note(spawn('/bin/sleep', ['600'], { stdio: 'ignore' }).pid);
+    const ended = spawnSync('/usr/bin/true').pid;
+    const claude = lock => `const lock = ${JSON.stringify(lock)}; process.on('SIGTERM', () => { fs.writeFileSync(lock + '.term', fs.existsSync(lock) ? 'locked' : 'free'); process.exit(0); }); fs.writeFileSync(pids + '/ready', String(process.pid)); ${STAY}`;
+    // With no way to list processes, all it can do is end Claude's whole group, which a renewal in it would hold up.
+    const blind = { TELEPATHY_GUARD_PS: '/usr/bin/false' };
+    const others = [['its process is gone', ended], ['the same, and it can’t look', ended, blind], ['a chat of theirs', chat], ['it says nobody, and it’s old', null]].map(async ([what, owner, env]) => {
+      const p = place();
+      const lock = path.join(p.root, 'lock');
+      const g = guard(p, claude(lock), { spec: { lock, look_ms: env ? 1500 : 400 }, env });
+      await g.claude();
+      await pidOf(p, 'ready');
+      await sleep(1200); // the guard has had its look
+      fs.mkdirSync(lock);
+      if (owner) fs.writeFileSync(`${lock}.owner`, JSON.stringify({ pid: owner }));
+      else fs.utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+      const t0 = performance.now();
+      g.send({ op: 'stop', why: 'person' });
+      assert.equal((await g.ended()).gone, !env, what); // blind, it can't say so
+      assert.ok(performance.now() - t0 < 10_000, `${what}: gone after ${seconds(performance.now() - t0)}`);
+      assert.equal(fs.readFileSync(`${lock}.term`, 'utf8'), 'locked', what);
+    });
+    const swept = async () => {
+      const p = place();
+      const lock = path.join(p.root, 'lock');
+      const g = guard(p, claude(lock));
+      const pid = await g.claude();
+      await pidOf(p, 'ready');
+      g.proc.kill('SIGKILL');
+      await g.gone;
+      fs.mkdirSync(lock); // it doesn't say whose it is
+      setTimeout(() => fs.rmdirSync(lock), 3000);
+      const its = { pid, started: started.get(pid) };
+      const out = await sweep({ rid: p.rid, pids: [its], claude: its, dir: p.dir, lock });
+      assert.deepEqual([out.gone, fs.readFileSync(`${lock}.term`, 'utf8')], [true, 'free']);
+    };
+    await Promise.all([...others, swept()]);
+    assert.ok(running(chat));
   });
 
   it('a renewed lease keeps a run going; without renewals it ends', async t => {

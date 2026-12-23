@@ -84,7 +84,7 @@ It's told to stay out of your Messages, Photos, Mail, browser profiles, Keychain
 
 | To stop | What happens |
 |---|---|
-| Code Red off | What's running ends within 10 seconds, on every laptop that hears it. A laptop that lost its connection ends its own within about half a minute. |
+| Code Red off | What's running ends within 10 seconds, on every laptop that hears it. A laptop that lost its connection ends its own within about half a minute. If Claude is renewing your login just then, it finishes that first, so you stay signed in: a few seconds, a minute at most. |
 | `telepathy runs stop` | What's running on your laptop ends now. It still takes new tasks. |
 | `telepathy runs pause` | No new task starts on your laptop. What's running goes on. |
 | `telepathy runs off` | What's running ends, and your laptop takes no more. |
