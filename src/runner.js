@@ -23,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanName } from '../plugin/hooks/core.js';
+import { accountStopped, ccdEnv, findCcd } from './ccd.js';
 import { readLocks, savedLogin } from './locks.js';
 import { isRunning, startTime } from './proc.js';
 import { hiddenError } from './client.js';
@@ -100,6 +101,7 @@ export function hourOf(records, now = Date.now()) {
  * card is what a task is then. */
 export const WHY_NOT = {
   'no-login': 'Code Red is on, but this laptop has no Claude login of its own for this yet, so it didn’t run. Run `telepathy locks login` once.',
+  'no-room': 'Code Red is on, but none of your ccd accounts could take it (used up, or not reachable), so it didn’t run.',
   'new-laptop': 'Code Red is on, but this came from a laptop of theirs that yours doesn’t trust yet, so it didn’t run.',
   unverified: 'Code Red is on, but this task’s proof didn’t check out, so it didn’t run.',
   paused: 'Code Red is on, but you paused tasks on this laptop, so it didn’t run.',
@@ -120,7 +122,7 @@ export const WHY_NOT = {
   'no-answer': 'Your team’s board didn’t answer, so it didn’t run.',
 };
 const TURN = new Set(['busy', 'limit']); // these wait for their turn; everything else is a card for good
-const NEVER = new Set(['cannot-start', 'login-ended']); // taken, but Claude never did anything
+const NEVER = new Set(['cannot-start', 'login-ended', 'no-room']); // taken, but Claude never did anything
 const NOT_IN = /not logged in|run \/login|oauth token|authentication_error|invalid bearer token/i; // Claude Code's words when its login doesn't work
 const GONE = new Set(['other-laptop', 'another-chat', 'ended', 'not-found']); // someone has it, or it's over: no card from here
 
@@ -148,6 +150,7 @@ export class Runner {
     onChange = () => {},
     userHome = os.homedir(),
     command = ['claude'],
+    ccd = () => findCcd({ ...process.env, HOME: userHome, PATH: readConfig(home).path ?? process.env.PATH }), // ccd's full path, or null
     model,
     extraEnv = {}, // tests only: a stand-in model's address
     allowApiKey = false, // tests only: the stand-in's made-up key
@@ -158,7 +161,7 @@ export class Runner {
     tickMs = 1000,
     log = () => {},
   }) {
-    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, model, extraEnv, allowApiKey, prepare, allowed, byItself, renewMs, log });
+    Object.assign(this, { home, backend, tracer, owner, onCard, onStart, onChange, userHome, command, ccd, model, extraEnv, allowApiKey, prepare, allowed, byItself, renewMs, log });
     this.dir = runsDir(home);
     this.queueDir = path.join(this.dir, 'queue');
     this.runs = new Map(); // rid -> what runs here now
@@ -190,7 +193,7 @@ export class Runner {
         ? 'paused'
         : this.allowed()
           ? this.allowed()
-          : !savedLogin(this.home) && !this.allowApiKey
+          : !this.hasLogin()
             ? 'no-login'
             : !this.switch
               ? 'no-switch'
@@ -272,6 +275,11 @@ export class Runner {
     while (this.working && Date.now() < until) await sleep(50);
   }
 
+  /** Whether a run here has a Claude login: the one saved for it, else the person's ccd accounts. */
+  hasLogin() {
+    return this.allowApiKey || !!savedLogin(this.home) || !!this.ccd();
+  }
+
   /** A command changed this laptop's settings. */
   reload() {
     if (!readConfig(this.home).on) void this.stopRuns();
@@ -310,7 +318,7 @@ export class Runner {
     if (c.paused) return 'paused';
     if (m.verified !== true) return 'unverified';
     if (m.new_device) return 'new-laptop';
-    if (!savedLogin(this.home) && !this.allowApiKey) return 'no-login';
+    if (!this.hasLogin()) return 'no-login';
     if (this.oldBoard > Date.now()) return 'old-board';
     return null;
   }
@@ -404,7 +412,8 @@ export class Runner {
       // It waits either way: their own no, or the team's, is the reason said when there is one.
       if (!asked.auto) return this.allowed() ?? asked.why ?? 'ask-first';
       const token = savedLogin(this.home);
-      if (!token && !this.allowApiKey) return 'no-login';
+      const ccd = token || this.allowApiKey ? null : this.ccd();
+      if (!token && !ccd && !this.allowApiKey) return 'no-login';
 
       const rid = this.rids.get(q.id) ?? 'r_' + randomBytes(12).toString('hex');
       this.rids.set(q.id, rid);
@@ -431,13 +440,13 @@ export class Runner {
         if (r.why === 'limit') this.notBefore = Date.now() + Math.min(r.retry_ms ?? 60_000, HOUR);
         return r.why;
       }
-      return await this.launch(q, { rid, token, at, lease: r });
+      return await this.launch(q, { rid, token, ccd, at, lease: r });
     } finally {
       this.starting.delete(q.id);
     }
   }
 
-  async launch(q, { rid, token, at, lease }) {
+  async launch(q, { rid, token, ccd = null, at, lease }) {
     const rec = { rid, mid: q.id, from: q.from, from_name: cleanName(q.from_name ?? 'someone'), state: 'starting', why: null, activation: lease.activation, started_at: Date.now(), ended_at: null, helper: { pid: process.pid, started: startTime(process.pid) }, guard: null, told: false };
     const giveBack = async why => {
       Object.assign(rec, { state: 'not-started', why, ended_at: Date.now(), told: true });
@@ -465,12 +474,12 @@ export class Runner {
         from_name: rec.from_name,
         owner: this.owner,
         token,
-        command: this.command,
+        command: ccd ? [ccd] : this.command, // through ccd, the login never passes through here (src/ccd.js)
         path: config.path ?? process.env.PATH,
         tools: config.tools,
         env: process.env,
         model: this.model ?? locks.model,
-        extraEnv: { ...this.extraEnv, ...(trace ? { TRACEPARENT: trace.traceparent } : {}) },
+        extraEnv: { ...this.extraEnv, ...(ccd ? ccdEnv({ ...process.env, HOME: this.userHome }) : {}), ...(trace ? { TRACEPARENT: trace.traceparent } : {}) },
       });
       const left = lease.lease_ms - since(at);
       if (left <= 0) throw new Error('the board’s yes ran out before the run could start');
@@ -491,7 +500,7 @@ export class Runner {
       this.tidy(rid, made);
       return giveBack('cannot-start');
     }
-    const run = { rec, q, child, made, trace, result: null, end: null };
+    const run = { rec, q, child, made, trace, ccd: !!ccd, result: null, end: null };
     Object.assign(rec, { state: 'running', guard: { pid: child.pid, started: startTime(child.pid) }, dir: made.dir });
     this.save(rec);
     this.runs.set(rid, run);
@@ -604,6 +613,8 @@ export class Runner {
   neverRan(run) {
     if (run.stopWhy || run.acted || !run.gone) return null;
     if (run.end?.why === 'cannot-start') return 'cannot-start';
+    // ccd named no account and started nothing, or the account it had couldn't go on from the first word.
+    if (run.ccd && !run.end?.why && (!run.init || accountStopped(run.result))) return 'no-room';
     return !run.end?.why && run.result?.is_error && NOT_IN.test(String(run.result.result ?? '')) ? 'login-ended' : null;
   }
 

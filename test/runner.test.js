@@ -615,3 +615,70 @@ describe('its cards, in the laptop’s helper', () => {
     assert.equal(holderAlive({ pid: process.pid, started: 'ps:Mon Jan 1 00:00:00 2024' }), false);
   });
 });
+
+/** A stand-in ccd: names an account (or not), then becomes the Claude it starts, as the real one does. */
+function standInCcd({ account = 'mine', exit = 75, answer = 'Found it.\nRESULT: done', error = false } = {}) {
+  const dir = tmp('ccd');
+  const f = path.join(dir, 'ccd');
+  const seen = path.join(dir, 'seen.json');
+  fs.writeFileSync(
+    f,
+    `#!${process.execPath}
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env }));
+    ${account ? `process.stderr.write('ccd-account=${account}\\n');` : `process.stderr.write('ccd: no account has room. Nothing started.\\n'); process.exit(${exit});`}
+    const say = o => process.stdout.write(JSON.stringify(o) + '\\n');
+    say({ type: 'system', subtype: 'init', permissionMode: 'dontAsk', apiKeySource: 'none', plugins: [] });
+    say({ type: 'result', subtype: 'success', is_error: ${error}, result: ${JSON.stringify(answer)} });
+    `,
+    { mode: 0o755 },
+  );
+  return { f, seen: () => (fs.existsSync(seen) ? JSON.parse(fs.readFileSync(seen, 'utf8')) : null) };
+}
+
+describe('a laptop with ccd', () => {
+  const through = (ccd, how = {}) => {
+    // The run is started with the command and the switches the runner chose, by the real guard.
+    const prepare = async o => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telepathy-run-'));
+      made.push(dir);
+      const saved = o.token ? ['-e', standIn('', 'Found it.\nRESULT: done')] : ['-p'];
+      return { dir, servers: [], spec: { command: o.token ? [process.execPath] : [o.command].flat(), args: saved, env: { PATH: process.env.PATH, ...o.extraEnv }, cwd: dir, prompt: '' }, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+    };
+    const b = laptop({ login: false, allowApiKey: false, ccd: () => ccd.f, prepare, ...how });
+    b.red();
+    const t = b.task();
+    return { b, t, offered: b.r.offer(t) };
+  };
+
+  it('needs no login of its own: the task runs on one of the person’s ccd accounts, with our words only', async () => {
+    const ccd = standInCcd();
+    const { b, t, offered } = through(ccd);
+    assert.deepEqual(offered, { kept: true });
+    await until(() => b.record(t.id)?.state === 'done');
+    await until(() => !b.r.working);
+    assert.equal(b.told.sent.length, 1);
+    const { args, env } = ccd.seen();
+    assert.deepEqual([args[0], env.CCD_PLAIN, env.CCD_SELF_UPDATE, env.CCD_SKIP], ['-p', '1', '0', 'main']);
+    assert.ok(env.TELEPATHY_RUN, 'its guard can still find everything it starts');
+    assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR], [undefined, undefined]);
+  });
+
+  it('no account with room, or one that can’t go on from the first word: the task is the person’s again, and nobody is sent an error', async () => {
+    for (const how of [{ account: null }, { account: null, exit: 1 }, { answer: 'You’ve hit your weekly limit · resets 9am', error: true }]) {
+      const { b, t } = through(standInCcd(how));
+      await until(() => b.record(t.id)?.why === 'no-room');
+      await until(() => !b.r.working);
+      assert.deepEqual([b.record(t.id).state, b.told.sent, b.told.giveBack.length], ['not-started', [], 1]);
+      assert.deepEqual(b.cards.map(c => [c.id, c.note]), [[t.id, WHY_NOT['no-room']]]);
+    }
+  });
+
+  it('a login saved for it comes first: ccd isn’t even looked for when it starts', async () => {
+    const ccd = standInCcd();
+    const { b, t } = through(ccd, { login: true });
+    await until(() => b.record(t.id)?.state === 'done');
+    await until(() => !b.r.working);
+    assert.equal(ccd.seen(), null);
+  });
+});
