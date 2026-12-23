@@ -51,7 +51,7 @@ function sayer({ day, was }, { me = null, name }) {
     },
   };
 }
-const WORK = { answer: 'An answer', run: 'A task', other: 'Other work' };
+const WORK = { answer: 'An answer', run: 'A task', settle: 'Settling something', other: 'Other work' };
 const FAILED = {
   'no-login': (w, on) => `${w} couldn’t start on ${on}, which isn’t signed in to Claude`,
   claude: (w, on) => `${w} got no reply from Claude on ${on}`,

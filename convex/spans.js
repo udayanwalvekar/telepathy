@@ -9,7 +9,7 @@
 export const RECORD_VERSION = 1;
 
 /** What a laptop did about a message: answered it (the answerer), ran it (a task's run), or left it for its person as a card. */
-export const WORK = ['answer', 'run', 'card', 'other'];
+export const WORK = ['answer', 'run', 'card', 'other', 'settle'];
 /** The steps inside it. */
 export const STEPS = ['wait', 'start', 'think', 'tool', 'approve', 'send', 'other'];
 /** How a step, or the whole of it, ended. "open": it hasn't, or nobody heard it end. */

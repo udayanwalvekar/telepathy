@@ -39,7 +39,7 @@ export async function askTeam(c, home, ms = 4000) {
 // the words are written in both; test/trace-cli.test.js holds them together).
 const GOING_MS = 5 * 60_000; // work not heard of for this long isn't called "going" any more
 const MODEL = { opus: 'Claude Opus', sonnet: 'Claude Sonnet', haiku: 'Claude Haiku', fable: 'Claude Fable' };
-const DOING = { answer: ['Answered', 'Answering', 'Didn’t answer'], run: ['Did the task', 'Doing the task', 'Didn’t finish the task'] };
+const DOING = { answer: ['Answered', 'Answering', 'Didn’t answer'], run: ['Did the task', 'Doing the task', 'Didn’t finish the task'], settle: ['Read the answer', 'Reading the answer', 'Didn’t get through the answer'] };
 const num = n => Number(n).toLocaleString('en-GB');
 
 /** How people and laptops are named: `me` (the reader) as you, everyone else by `name(id)`, a laptop always by whose it

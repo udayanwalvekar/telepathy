@@ -188,9 +188,9 @@ export class Inbox {
 
   /**
    * What this chat shows: every note not dealt with, not held by another open chat and not put off, oldest first.
-   * `mine` marks the ones this chat holds.
+   * `mine` marks the ones this chat holds. `putOff`: also the ones put off for later.
    */
-  view() {
+  view({ putOff = false } = {}) {
     const out = [];
     for (const f of fs.readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
@@ -199,7 +199,7 @@ export class Inbox {
       const h = this.holder(id);
       if (h && h.session !== this.session) continue;
       const later = readJson(this.file(id, 'later'));
-      if (!h && later && later.until > this.now()) continue;
+      if (!putOff && !h && later && later.until > this.now()) continue;
       const n = this.note(id);
       if (n) out.push({ ...n, mine: !!h });
     }

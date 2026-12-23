@@ -8,17 +8,22 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+/** Convex's cached backend. When it's missing, the tests that need a board fail and say how to get it: they used to
+ * skip, and a run without them still looked green. TELEPATHY_TEST_NO_BACKEND=1 skips them on purpose (null). */
 export function backendBinary() {
   const dir = path.join(os.homedir(), '.cache', 'convex', 'binaries');
+  let versions = [];
   try {
-    const versions = fs
+    versions = fs
       .readdirSync(dir)
       .filter(d => fs.existsSync(path.join(dir, d, 'convex-local-backend')))
       .sort();
-    return versions.length ? path.join(dir, versions.at(-1), 'convex-local-backend') : null;
-  } catch {
-    return null;
-  }
+  } catch {}
+  if (versions.length) return path.join(dir, versions.at(-1), 'convex-local-backend');
+  if (process.env.TELEPATHY_TEST_NO_BACKEND === '1') return null;
+  const e = new Error('The Convex local backend is missing, so these tests can’t run. Get it once, no account needed: CONVEX_AGENT_MODE=anonymous npx convex dev --once');
+  e.stack = e.message; // the one line, without where it was thrown
+  throw e;
 }
 
 const isFree = port =>
@@ -41,7 +46,7 @@ async function twoPorts() {
  * Returns { url, site, adminKey, stop() }. */
 export async function freshBackend({ dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-backend-')), production = false } = {}) {
   const bin = backendBinary();
-  if (!bin) throw new Error('No Convex backend binary cached (run `npx convex dev --local` once)');
+  if (!bin) throw new Error('This test needs the Convex local backend, and TELEPATHY_TEST_NO_BACKEND=1 says to go without it');
   const name = 'tp-test-' + randomBytes(3).toString('hex');
   const secret = randomBytes(32).toString('hex');
   const key = spawnSync(bin, ['keygen', 'admin-key', '--instance-name', name, '--instance-secret', secret], {

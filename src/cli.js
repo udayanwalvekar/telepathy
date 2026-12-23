@@ -16,11 +16,13 @@ import { asCodeRed, codeRedCommand, followCodeRed } from './code-red.js';
 import { chatAbove, takeGrant } from './grants.js';
 import { PERMISSIONS_HELP, askAfterSend, permissionsCommand } from './permissions-cli.js';
 import { SPEAK_UP_HELP, runSpeakUp } from './speak-up-cli.js';
+import { leaveHeard } from './talks.js';
+import { TALKS_HELP, settleCommand, talksCommand } from './talks-cli.js';
 import { TASKS_HELP, runTaskCommand } from './tasks-cli.js';
 import { chatName, sendTaking } from './tasks.js';
 import { takeRefusal, taskNews } from '../plugin/hooks/tasks.js';
 import { Inbox } from './inbox.js';
-import { answerCard, displayNames } from './line.js';
+import { answerCard, displayNames, endTalk, putAnswer } from './line.js';
 import { loginWords } from './claude-login.js';
 import { DEFAULT_LOCKS, checkFolder, describeLocks, readLocks, writeLocks } from './locks.js';
 import { heardTeam, traceForSend } from './trace.js';
@@ -189,6 +191,8 @@ The team:
 
 ${PERMISSIONS_HELP}
 
+${TALKS_HELP}
+
 ${TASKS_HELP}
 
 Tasks that run by themselves on this laptop, once you turn it on, and only while Code Red is on:
@@ -236,6 +240,7 @@ function refuseInRun() {
   if (cmd === 'code-red' && ['off-list', 'keys'].includes(pos[0]) && pos[1]) no('Who can switch Code Red off can’t be changed from here.');
   if (cmd === 'tasks' && pos[0] === 'from' && pos[1]) no('Who may give tasks can’t be changed from here.');
   if (['send', 'ask'].includes(cmd) && flags.kind === 'task') no('A task can’t be given from here.');
+  if (cmd === 'settle') no('An agent can’t be sent to settle something from here.');
   // Looking only: the list, everyone's (the owner), what goes by itself. Any answer, in words or as a flag, is a change.
   const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
   if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
@@ -486,6 +491,10 @@ async function main() {
         return out({ ok: true }, 'Team name saved.');
       case 'permissions':
         return await permissionsCommand(c, pos, { flags, out, fail, json: JSON_OUT, nameOf, home: homeDir() });
+      case 'settle':
+        return await settleCommand(c, pos, { home: homeDir(), out, fail, nameOf });
+      case 'talks':
+        return await talksCommand(c, pos, { home: homeDir(), out, fail, nameOf });
       case 'task':
       case 'tasks':
         return await runTaskCommand(cmd, { c, pos, flags, out, fail, nameOf });
@@ -638,10 +647,10 @@ async function main() {
         const words = TERMINAL;
         // Open chats on this laptop show the same notes and answers as cards.
         const inbox = new Inbox(path.join(homeDir(), 'inbox'), { session: `listen-${process.pid}` });
-        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.trace ? { trace: m.trace } : {}), ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}) });
+        const card = m => ({ id: m.id, from: m.from, from_name: name(m.from), kind: m.kind, text: m.board_line ? boardWords(m, name) : m.text, reply_to: m.reply_to ?? null, sent_at: m.sent_at, verified: m.verified === true, ...(m.trace ? { trace: m.trace } : {}), ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}), ...(m.board_line ? { board_line: m.board_line } : {}), ...(m.talk ? { talk: m.talk.id } : {}) });
         // As the shared helper does (src/line.js): a question or task shown here leaves a record that it was, not why.
-        const keep = m => {
-          if (inbox.add(card(m)) && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
+        const keep = (m, note) => {
+          if (inbox.add({ ...card(m), ...(note ? { run_note: note } : {}) }) && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
             answerer.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
         };
         const plain = m => {
@@ -661,10 +670,12 @@ async function main() {
           backend: openBackend(homeDir(), c),
           onResult: (r, m) => {
             if (!r.record) {
-              keep(m);
+              // Another laptop of theirs has it, or its talk is over: nothing waits for the person here.
+              if (r.handled) return;
+              keep(m, r.note);
               return plain(m);
             }
-            inbox.add(answerCard(r.record, m));
+            putAnswer(inbox, answerCard(r.record, m));
             JSON_OUT ? say(JSON.stringify({ type: 'answer', ...answerSummary(r.record, words) })) : say(`\n${describeAnswer(r.record, words)}`);
           },
         });
@@ -703,7 +714,10 @@ async function main() {
               void answerer.pump();
               return;
             }
-            keep(m);
+            // In a talk, as the shared helper does: how it ended is one card, and an answer is its agent's to read.
+            const ok = m.talk && m.verified === true && !m.new_device;
+            if (ok && m.talk.ends) endTalk(inbox, m, card(m));
+            else if (!(ok && (m.talk.did === c.identity.did ? leaveHeard(homeDir(), m) : m.talk.open))) keep(m);
             plain(m);
           },
           {

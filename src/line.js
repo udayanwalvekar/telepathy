@@ -12,7 +12,8 @@
 //               { type: 'view', notes: [{ id, from, from_name, kind, text, reply_to, sent_at, verified, mine,
 //                                         new_device?, device_code?, question?, question_id?, files?, refused?,
 //                                         answer_error? }] }
-//                 kind 'answered' = answered for you and sent; 'draft' = waits for Send
+//                 kind 'answered' = answered for you and sent; 'draft' = waits for Send; 'settled' = how something your
+//                 agent was settling ended (settled: whether it was; question: what you asked for; said: the whole talk)
 //                 run_note: why a task, a question or a draft waits for the person, in plain words
 //                 new_device: signed by a laptop of theirs this laptop hasn't trusted yet (no laptop of theirs vouched for
 //                             it; `telepathy trust`)
@@ -62,6 +63,7 @@ import readline from 'node:readline';
 import { cleanName } from '../plugin/hooks/core.js';
 import { IDS, cleanEmail, domainOf, isPublicMail, worded } from '../convex/permissions.js';
 import { Answerer, HELPER_STOPPED } from './answerer.js';
+import { Talker } from './talks.js';
 import { answerAsk, askWords, asks, byItself, no, removeRule, yes } from './auto.js';
 import { openBackend } from './backend.js';
 import { boardWords, homeDir } from './client.js';
@@ -77,7 +79,7 @@ import { CARD_FROM_HOUR, dayCard, dayTimes, readDay } from './trace-day.js';
 import { SPEAK_UP_NOTICE } from '../plugin/hooks/speak-up.js';
 import { AT_ONCE, Lookout, allow, markToldSpeakUp, toldSpeakUp } from './speak-up.js';
 
-const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto', 'heads_up'];
+const EXTRA = ['new_device', 'device_code', 'question', 'question_id', 'files', 'refused', 'answer_error', 'run_note', 'board_line', 'task_records', 'auto', 'heads_up', 'settled', 'said', 'talk'];
 export { HELPER_STOPPED };
 /** The card that tells the person about traces, once, before any is kept. Its board_line makes it a line with only Done. */
 const TOLD_CARD = 't_trace';
@@ -122,10 +124,34 @@ export function displayNames(people = []) {
 
 /** The card an answer leaves for the person: answered and sent, a draft waiting, or the question when it failed. */
 export function answerCard(rec, m) {
+  // In a talk, one card for all of its answers: the newest.
+  const id = rec.talk ? `k_${rec.talk}` : `a_${rec.qid}`;
   const base = { from: rec.from, from_name: rec.from_name, trace: rec.trace, reply_to: null, verified: true, question: rec.question, question_id: rec.qid, files: rec.files ?? [], refused: rec.refused ?? [] };
-  if (rec.status === 'sent') return { ...base, id: `a_${rec.qid}`, kind: 'answered', text: rec.answer, sent_at: rec.sent_at, ...(rec.auto ? { auto: rec.auto } : {}) };
-  if (rec.status === 'draft') return { ...base, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at, ...(rec.note ? { run_note: rec.note } : {}) };
-  return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, trace: m?.trace ?? rec.trace, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
+  if (rec.status === 'sent') return { ...base, id, ...(rec.talk ? { talk: rec.talk, said: [{ mine: false, text: rec.question }, { mine: true, text: rec.answer }] } : {}), kind: 'answered', text: rec.answer, sent_at: rec.sent_at, ...(rec.auto ? { auto: rec.auto } : {}) };
+  const talk = rec.talk ? { talk: rec.talk } : {};
+  if (rec.status === 'draft') return { ...base, ...talk, id: `a_${rec.qid}`, kind: 'draft', text: rec.answer, sent_at: rec.at, ...(rec.note ? { run_note: rec.note } : {}) };
+  return { id: rec.qid, from: rec.from, from_name: rec.from_name, kind: 'question', text: m?.text ?? rec.question, reply_to: m?.reply_to ?? null, sent_at: m?.sent_at ?? rec.at, verified: m ? m.verified === true : true, trace: m?.trace ?? rec.trace, ...talk, ...(m?.new_device ? { new_device: true, device_code: m.device_code } : {}), answer_error: rec.error ?? 'It couldn’t be answered for you.' };
+}
+
+/** Puts up the card of an answer that went, or waits. In a talk it takes the place of the one before, and comes back if
+ * that one was dealt with: something new went out for the person. It keeps every answer of the talk, and what was read or
+ * refused for each. */
+export function putAnswer(inbox, card) {
+  const talk = card.talk && card.kind === 'answered';
+  // How it ended can get here before this: then it goes on that card.
+  const end = talk ? inbox.view({ putOff: true }).find(n => n.talk === card.talk && n.from === card.from && n.kind === 'note') : null;
+  const was = talk ? inbox.note(end?.id ?? card.id) : null;
+  if (!was) return inbox.add(card);
+  const all = { said: [...(was.said ?? []), ...(card.said ?? [])], files: [...new Set([...(was.files ?? []), ...card.files])], refused: [...(was.refused ?? []), ...card.refused] };
+  return end ? inbox.again({ ...was, ...all }, { back: false }) : inbox.again({ ...card, ...all });
+}
+
+/** The note that says how a talk ended, as the one card for it. Everything this person's agent answered in it is on it: the
+ * words of the note are the other side's, and may leave that out. */
+export function endTalk(inbox, m, card) {
+  const was = inbox.note(`k_${m.talk.id}`);
+  for (const n of inbox.view({ putOff: true })) if (n.talk === m.talk.id && n.from === m.from) inbox.close(n.id, 'talk-ended');
+  return inbox.add({ ...card, ...(was?.from === m.from ? { said: was.said ?? [], files: was.files ?? [], refused: was.refused ?? [] } : {}) });
 }
 
 /**
@@ -143,7 +169,7 @@ export function receiptFor(n, how) {
   if (n.board_line) return { id: n.id, how: 'read' };
   // An answer card tells the asker only when the person sends them words of their own (Reply, or Send on a draft):
   // they already have the answer, and Done or Don't send isn't the person reading their question.
-  if (n.kind === 'answered' || n.kind === 'draft') return n.question_id && how === 'replied' ? { id: n.question_id, how } : null;
+  if (['answered', 'draft', 'settled'].includes(n.kind)) return n.question_id && how === 'replied' ? { id: n.question_id, how } : null;
   if (n.verified !== true) return null;
   return { id: n.id, how };
 }
@@ -173,6 +199,7 @@ export class LineHub {
     this.looks = 0;
     this.lineEvent = backend.joined ? { type: 'line', state: 'connecting', me: backend.me } : { type: 'line', state: 'not-joined' };
     this.closed = false;
+    this.over = new Set(); // talks that were stopped (onStopped)
   }
 
   get joined() {
@@ -182,7 +209,7 @@ export class LineHub {
   /** Something the hub is doing that a helper shouldn't stop in the middle of: an answer or a task running, or a chat's
    * command (a reply, a draft being sent) not finished yet. */
   get busy() {
-    return this.inflight > 0 || !!this.answerer?.working || !!this.runner?.working;
+    return this.inflight > 0 || !!this.answerer?.working || !!this.runner?.working || !!this.talker?.working;
   }
 
   /** This laptop runs tasks: its helper stays with no chat open. */
@@ -209,8 +236,10 @@ export class LineHub {
     // A question from the queue that was dealt with here: an answer card, or the question as a card when it wasn't
     // answered here (the locks don't allow it, a new laptop, an unchecked proof, it failed).
     answerer.onResult = (out, m) => {
-      if (out.record) this.inbox.add(answerCard(out.record, m));
+      if (out.record) putAnswer(this.inbox, answerCard(out.record, m));
       else if (!out.handled) this.addCard(m, out.note);
+      else if (out.by === 'talk-over') this.over.add(m.talk.id);
+      this.dropStopped();
       this.showAll();
     };
     // An answer that was running in a helper (or an older chat's helper) that stopped: the question comes back as a card.
@@ -242,6 +271,22 @@ export class LineHub {
     }));
     runner.start();
 
+    // What this laptop's agent is settling with someone else's (src/talks.js).
+    if (backend.talk)
+      this.talker ??= new Talker({
+        home,
+        backend,
+        answerer,
+        onEnd: card => {
+          this.inbox.add(card);
+          this.showAll();
+        },
+        onLate: m => {
+          this.addCard(m);
+          this.showAll();
+        },
+      });
+
     this.setLine({ type: 'line', state: 'connecting', me: backend.me });
     this.stop = backend.connect(
       async m => {
@@ -254,6 +299,7 @@ export class LineHub {
           void answerer.pump();
           return;
         }
+        if (m.talk && this.heardTalk(m)) return this.showAll();
         // A task may run by itself here; kept on disk the same way. If it doesn't run, or doesn't finish, it's a card.
         const offered = m.kind === 'task' ? runner.offer({ ...m, from_name: this.names[m.from] ?? 'someone' }) : { kept: false };
         if (offered.kept) return;
@@ -265,6 +311,7 @@ export class LineHub {
           this.setLine({ type: 'line', state: 'live', me: backend.me });
           // Questions kept earlier and not yet dealt with (a helper stopped halfway): picked up now.
           void answerer.pump();
+          void this.talker?.pump();
           void this.tracer.flush();
           void this.flushReceipts();
           // A board that doesn't ask people never says so by itself (onPermissions).
@@ -274,6 +321,7 @@ export class LineHub {
         onReceipt: r => void this.onReceipt(r),
         onCodeRed: state => this.setCodeRed(state),
         onTraces: on => this.heardTraces(on),
+        onStopped: ids => this.stopped(ids),
         onTask: t => void this.onTask(t),
         onPermissions: p => this.heardPermissions(p),
         onClose: ({ cutOff, why } = {}) => this.setLine({ type: 'line', state: cutOff ? 'cut-off' : 'offline', ...(why ? { why } : {}) }),
@@ -289,8 +337,10 @@ export class LineHub {
     this.tick = setInterval(() => {
       this.reap();
       this.dropOldDay();
+      this.dropStopped();
       this.showAll();
       if (this.lineEvent.state === 'live') void this.tracer.flush();
+      if (this.lineEvent.state === 'live') void this.talker?.pump();
       void this.flushReceipts();
       void this.tellDay();
     }, this.tickMs);
@@ -315,6 +365,41 @@ export class LineHub {
     const fresh = this.inbox.add({ ...this.asCard(m), ...(note ? { run_note: note } : {}) });
     if (fresh && m.verified === true && (m.kind === 'question' || m.kind === 'task'))
       this.tracer.start({ mid: m.id, trace: m.trace, work: 'card' }).finish('ok');
+  }
+
+  /** The board says which talks were stopped, each time one is. */
+  stopped(ids) {
+    this.over = new Set(ids);
+    this.dropStopped();
+    this.showAll();
+    this.talker?.stopped(ids);
+  }
+
+  /** What waits for the person in a talk that was stopped: nobody waits for it any more, so its card goes and its draft can't
+   * be sent. A card a chat holds stays until it lets go: they may be writing in it. What their agent already said stays too. */
+  dropStopped() {
+    if (!this.over.size) return;
+    for (const n of this.inbox.view({ putOff: true })) {
+      if (!this.over.has(n.talk) || !['question', 'draft'].includes(n.kind)) continue;
+      if (n.kind === 'draft') {
+        const rec = this.answerer.waitingDraft(n.question_id);
+        if (!rec) continue; // on its way at this moment
+        this.answerer.endDraft(rec);
+      }
+      this.inbox.close(n.id, 'talk-ended');
+    }
+  }
+
+  /** A message in a talk, not a question. True when it needs no card of its own: an answer this laptop's agent reads now, or
+   * another laptop of this person's does, and the note that says how a talk ended, which takes the place of the cards before it. */
+  heardTalk(m) {
+    const ok = m.verified === true && !m.new_device;
+    if (m.talk.ends) {
+      if (ok) endTalk(this.inbox, m, this.asCard(m));
+      return ok;
+    }
+    if (m.talk.did === this.backend.did) return !!this.talker?.heard(m);
+    return ok && m.talk.open === true;
   }
 
   // ---------- What the person lets the team do, and what may go by itself ----------
@@ -578,6 +663,7 @@ export class LineHub {
       sent_at: m.sent_at,
       verified: m.verified === true,
       ...(m.trace ? { trace: m.trace } : {}),
+      ...(m.talk ? { talk: m.talk.id } : {}),
       ...(m.new_device ? { new_device: true, device_code: m.device_code } : {}),
       // A line the board wrote itself: the card says so, and offers nothing but Done.
       ...(m.board_line ? { board_line: m.board_line } : {}),
@@ -853,7 +939,12 @@ export class LineHub {
         const n = inbox.note(x.id);
         if (n?.kind !== 'draft' || inbox.isDone(x.id)) return { ok: false, error: 'That draft isn’t here any more' };
         if (!inbox.take(x.id, 'send')) return { ok: false, error: 'Another chat already has this draft' };
-        await this.answerer.sendDraft(n.question_id, x.text);
+        try {
+          await this.answerer.sendDraft(n.question_id, x.text);
+        } catch (e) {
+          if (e?.code === 'talk-over') inbox.close(x.id, 'talk-ended');
+          throw e;
+        }
         inbox.close(x.id, 'sent');
         this.tellSeen(n, 'replied');
         return { ok: true, to: name(n) };
@@ -888,6 +979,7 @@ export class LineHub {
     if (this.quiet) return;
     this.quiet = true;
     this.runner?.quiesce();
+    this.talker?.quiesce();
     this.stop?.();
     this.watcher?.close();
     clearInterval(this.tick);
@@ -901,7 +993,7 @@ export class LineHub {
     if (this.closed) return this.closing;
     this.closed = true;
     this.quiesce();
-    this.closing = Promise.all([this.answerer?.close(), this.runner?.close()]);
+    this.closing = Promise.all([this.answerer?.close(), this.runner?.close(), this.talker?.close()]);
     return this.closing;
   }
 }
