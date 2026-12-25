@@ -9,7 +9,7 @@
 //                                of the sender's proof and person, `new_device` a laptop of theirs not trusted yet.
 //                                onMessage keeps the message before it resolves; only then is it acknowledged.
 //                                onClose({ cutOff, why }) when the line stops, cutOff once the team has cut this
-//                                laptop off, why 'clock' or 'bad-key' when it stopped for that. Returns stop().
+//                                laptop off, why 'clock' (it tries again every minute) or 'bad-key'. Returns stop().
 //                                onReceipt({ id, to, kind, how, at }) when someone first dealt with a message this
 //                                person sent (how: read, replied, claude).
 //                                onPermissions(p) with what this person lets the team do, each time it changes;
@@ -64,8 +64,9 @@ export function openBackend(home = homeDir(), c = new Client(home)) {
     joined: c.joined,
     me: c.identity?.name ?? null,
     pid: c.identity?.pid ?? null,
-    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces, onStopped, onPermissions } = {}) =>
+    connect: (onMessage, { onReady, onClose, onReceipt, onTask, onCodeRed, onTraces, onStopped, onPermissions, clockRetry = 60_000 } = {}) =>
       c.connect(onMessage, {
+        clockRetry,
         onReady,
         onReceipt,
         onTask,

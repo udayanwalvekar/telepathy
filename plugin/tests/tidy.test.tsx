@@ -188,6 +188,23 @@ test('a laptop cut off from the team is a line under the prompt, and goes when i
   expect(s.status.at(-1)).toBe(undefined)
 })
 
+test('a wrong clock, or a key the board no longer takes, is said too, and goes when it’s back', WITH, async ($, on) => {
+  const s = await start($, on)
+  await shown($, BAND)
+  await s.say({ type: 'line', state: 'offline', why: 'clock' })
+  await shown($, BAND)
+  expect(s.status.at(-1)).toMatch(/clock is off by more than a minute.*Set it right and they come within a minute/)
+  await s.say({ type: 'line', state: 'live', me: 'Udayan' })
+  await shown($, BAND)
+  expect(s.status.at(-1)).toBe(undefined)
+  await s.say({ type: 'line', state: 'offline', why: 'bad-key' })
+  await shown($, BAND)
+  expect(s.status.at(-1)).toMatch(/doesn’t accept this laptop’s key any more/)
+  await s.say({ type: 'line', state: 'offline' })
+  await shown($, BAND)
+  expect(s.status.at(-1)).toBe(undefined)
+})
+
 test('tools off and cut off at the same time: both are said, what to do first', WITH, async ($, on) => {
   on('state.get', ($, e, next) =>
     e.plugin === 'telepathy' && e.key === 'lock' ? ({ value: { value: { shape: 'lock-1', value: { on: true, entering: null, person: [], turn: null } }, version: 1 } } as never) : next(e),

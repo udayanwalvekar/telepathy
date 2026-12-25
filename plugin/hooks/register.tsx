@@ -14,6 +14,7 @@ import type { EngineInterface, Register, RenderChildren, RenderElement } from 'c
 
 import type { AutoAsk, CardNote, Choosing, LineInfo, Lock, PermissionsAsk } from '../types'
 import {
+  BAD_KEY,
   CLOCK_OFF,
   CUT_OFF,
   LOCK0,
@@ -219,7 +220,7 @@ async function handle($: $, raw: string) {
     // A task this chat sent changed: "Your task to Kabir: done". Its words are the helper's fixed ones.
     $.ui.toast(clean(ev.text).text.split('\n')[0])
   } else if (ev.type === 'line') {
-    await update($, line, () => ({ state: ev.state, me: ev.me }))
+    await update($, line, () => ({ state: ev.state, me: ev.me, why: ev.why }))
   } else if (ev.type === 'result') {
     const done = waiting.get(ev.req)
     waiting.delete(ev.req)
@@ -670,8 +671,8 @@ const isLocked = (held: Lock) => held.on || held.entering.length > 0
 
 /** What the person has to know whatever else is on screen: tools are off, or notes can't arrive. */
 function troubles(status: LineInfo, locked: boolean): { glyph: string; words: string }[] {
-  const line =
-    status.state === 'cut-off' ? CUT_OFF : status.state === 'no-helper' ? NO_HELPER : status.state === 'offline' && status.why === 'clock' ? CLOCK_OFF : ''
+  const off = status.state === 'offline' ? { clock: CLOCK_OFF, 'bad-key': BAD_KEY }[status.why ?? ''] : ''
+  const line = status.state === 'cut-off' ? CUT_OFF : status.state === 'no-helper' ? NO_HELPER : off
   return [...(locked ? [{ glyph: '⏸', words: TOOLS_OFF }] : []), ...(line ? [{ glyph: '⚠', words: line }] : [])]
 }
 

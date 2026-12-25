@@ -8,7 +8,7 @@
 // mode, a draft with Send / Edit / Don't send). A question the locks don't let it answer shows as an ordinary card.
 //
 // Events out:   { type: 'line', state: 'connecting' | 'live' | 'offline' | 'cut-off' | 'not-joined', me?, why? }
-//                 why 'clock' (this laptop's clock is off) or 'bad-key' when the line stopped for good for that
+//                 why 'clock' (this laptop's clock is off: tried again every minute) or 'bad-key' (it stopped for good)
 //               { type: 'view', notes: [{ id, from, from_name, kind, text, reply_to, sent_at, verified, mine,
 //                                         new_device?, device_code?, question?, question_id?, files?, refused?,
 //                                         answer_error? }] }

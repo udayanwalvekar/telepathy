@@ -14,7 +14,7 @@
 //   10 an expired pass is refused on every read; the board says "Signed out" only once the board confirmed it
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -777,6 +777,81 @@ describe('step 6 on a real board (Convex)', () => {
     d.connect(() => {}, { minWait: 50, onClose: why => (closed = why) });
     await sleep(500);
     assert.deepEqual([tries, closed], [1, 'clock']);
+  });
+
+  it('a chat’s line stopped by a wrong clock says so once, and comes back by itself once the clock is right', async () => {
+    const c = new Client(kabir.dir);
+    const signIn = c.signIn.bind(c);
+    let wrong = true;
+    let tries = 0;
+    c.pass = null;
+    c.signIn = async () => {
+      tries++;
+      if (wrong) throw new TelepathyError('stale', 'clock');
+      return signIn();
+    };
+    const heard = [];
+    const stop = openBackend(kabir.dir, c).connect(() => {}, { clockRetry: 60, onReady: () => heard.push('live'), onClose: x => heard.push(x.why) });
+    try {
+      await sleep(400);
+      assert.ok(tries > 2, `${tries} tries`);
+      assert.deepEqual(heard, ['clock']);
+      wrong = false;
+      for (let i = 0; i < 50 && heard.length < 2; i++) await sleep(100);
+      assert.deepEqual(heard, ['clock', 'live']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('a sign-in held up offline comes back with an old time on it: tried again at once, never called a wrong clock', async () => {
+    const c = new Client(kabir.dir);
+    c.pass = null;
+    const real = c.signIn.bind(c);
+    let held = true;
+    c.signIn = async () => {
+      if (!held) return real();
+      held = false;
+      await sleep(120);
+      throw new TelepathyError('stale', 'clock');
+    };
+    const heard = [];
+    const stop = c.connect(() => {}, { heldUp: 100, minWait: 20, clockRetry: 60_000, onReady: () => heard.push('live'), onClose: x => heard.push(x) });
+    try {
+      for (let i = 0; i < 100 && !heard.length; i++) await sleep(50);
+      assert.deepEqual(heard, ['live']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('guidelines and goals with no words are shown, never emptied: that takes --clear', async () => {
+    const before = await owner.settings();
+    const cli = (...args) => {
+      const r = spawnSync(process.execPath, ['--no-warnings', '--import', path.join(ROOT, 'test', 'no-keychain.js'), CLI, ...args, '--json'], {
+        env: { ...process.env, TELEPATHY_HOME: owner.dir },
+        encoding: 'utf8',
+      });
+      return JSON.parse(r.stdout.trim().split('\n').at(-1));
+    };
+    try {
+      await owner.setSettings({ guidelines: 'Say what you know.', goals: ['Ship Atlas'] });
+      for (const extra of [[], ['--show'], ['']]) {
+        assert.deepEqual(cli('guidelines', ...extra), { guidelines: 'Say what you know.' });
+        assert.deepEqual(cli('goals', ...extra), { goals: ['Ship Atlas'] });
+      }
+      const empty = path.join(owner.dir, 'my empty.md');
+      fs.writeFileSync(empty, '\n');
+      for (const [words, says] of [['./guidlines.md', /no file at/], ['my guidelines.md', /no file at/], [empty, /is empty/]]) assert.match(cli('guidelines', words).message, says);
+      assert.deepEqual(cli('guidelines', '--clear=false'), { guidelines: 'Say what you know.' });
+      const kept = cli('settings');
+      assert.deepEqual([kept.guidelines, kept.goals], ['Say what you know.', ['Ship Atlas']]);
+      assert.deepEqual([cli('guidelines', '--clear'), cli('goals', '--clear')], [{ ok: true }, { ok: true }]);
+      const none = cli('settings');
+      assert.deepEqual([none.guidelines, none.goals], ['', []]);
+    } finally {
+      await owner.setSettings({ guidelines: before.guidelines, goals: before.goals });
+    }
   });
 
   it('8: sign-ins signed by a laptop but too old don’t use up that laptop’s own allowance', async () => {
