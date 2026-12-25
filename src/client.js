@@ -856,11 +856,13 @@ export class Client {
    * signing in fails (or the laptop still waits for its approval), it tries again after 2 seconds, then 4, 8 ... up to
    * a minute (or as long as the team's project says to wait). It stops for good when the laptop is cut off
    * (onClose(4003)) or its clock is off or its key no longer matches (onClose('clock' | 'bad-key')): trying again
-   * wouldn't help. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
+   * wouldn't help. With clockRetry (ms), a clock that is off is said once and tried again that often, so the line comes
+   * back by itself once the clock is right. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
    * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, onTask, onPermissions, also, minWait = 2000, maxWait = 60_000 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, onTask, onPermissions, also, minWait = 2000, maxWait = 60_000, clockRetry = 0 } = {}) {
     let stopped = false;
+    let clockOff = false;
     let unsubscribe = null;
     // Live reads that follow this person's own records from where this laptop left off: receipts for what they sent
     // (onReceipt({ id, to, kind, how, at })), and changes to their tasks (onTask({ id, from, to, here, state, at, how, why,
@@ -940,6 +942,11 @@ export class Client {
         }
         // A laptop that joined and waits for its approval: the line opens once it's approved (it isn't cut off).
         if (e.code === 'pending') return later(backoff(5000));
+        if (e.code === 'stale' && clockRetry) {
+          if (!clockOff) onClose?.('clock');
+          clockOff = true;
+          return later(clockRetry);
+        }
         if (e.code === 'stale' || e.code === 'bad-proof') {
           stopped = true;
           return onClose?.(e.code === 'stale' ? 'clock' : 'bad-key');
@@ -963,6 +970,7 @@ export class Client {
         wait = minWait;
         if (first) {
           first = false;
+          clockOff = false;
           onReady?.();
         }
         latest = res.messages;

@@ -53,8 +53,9 @@ Every command takes `--json`.
 | Sam's email is sam@outside.io (the owner) | `telepathy permissions email Sam sam@outside.io --json` |
 | show the rules | `telepathy settings --json` |
 | change the rules | `telepathy rules '<rules JSON>' --json` (owner or admin) |
-| change the guidelines | `telepathy guidelines "<text>" --json` |
-| set the goals | `telepathy goals "<goal one>" "<goal two>" --json` |
+| show the guidelines, show the goals | `telepathy guidelines --json`, `telepathy goals --json` |
+| change the guidelines | `telepathy guidelines "<text>" --json` (`--clear` empties them; the board keeps no copy) |
+| set the goals | `telepathy goals "<goal one>" "<goal two>" --json` (`--clear` empties them) |
 | rename the team | `telepathy team-name "<name>" --json` |
 | open my board | `telepathy board --open --json` |
 | code red off, stop Code Red | `telepathy code-red off --json`, at once, with no question first (see Code Red) |

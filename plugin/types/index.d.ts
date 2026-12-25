@@ -50,7 +50,7 @@ export type CardNote = {
 export type LineInfo = {
   state: 'starting' | 'connecting' | 'live' | 'offline' | 'cut-off' | 'not-joined' | 'stopped' | 'no-helper'
   me?: string
-  /** Why the line stopped for good: this laptop's clock is off, or its key no longer matches. */
+  /** Why the line is off: this laptop's clock is wrong (tried again every minute), or its key no longer matches. */
   why?: 'clock' | 'bad-key'
 }
 

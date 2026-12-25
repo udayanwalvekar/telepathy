@@ -39,7 +39,7 @@ if (argv[0] === 'code' && argv[1] === 'red') argv.splice(0, 2, 'code-red'); // t
 const cmd = argv[0] === '--version' || argv[0] === '-v' ? 'version' : argv[0] === '--help' || argv[0] === '-h' ? 'help' : argv[0];
 const args = argv.slice(1);
 // Flags that take no value; every other --flag takes the next word (or --flag=value).
-const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone']);
+const BOOL = new Set(['json', 'ensure', 'stop', 'status', 'wait', 'no-open', 'no-board', 'no-folders', 'accept-convex-terms', 'laptop', 'open', 'show', 'help', 'board', 'text', 'everyone', 'clear']);
 for (const w of ['agree', 'email-ok', 'not-my-email']) BOOL.add(w); // telepathy permissions, and join's question about it
 for (const w of ['background', 'finish', 'self-test']) BOOL.add(w); // telepathy update
 BOOL.add('allow-older'); // telepathy setup | join
@@ -191,6 +191,8 @@ The team:
   telepathy board [--open]                               a one-time link that opens your board in a browser
   telepathy settings                                     the team's rules, guidelines and goals
   telepathy rules <file.json> | guidelines <text or file> | goals <goal> ... | team-name <name>   (owner or admin)
+                                                         rules, guidelines or goals alone shows them; --clear empties
+                                                         guidelines or goals
 
 ${PERMISSIONS_HELP}
 
@@ -251,7 +253,7 @@ function refuseInRun() {
   if (cmd === 'ccd' && pos.length) no('What you’re told about ccd can’t be changed from here.');
   const looks = !pos.length || (pos.length === 1 && ['everyone', 'auto'].includes(pos[0]));
   if (cmd === 'permissions' && !(looks && Object.keys(flags).every(f => f === 'json'))) no('What you allow can’t be changed from here.');
-  if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && pos.length) no('The team’s rules and words can’t be changed from here.');
+  if (['settings', 'rules', 'guidelines', 'goals', 'team-name'].includes(cmd) && (pos.length || flags.clear)) no('The team’s rules and words can’t be changed from here.');
   if (['line', 'runs', 'locks', 'trust', 'join', 'invite', 'approve', 'remove', 'remove-person', 'answers', 'setup', 'daemon', 'update', 'updates'].includes(cmd)) no(`“telepathy ${cmd}” can’t be used from here.`);
 }
 
@@ -506,14 +508,26 @@ async function main() {
         await c.setSettings({ rules: JSON.parse(fs.existsSync(pos[0]) ? fs.readFileSync(pos[0], 'utf8') : pos.join(' ')) });
         return out({ ok: true }, 'Rules saved.');
       }
+      // With no words, both show what's there: only --clear empties one, since the board keeps no copy.
       case 'guidelines': {
+        if (flags.show || (!pos.join('').trim() && !flags.clear)) {
+          const { guidelines } = await c.settings();
+          return out({ guidelines }, guidelines || 'No guidelines yet.');
+        }
+        if (pos.length === 1 && /^\S+\.(md|txt)$/i.test(pos[0]) && !fs.existsSync(pos[0])) return fail(`There’s no file at ${pos[0]}. Nothing changed.`);
         const text = pos.length === 1 && fs.existsSync(pos[0]) ? fs.readFileSync(pos[0], 'utf8') : pos.join(' ');
         await c.setSettings({ guidelines: text });
         return out({ ok: true }, 'Guidelines saved.');
       }
-      case 'goals':
-        await c.setSettings({ goals: pos });
+      case 'goals': {
+        const goals = pos.filter(g => g.trim());
+        if (flags.show || (!goals.length && !flags.clear)) {
+          const s = await c.settings();
+          return out({ goals: s.goals }, s.goals.length ? s.goals.map(g => `  ${g}`).join('\n') : 'No goals yet.');
+        }
+        await c.setSettings({ goals });
         return out({ ok: true }, 'Goals saved.');
+      }
       case 'team-name':
         await c.setSettings({ team: pos.join(' ') });
         return out({ ok: true }, 'Team name saved.');

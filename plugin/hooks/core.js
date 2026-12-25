@@ -360,7 +360,9 @@ export const CUT_OFF = 'Telepathy: this laptop was cut off from the team. Notes 
 export const NO_HELPER =
   'Telepathy: its helper couldn’t start, so notes can’t arrive in this chat (see ~/.telepathy/helper.log). It tries again in a chat you open next.';
 export const CLOCK_OFF =
-  'Telepathy: this laptop’s clock is off by more than a minute, so notes can’t arrive. Fix the clock, then reopen the chat.';
+  'Telepathy: this laptop’s clock is off by more than a minute, so notes can’t arrive. Set it right and they come within a minute.';
+export const BAD_KEY =
+  'Telepathy: your team’s board doesn’t accept this laptop’s key any more, so notes can’t arrive. Ask your team’s owner for a new invite.';
 
 /** Whether another add-on drew anything with words in it (Claude Code answers an empty box when nobody did). */
 export function hasWords(tree) {

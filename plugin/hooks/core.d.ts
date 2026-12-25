@@ -44,6 +44,7 @@ export const TOOLS_OFF_LINE: string
 export const CUT_OFF: string
 export const NO_HELPER: string
 export const CLOCK_OFF: string
+export const BAD_KEY: string
 export function hasWords(tree: unknown): boolean
 export function arrivedWords(
   came: readonly { from_name?: string; kind: string; verified: boolean; heads_up?: boolean; board_line?: string; settled?: boolean }[],
