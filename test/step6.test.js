@@ -804,6 +804,27 @@ describe('step 6 on a real board (Convex)', () => {
     }
   });
 
+  it('a sign-in held up offline comes back with an old time on it: tried again at once, never called a wrong clock', async () => {
+    const c = new Client(kabir.dir);
+    c.pass = null;
+    const real = c.signIn.bind(c);
+    let held = true;
+    c.signIn = async () => {
+      if (!held) return real();
+      held = false;
+      await sleep(120);
+      throw new TelepathyError('stale', 'clock');
+    };
+    const heard = [];
+    const stop = c.connect(() => {}, { heldUp: 100, minWait: 20, clockRetry: 60_000, onReady: () => heard.push('live'), onClose: x => heard.push(x) });
+    try {
+      for (let i = 0; i < 100 && !heard.length; i++) await sleep(50);
+      assert.deepEqual(heard, ['live']);
+    } finally {
+      stop();
+    }
+  });
+
   it('guidelines and goals with no words are shown, never emptied: that takes --clear', async () => {
     const before = await owner.settings();
     const cli = (...args) => {
@@ -819,7 +840,10 @@ describe('step 6 on a real board (Convex)', () => {
         assert.deepEqual(cli('guidelines', ...extra), { guidelines: 'Say what you know.' });
         assert.deepEqual(cli('goals', ...extra), { goals: ['Ship Atlas'] });
       }
-      assert.match(cli('guidelines', './guidlines.md').message, /no file at/);
+      const empty = path.join(owner.dir, 'my empty.md');
+      fs.writeFileSync(empty, '\n');
+      for (const [words, says] of [['./guidlines.md', /no file at/], ['my guidelines.md', /no file at/], [empty, /is empty/]]) assert.match(cli('guidelines', words).message, says);
+      assert.deepEqual(cli('guidelines', '--clear=false'), { guidelines: 'Say what you know.' });
       const kept = cli('settings');
       assert.deepEqual([kept.guidelines, kept.goals], ['Say what you know.', ['Ship Atlas']]);
       assert.deepEqual([cli('guidelines', '--clear'), cli('goals', '--clear')], [{ ok: true }, { ok: true }]);

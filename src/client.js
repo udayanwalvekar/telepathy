@@ -860,7 +860,7 @@ export class Client {
    * back by itself once the clock is right. `also()` opens something else on the same pass each time the line opens (the Code Red switch,
    * src/code-red.js) and returns its close. Returns stop().
    */
-  connect(onMessage, { onReady, onClose, onReceipt, onTask, onPermissions, also, minWait = 2000, maxWait = 60_000, clockRetry = 0 } = {}) {
+  connect(onMessage, { onReady, onClose, onReceipt, onTask, onPermissions, also, minWait = 2000, maxWait = 60_000, clockRetry = 0, heldUp = 30_000 } = {}) {
     let stopped = false;
     let clockOff = false;
     let unsubscribe = null;
@@ -930,6 +930,7 @@ export class Client {
       }
     };
     const subscribe = async () => {
+      const asked = Date.now();
       try {
         if (!this.pass) {
           await this.signIn();
@@ -942,6 +943,8 @@ export class Client {
         }
         // A laptop that joined and waits for its approval: the line opens once it's approved (it isn't cut off).
         if (e.code === 'pending') return later(backoff(5000));
+        // Offline or asleep, a sign-in waits and arrives with an old time on it: that says nothing about the clock.
+        if (e.code === 'stale' && Date.now() - asked >= heldUp) return later(minWait);
         if (e.code === 'stale' && clockRetry) {
           if (!clockOff) onClose?.('clock');
           clockOff = true;

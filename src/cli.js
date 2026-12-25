@@ -62,6 +62,7 @@ function parse(words) {
 }
 const { pos, flags } = parse(args);
 const flag = name => flags[name];
+const clear = !!flags.clear && !/^(false|no|0)$/i.test(flags.clear);
 const JSON_OUT = !!flags.json;
 const say = (...a) => console.log(...a);
 /** Prints a result: JSON for an agent (--json), plain words for a person. */
@@ -510,18 +511,20 @@ async function main() {
       }
       // With no words, both show what's there: only --clear empties one, since the board keeps no copy.
       case 'guidelines': {
-        if (flags.show || (!pos.join('').trim() && !flags.clear)) {
+        if (flags.show || (!pos.join('').trim() && !clear)) {
           const { guidelines } = await c.settings();
           return out({ guidelines }, guidelines || 'No guidelines yet.');
         }
-        if (pos.length === 1 && /^\S+\.(md|txt)$/i.test(pos[0]) && !fs.existsSync(pos[0])) return fail(`There’s no file at ${pos[0]}. Nothing changed.`);
-        const text = pos.length === 1 && fs.existsSync(pos[0]) ? fs.readFileSync(pos[0], 'utf8') : pos.join(' ');
+        const file = pos.length === 1 && fs.existsSync(pos[0]);
+        if (pos.length === 1 && !file && /\.(md|txt)$/i.test(pos[0])) return fail(`There’s no file at ${pos[0]}. Nothing changed. If those are the guidelines themselves, end them with a full stop.`);
+        const text = file ? fs.readFileSync(pos[0], 'utf8') : pos.join(' ');
+        if (!text.trim() && !clear) return fail(`${pos[0]} is empty. Nothing changed. To empty the guidelines, use --clear.`);
         await c.setSettings({ guidelines: text });
         return out({ ok: true }, 'Guidelines saved.');
       }
       case 'goals': {
         const goals = pos.filter(g => g.trim());
-        if (flags.show || (!goals.length && !flags.clear)) {
+        if (flags.show || (!goals.length && !clear)) {
           const s = await c.settings();
           return out({ goals: s.goals }, s.goals.length ? s.goals.map(g => `  ${g}`).join('\n') : 'No goals yet.');
         }
